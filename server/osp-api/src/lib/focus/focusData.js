@@ -74,15 +74,15 @@ export function canonicalMoney(value) {
   return `${m[1]}${whole}${frac ? `.${frac}` : ''}`
 }
 
-// Каноническое значение для сравнения JSON: ключи объектов — по алфавиту (jsonb порядок не хранит), null и отсутствие ключа — одно и то же;
-// массивы сохраняют порядок.
-function canonicalValue(x) {
-  if (Array.isArray(x)) return x.map(canonicalValue)
+// Каноническое значение для сравнения JSON: ключи объектов — по алфавиту (jsonb порядок не хранит), null и отсутствие ключа — одно и то же
+// (keepNull — нет: null остаётся значением); массивы сохраняют порядок.
+function canonicalValue(x, keepNull = false) {
+  if (Array.isArray(x)) return x.map((v) => canonicalValue(v, keepNull))
   if (x && typeof x === 'object') {
     const out = {}
     for (const key of Object.keys(x).sort()) {
-      if (x[key] === null || x[key] === undefined) continue
-      out[key] = canonicalValue(x[key])
+      if (x[key] === undefined || (x[key] === null && !keepNull)) continue
+      out[key] = canonicalValue(x[key], keepNull)
     }
     return out
   }
@@ -103,7 +103,7 @@ function canonicalValue(x) {
 //     остаётся прежним до отчёта более поздней даты; 0 и null различаются.
 export function comparableFocusData(focusData, requisites = null) {
   const { ogrn = null, fullName = null } = requisites ?? {}
-  const canon = canonicalValue
+  const canon = (x) => canonicalValue(x)
   const block = structuredClone({ ...focusData })
   delete block.source
   if (Array.isArray(block.checks)) block.checks = block.checks.map((c) => (c && typeof c === 'object' ? { text: c.text } : c))
@@ -119,12 +119,14 @@ export function comparableFocusData(focusData, requisites = null) {
   return JSON.stringify(canon(block))
 }
 
-// Значение для сравнения расширенных сведений (focus_details) ОДНОЙ даты: каноническая строка JSON без reportDate (дата — не содержание: её
-// сравнивают отдельно). Равенство строк — равенство сведений: порядок ключей, null и отсутствующий ключ значения не имеют; порядок элементов
-// списков — имеет. Сведения не объект (нет значения) — пустая строка: ни с чем, кроме такого же «нет значения», не совпадёт.
-export function comparableFocusDetails(details) {
+// Значение для сравнения части расширенных сведений (focus_details) ОДНОЙ даты: каноническая строка JSON без reportDate (дата — не
+// содержание: её сравнивают отдельно). Равенство строк — равенство сведений: порядок ключей значения не имеет; порядок элементов списков —
+// имеет. Сведения не объект (нет значения) — пустая строка: ни с чем, кроме такого же «нет значения», не совпадёт.
+//   keepNull: false — null и отсутствующий ключ равны (часть карточки компании);
+//             true  — различаются (часть реестра: ключ есть только у столбца, что есть в файле, и null значит «ячейка пуста»).
+export function comparableFocusDetails(details, { keepNull = false } = {}) {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return ''
   const rest = { ...details }
   delete rest.reportDate
-  return JSON.stringify(canonicalValue(rest))
+  return JSON.stringify(canonicalValue(rest, keepNull))
 }

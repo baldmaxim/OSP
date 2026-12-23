@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { getEventListeners } from 'node:events'
 import { createFocusImportWorker, unavailable } from '../../server/osp-api/src/lib/focusImportWorker.js'
-import { updateCardsSql } from '../../server/osp-api/src/lib/focusImportStore.js'
+import { updateCardsSql, updateDetailsSql } from '../../server/osp-api/src/lib/focusImportStore.js'
 import { parsedBook } from './lib/focus-rows.mjs'
 
 const err = (code, message = 'test: сбой') => Object.assign(new Error(message), { code })
@@ -154,27 +154,55 @@ describe('воркер импорта «Контур.Фокус»: деталь�
   })
 })
 
-describe('пакетный UPDATE карточек: реестровый — прежний текст, детальный — с focus_details', () => {
+describe('пакетный UPDATE карточек: без расширенных сведений — прежний текст; с ними — значение focus_details по виду выгрузки', () => {
   // Текст UPDATE реестровой выгрузки до появления детальной (origin/main 23e64253), дословно.
   const REGISTRY_BEFORE = `update public.counterparties c
                 set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb, focus_report_date = $5::date, focus_imported_at = $6::timestamptz
                from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
               where c.id = u.id and c.deleted_at is null
              returning c.id, (c.focus_imported_at is not null) as ok`
+  const setOf = (sql) => sql.slice(sql.search(/\bset\b/i), sql.indexOf('from unnest'))
 
-  it('реестровый вариант совпадает с прежним текстом дословно и не упоминает focus_details (образ раньше миграции продолжает принимать реестр)', () => {
-    assert.equal(updateCardsSql(false), REGISTRY_BEFORE)
-    assert.doesNotMatch(updateCardsSql(false), /focus_details/)
-    assert.doesNotMatch(updateCardsSql(false), /\$7/)
+  it('без сведений текст совпадает с прежним дословно и не упоминает focus_details (образ раньше миграции продолжает принимать реестр)', () => {
+    assert.equal(updateCardsSql(), REGISTRY_BEFORE)
+    assert.equal(updateCardsSql(null), REGISTRY_BEFORE)
+    assert.doesNotMatch(updateCardsSql(), /focus_details|\$7/)
+    assert.throws(() => updateCardsSql('другое'), TypeError)
+    assert.throws(() => updateDetailsSql(), TypeError)
   })
 
-  it('детальный вариант: седьмой параметр — массив сведений, колонка пишется через coalesce (null не стирает прежние сведения); inn и kpp в SET нет', () => {
-    const sql = updateCardsSql(true)
-    assert.match(sql, /focus_details = coalesce\(u\.focus_details::jsonb, c\.focus_details\)/)
+  it('карточка компании: значение заменяется, ключ registry сохраняется, null колонку не меняет; inn и kpp в SET нет', () => {
+    const sql = updateCardsSql('company')
+    assert.match(sql, /focus_details = coalesce\(u\.focus_details::jsonb \|\| case when c\.focus_details -> 'registry' is not null/)
     assert.match(sql, /unnest\(\$1::uuid\[\], \$2::text\[\], \$3::text\[\], \$4::text\[\], \$7::text\[\]\) as u\(id, ogrn, full_name, focus_data, focus_details\)/)
-    assert.doesNotMatch(sql.slice(sql.search(/\bset\b/i), sql.search(/\bfrom\b/i)), /\b(inn|kpp)\b/)
-    // всё, кроме колонки и параметра, — как у реестрового
-    assert.equal(sql.replace(' focus_details = coalesce(u.focus_details::jsonb, c.focus_details),', '').replace(', $7::text[]', '').replace(', focus_details)', ')'), REGISTRY_BEFORE)
+    assert.doesNotMatch(setOf(sql), /\b(inn|kpp)\b/)
+    assert.match(updateDetailsSql('company'), /set focus_details = coalesce\(u\.focus_details::jsonb \|\|/)
+  })
+
+  it('реестр: пишется только ключ registry неглубоким слиянием; записи не было — версия 2 без даты карточки компании; inn и kpp в SET нет', () => {
+    for (const sql of [updateCardsSql('registry'), updateDetailsSql('registry')]) {
+      assert.match(sql, /coalesce\(c\.focus_details, '\{"version": 2, "reportDate": null\}'::jsonb\) \|\| jsonb_build_object\('registry', coalesce\(c\.focus_details -> 'registry', '\{\}'::jsonb\) \|\| u\.focus_details::jsonb\)/)
+      assert.match(sql, /case when u\.focus_details is null then c\.focus_details/)
+      assert.doesNotMatch(setOf(sql), /\b(inn|kpp)\b|jsonb_strip_nulls/)
+    }
+    assert.doesNotMatch(setOf(updateDetailsSql('registry')), /focus_data|focus_report_date|focus_imported_at|ogrn|full_name/)
+  })
+})
+
+describe('воркер импорта «Контур.Фокус»: база не принимает расширенные сведения (details_unavailable)', () => {
+  it('реестр и карточка компании: задание закрывается сразу, без повторов и отложений, воркер не встаёт на паузу', async () => {
+    for (const parsed of [parsedBook([]), parsedBook([], { kind: 'company', sheet: 'Сводка и история' })]) {
+      const store = fakeStore({ outcomes: [err('details_unavailable')] })
+      const stats = await make(store, {}, parsed).tick()
+      assert.deepEqual(stats, { processed: 1, outcomes: ['failed'] })
+      assert.deepEqual(store.calls, [['fail', 'details_unavailable']])
+    }
+  })
+
+  it('запись отказа не прошла — такт прерывается, задание не считается закрытым', async () => {
+    const store = fakeStore({ outcomes: [err('details_unavailable')] })
+    store.fail = async () => { throw err('08006') }
+    assert.deepEqual(await make(store).tick(), { processed: 0, outcomes: [] })
   })
 })
 

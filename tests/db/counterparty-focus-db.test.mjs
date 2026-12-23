@@ -21,7 +21,9 @@
 //   • 20270405_counterparty_focus_details (расширенные сведения детальной выгрузки; накатывается ПОСЛЕ 20270401 в конце набора): колонка и CHECK формы
 //     (NULL, объект с version и reportDate; размер — в байтах текста jsonb, предел 262144), очистка при смене ИНН и КПП, скрытие значений в журнале базы,
 //     права как у focus_data, проверки (в том числе единственное расхождение прежней проверки 20270401 — перечень скрытых столбцов журнала),
-//     откат (отказ при данных, возврат к состоянию 20270401, порядок: 20270330 не откатывается при существующей колонке), повторный накат.
+//     откат (отказ при данных, возврат к состоянию 20270401, порядок: 20270330 не откатывается при существующей колонке), повторный накат;
+//   • 20270410_counterparty_focus_details_limit (накатывается ПОСЛЕ 20270405): предел размера focus_details 4 МиБ, прочее без изменений; откат с
+//     отказом при сведениях больше 262144 байт (в том числе у удалённой карточки), повторный накат.
 // Нужны Docker и psql. Организации, ИНН (с верными контрольными цифрами), люди, ключи и файлы вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -37,6 +39,7 @@ const FOCUS = '20270330_counterparty_focus'
 const KEYS = '20270331_api_keys_counterparties'
 const USER_JOBS = '20270401_counterparty_focus_user_jobs'
 const DETAILS = '20270405_counterparty_focus_details'
+const LIMIT = '20270410_counterparty_focus_details_limit'
 const file = (...p) => path.join(ROOT, ...p)
 const read = (p) => fs.readFileSync(p, 'utf8')
 const stripComments = (text) => text.replace(/--.*$/gm, '')
@@ -55,6 +58,10 @@ const F = {
   detailsCheck: file('migration', 'yandex', `${DETAILS}.check.sql`),
   detailsBackup: file('migration', 'backup', 'checks', `${DETAILS}.sql`),
   detailsRollback: file('migration', 'rollback', `${DETAILS}_rollback.sql`),
+  limit: file('migration', 'yandex', `${LIMIT}.sql`),
+  limitCheck: file('migration', 'yandex', `${LIMIT}.check.sql`),
+  limitBackup: file('migration', 'backup', 'checks', `${LIMIT}.sql`),
+  limitRollback: file('migration', 'rollback', `${LIMIT}_rollback.sql`),
 }
 const FOCUS_COLUMNS = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name']
 const SCOPES = ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import']
@@ -123,6 +130,28 @@ describe('Контур.Фокус, схема: файлы миграций, пр
     }
     // Порядок отката: откат 20270330 отказывает, пока ограничение ключей допускает «Контрагентов».
     assert.match(read(F.focusRollback), /сначала выполните откат 20270331_api_keys_counterparties/)
+  })
+
+  it('20270410: только Яндекс, чистый SQL без выдач; меняет одно ограничение; проверка совпадает с проверкой для копий и только читает; откат — с блокировкой и отказом', () => {
+    const code = stripComments(read(F.limit))
+    assert.doesNotMatch(code, /^\s*(begin|commit|rollback|start\s+transaction|savepoint)\s*(transaction|work)?\s*;/im)
+    assert.doesNotMatch(code, /^\s*\\/m)
+    assert.doesNotMatch(code, /concurrently|\b(GRANT|REVOKE)\b|\bCASCADE\b|\b(to|from)\s+(anon|authenticated|service_role)\b/i)
+    assert.doesNotMatch(read(F.limit), /^--\s*osp:allow\b/m, 'запись в список шлюза')
+    assert.doesNotMatch(code, /\b(ADD|DROP)\s+COLUMN\b|CREATE\s+(OR\s+REPLACE\s+)?(TABLE|FUNCTION|TRIGGER)|^\s*(UPDATE|INSERT|DELETE)\b/im, 'ни колонок, ни функций, ни изменения данных')
+    assert.match(code, /octet_length\(focus_details::text\) <= 4194304/)
+    assert.equal(read(F.limitCheck), read(F.limitBackup))
+    assert.doesNotMatch(stripComments(read(F.limitBackup)).replace(/'(?:[^']|'')*'/g, "''").toLowerCase(), /\b(insert|update|delete|create|alter|drop|truncate|grant|revoke)\b/)
+    const rb = stripComments(read(F.limitRollback))
+    assert.doesNotMatch(rb, /\bCASCADE\b|\bTRUNCATE\b|DROP\s+COLUMN/i)
+    assert.match(rb, /^BEGIN;/m)
+    assert.match(rb, /^COMMIT;/m)
+    assert.match(rb, /ACCESS EXCLUSIVE MODE/)
+    assert.match(rb, /RAISE EXCEPTION 'Откат запрещён/)
+    assert.equal(fs.existsSync(file('supabase', 'migrations', `${LIMIT}.sql`)), false, 'Supabase-варианта нет (только Яндекс)')
+    const same = [file('migration', 'yandex'), file('supabase', 'migrations'), file('migration', 'rollback'), file('migration', 'backup', 'checks')]
+      .flatMap((dir) => fs.readdirSync(dir)).filter((f) => f.startsWith(LIMIT.slice(0, 8)))
+    assert.deepEqual(same.sort(), [`${LIMIT}.check.sql`, `${LIMIT}.sql`, `${LIMIT}.sql`, `${LIMIT}_rollback.sql`].sort(), 'дата свободна во всех линиях')
   })
 
   it('20270405: миграция, проверка и откат — только Яндекс, чистый SQL; проверка совпадает с проверкой для копий и только читает; откат — с блокировкой и отказом; откат 20270330 знает порядок', () => {
@@ -1145,5 +1174,74 @@ describe('Контур.Фокус, схема: миграции на слепк�
     assert.equal(stateOf(after).details, true)
     internal(`UPDATE public.counterparties SET kpp = '770501009' WHERE id = ${lit(after)}`)
     assert.equal(stateOf(after).details, false)
+  })
+
+  // ── 20270410: предел расширенных сведений 4 МиБ ──────────────────────────────────────────────────────────────────────────────────
+  const pad = (n) => `jsonb_build_object('version', 2, 'reportDate', null, 'pad', repeat('x', ${n}))`
+  const sizeOf = (id) => Number(internalJson(`select to_jsonb(coalesce(octet_length(focus_details::text), 0)) from public.counterparties where id = ${lit(id)}`))
+  const padTo = (bytes) => bytes - Number(sql(`select octet_length(${pad(0)}::text)`))
+
+  it('20270410: проверка до — FAIL без ошибки; накат поверх 20270405 — только OK, повтор безопасен; граница 4194304 байт; остальное не изменилось', () => {
+    for (const out of [fileOut(F.limitCheck), fileOut(F.limitBackup)]) {
+      assert.ok(lines(out).every((l) => /^(OK|FAIL) /.test(l)), out)
+      assert.equal(fails(out).length, 1, 'до наката красный только пункт о пределе')
+    }
+    const cp = seed.counterparty({ name: 'ООО «Тест-Предел»', inn: inn10('770500601') })
+    const set = (n) => `UPDATE public.counterparties SET focus_details = ${pad(n)} WHERE id = ${lit(cp)}`
+    failsWith(set(padTo(262145)), /23514.*counterparties_focus_details_shape/)
+    S.beforeLimit = detailsDefs()
+    psqlAt(db.port, null, { file: F.limit })
+    const once = detailsDefs()
+    psqlAt(db.port, null, { file: F.limit })
+    assert.deepEqual(detailsDefs(), once, 'повтор безопасен')
+    assert.equal(oks(fileOut(F.limitCheck)), 2)
+    assert.equal(oks(fileOut(F.limitBackup)), 2)
+    // Меняется только ограничение формы.
+    const { shape: before, ...restBefore } = S.beforeLimit
+    const { shape: after, ...restAfter } = once
+    assert.deepEqual(restAfter, restBefore)
+    assert.equal(after, before.replace('262144', '4194304'))
+    // Проверка 20270405: единственный красный пункт теперь — прежний предел.
+    const prior = fails(fileOut(F.detailsCheck))
+    assert.equal(prior.length, 1, prior.join('\n'))
+    assert.match(prior[0], /262144/)
+    must(set(padTo(262145)))
+    must(set(padTo(4194304)))
+    assert.equal(sizeOf(cp), 4194304)
+    failsWith(set(padTo(4194305)), /23514.*counterparties_focus_details_shape/)
+    // Форма прежняя: без reportDate или version — отказ; reportDate со значением null (только реестр) допустим.
+    for (const value of [{ version: 2 }, { reportDate: null }]) failsWith(`UPDATE public.counterparties SET focus_details = ${jlit(value)} WHERE id = ${lit(cp)}`, /23514.*counterparties_focus_details_shape/)
+    must(`UPDATE public.counterparties SET focus_details = ${jlit({ version: 2, reportDate: null, registry: { reportDate: '2026-12-01' } })} WHERE id = ${lit(cp)}`)
+    internal(`UPDATE public.counterparties SET inn = ${lit(inn10('770500602'))} WHERE id = ${lit(cp)}`)
+    assert.equal(stateOf(cp).details, false, 'смена ИНН очищает и ключ registry')
+  })
+
+  it('откат 20270410: отказ при сведениях больше 262144 байт (в том числе у удалённой карточки) без изменений; затем прежний предел, повтор и повторный накат', () => {
+    const rollback = () => run(read(F.limitRollback))
+    const big = seed.counterparty({ name: 'ООО «Тест-Предел-Откат»', inn: inn10('770500603') })
+    const small = seed.counterparty({ name: 'ООО «Тест-Предел-Малые»', inn: inn10('770500604') })
+    putDetails(small, details('метка-малые'))
+    const withLimit = detailsDefs()
+    must(`UPDATE public.counterparties SET focus_details = ${pad(padTo(262145))} WHERE id = ${lit(big)}`)
+    for (const deleted of ['NULL', 'now()']) {
+      internal(`UPDATE public.counterparties SET deleted_at = ${deleted} WHERE id = ${lit(big)}`)
+      assert.match(errOf(rollback()).message, /Откат запрещён: у карточек контрагентов \(в том числе удалённых\) расширенные сведения/)
+      assert.deepEqual(detailsDefs(), withLimit, 'отказ ничего не изменил')
+      assert.equal(sizeOf(big), 262145)
+    }
+    // Ровно 262144 помещается в прежний предел — откат проходит.
+    must(`UPDATE public.counterparties SET focus_details = ${pad(padTo(262144))} WHERE id = ${lit(big)}`)
+    must(read(F.limitRollback))
+    const back = detailsDefs()
+    assert.deepEqual(back, S.beforeLimit, 'ограничение — как в 20270405')
+    assert.equal(oks(fileOut(F.detailsCheck)), 4)
+    assert.equal(fails(fileOut(F.limitCheck)).length, 1)
+    assert.equal(sizeOf(big), 262144, 'данные не тронуты')
+    assert.equal(stateOf(small).details, true)
+    must(read(F.limitRollback))
+    assert.deepEqual(detailsDefs(), back, 'повтор отката ничего не меняет')
+    psqlAt(db.port, null, { file: F.limit })
+    assert.deepEqual(detailsDefs(), withLimit)
+    assert.equal(oks(fileOut(F.limitCheck)), 2)
   })
 })

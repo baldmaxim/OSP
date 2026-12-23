@@ -132,8 +132,8 @@ describe('очередь и воркер «Контур.Фокус» на нас
     tmp = stand.tmp
     // Статус «Неактивна» (20270317): слепок схемы прода его ещё не знает, а сверка обязана находить и неактивные карточки.
     psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', '20270317_counterparty_status_inactive.sql') })
-    // 20270405 — колонка focus_details (расширенные сведения детальной выгрузки); к строкам реестровой выгрузки отношения не имеет.
-    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270401_counterparty_focus_user_jobs', '20270405_counterparty_focus_details']) {
+    // 20270405 — колонка focus_details (расширенные сведения обеих выгрузок), 20270410 — предел её размера 4 МиБ.
+    for (const m of ['20270330_counterparty_focus', '20270331_api_keys_counterparties', '20270401_counterparty_focus_user_jobs', '20270405_counterparty_focus_details', '20270410_counterparty_focus_details_limit']) {
       psqlAt(stand.db.port, null, { file: path.join(ROOT, 'migration', 'yandex', `${m}.sql`) })
     }
     barrierFile = path.join(tmp, 'db-readonly')
@@ -1808,13 +1808,13 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(row.focus_data.source.jobId, jobId)
       assert.deepEqual(row.focus_details, { ...detailsOf(), reportDate: '2026-12-10' })
       const update = texts.find((t) => /^\s*update public\.counterparties/i.test(t))
-      assert.match(update, /focus_details = coalesce\(u\.focus_details::jsonb, c\.focus_details\)/)
+      assert.match(update, /focus_details = coalesce\(u\.focus_details::jsonb \|\| case when c\.focus_details -> 'registry' is not null/)
       assert.doesNotMatch(update.slice(update.search(/\bset\b/i), update.search(/\bfrom\b/i)), /\b(inn|kpp)\b/)
       const audit = JSON.parse((await q(`select changes::text as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1 and op = 'UPDATE' order by id desc limit 1`, [card.id]))[0].t)
       assert.ok(!JSON.stringify(audit).includes('Иванов Иван Иванович'), 'значения расширенных сведений в журнале базы не светятся')
     })
 
-    it('реестровая выгрузка колонку не упоминает вовсе (образ раньше миграции продолжает принимать реестр) и сведений не пишет', async () => {
+    it('реестровая выгрузка без расширенных сведений колонку не упоминает вовсе (образ раньше миграции продолжает принимать реестр)', async () => {
       const texts = []
       const ctx = makeFocus({ db: hookedDb((t) => { texts.push(t) }) })
       const card = await seedCard()
@@ -2041,13 +2041,13 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.equal(job.status, 'succeeded', JSON.stringify(job.errorCode))
       const real = (await one(`select octet_length(focus_details::text) as n from public.counterparties where id = $1`, [card.id])).n
       assert.equal(real, estimated, 'оценка размера совпала с размером jsonb::text в базе')
-      assert.ok(real <= 262144)
+      assert.ok(real <= 4194304)
     })
 
     it('сведения больше предела базы: CHECK отвергает, пакет откатывается, задание закрыто failed/apply_failed, карточка не тронута', async () => {
       const ctx = makeFocus()
       const card = await seedCard()
-      const details = detailsOf({ statistics: Array.from({ length: 600 }, () => 'ж'.repeat(500)) })
+      const details = detailsOf({ statistics: Array.from({ length: 4500 }, () => 'ж'.repeat(500)) })
       const { job } = await company(ctx, card.inn, { details })
       assert.equal(job.status, 'failed')
       assert.equal(job.errorCode, 'apply_failed')
@@ -2084,6 +2084,162 @@ describe('очередь и воркер «Контур.Фокус» на нас
   })
 
   // Обёртка над app: после каждого запроса транзакции записи вызывает hook(text) — например, создаёт файл барьера «сразу после DML».
+  // ── Обе выгрузки в одной записи: часть карточки компании и ключ registry ──────────────────────────────────
+  describe('две части расширенных сведений: слияние в SQL, даты, очистка, пределы и замечания', () => {
+    const DATE = '2026-12-10'
+    const OLDER = '2026-12-09'
+    const NEWER = '2026-12-11'
+    const person = { position: 'Директор', name: 'Выдуман Пётр Петрович', inn: null, since: null }
+    const registryPart = (over = {}) => ({
+      enforcement: { count: 2, amount: '1500.50' }, otherInfo: 'МЕТКА-ДРУГАЯ-ИНФОРМАЦИЯ', supplierContracts: { amountRub: 120000, count: 3 },
+      notes: null, warnings: [], truncated: {}, ...over,
+    })
+    const companyPart = (over = {}) => ({ version: 2, heads: [person], lists: [], warnings: [], truncated: {}, ...over })
+    const companyValues = { enforcement: { count: null, amount: null }, company: { otherInfo: null } }
+    let n = 0
+    const registry = (ctx, inn, { date = DATE, details = registryPart(), over = {}, parsed } = {}) =>
+      importFile(ctx, { bytes: book([fileRow({ inn, innRaw: inn, details, ...over })], parsed), date, name: `реестр-${++n}.xlsx` })
+    const company = (ctx, inn, { date = DATE, details = companyPart(), over = {} } = {}) =>
+      importFile(ctx, { bytes: book([fileRow({ inn, innRaw: inn, row: 1, details, values: companyValues, ...over })], { kind: 'company', sheet: 'Сводка и история' }), date, name: `компания-${++n}.xlsx` })
+    const details = async (id) => (await cardRow(id)).focus_details
+
+    it('реестр пишет только ключ registry: записи не было — {version: 2, reportDate: null}; следующий файл без столбца прежнее значение оставляет', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const first = await registry(ctx, card.inn)
+      assert.equal(first.job.status, 'succeeded')
+      assert.equal(first.job.result.updated, 1)
+      assert.equal(first.job.result.detailsUpdated, undefined, 'сведения идут тем же UPDATE, что и отчёт')
+      assert.deepEqual(await details(card.id), { version: 2, reportDate: null, registry: { ...registryPart(), reportDate: DATE } })
+      const { otherInfo, ...less } = registryPart({ sites: ['example.invalid'] })
+      await registry(ctx, card.inn, { date: NEWER, details: less })
+      assert.deepEqual((await details(card.id)).registry, { ...registryPart({ sites: ['example.invalid'] }), reportDate: NEWER }, 'слияние неглубокое: прежний ключ остался')
+      // Ключ есть в новом файле с пустой ячейкой — прежнее значение заменяется на «нет данных».
+      await registry(ctx, card.inn, { date: '2026-12-12', details: registryPart({ enforcement: { count: null, amount: null }, otherInfo: null }) })
+      const last = (await details(card.id)).registry
+      assert.deepEqual([last.enforcement, last.otherInfo, last.sites], [{ count: null, amount: null }, null, ['example.invalid']])
+    })
+
+    for (const [relation, second] of [['старше', OLDER], ['той же даты', DATE], ['новее', NEWER]]) {
+      it(`карточка компании и затем реестр ${relation}; и наоборот: исп. производства, «Другая информация» и госзакупки не пропадают`, async () => {
+        const ctx = makeFocus()
+        // карточка → реестр
+        const a = await seedCard()
+        await company(ctx, a.inn)
+        const reg = await registry(ctx, a.inn, { date: second })
+        assert.equal(reg.job.status, 'succeeded')
+        const rowA = await cardRow(a.id)
+        assert.deepEqual(rowA.focus_details.registry, { ...registryPart(), reportDate: second })
+        assert.deepEqual([rowA.focus_details.heads, rowA.focus_details.reportDate, rowA.focus_details.version], [[person], DATE, 2])
+        assert.equal(reg.job.result.detailsUpdated, second === NEWER ? undefined : 1)
+        assert.equal(rowA.focus_data.source.kind, second === NEWER ? 'registry' : 'company')
+        // реестр → карточка
+        const b = await seedCard()
+        await registry(ctx, b.inn)
+        const comp = await company(ctx, b.inn, { date: second })
+        assert.equal(comp.job.status, 'succeeded')
+        const rowB = await cardRow(b.id)
+        assert.deepEqual(rowB.focus_details.registry, { ...registryPart(), reportDate: DATE }, 'часть реестра карточка компании сохраняет')
+        assert.deepEqual([rowB.focus_details.heads, rowB.focus_details.reportDate], [[person], second])
+        assert.equal(comp.job.result.detailsUpdated, second === OLDER ? 1 : undefined)
+      })
+    }
+
+    it('повтор той же даты поверх записи v1 дописывает (карточка компании и реестр), второй повтор — без изменений и без записи', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await company(ctx, card.inn)
+      const v1 = { version: 1, reportDate: DATE, heads: [person], leasing: [{ number: 'Л-ВЫДУМ-1' }], ekg: null, warnings: [] }
+      await q(`update public.counterparties set focus_details = $2::jsonb where id = $1`, [card.id, JSON.stringify(v1)])
+      const again = await company(ctx, card.inn)
+      assert.deepEqual([again.job.result.unchanged, again.job.result.detailsUpdated], [1, 1])
+      const merged = await details(card.id)
+      assert.deepEqual([merged.version, merged.leasing, merged.ekg], [2, v1.leasing, null], 'листов в новом файле нет — перенесены')
+      const reg = await registry(ctx, card.inn)
+      assert.deepEqual([reg.job.result.unchanged, reg.job.result.detailsUpdated], [1, 1], 'части реестра не было — дописана при той же дате')
+      const stamp = (await cardRow(card.id)).updated_at.getTime()
+      for (const repeat of [await company(ctx, card.inn), await registry(ctx, card.inn)]) {
+        assert.equal(repeat.job.result.unchanged, 1)
+        assert.equal(repeat.job.result.detailsUpdated, undefined)
+      }
+      assert.equal((await cardRow(card.id)).updated_at.getTime(), stamp, 'карточка не записывалась')
+    })
+
+    it('несколько строк реестра в одном пакете: части попадают в свои карточки; строка без details колонку не меняет', async () => {
+      const ctx = makeFocus()
+      const [a, b, c] = [await seedCard(), await seedCard(), await seedCard()]
+      await company(ctx, c.inn)
+      const before = await details(c.id)
+      const row = (card, i, det) => fileRow({ inn: card.inn, innRaw: card.inn, row: i, ...(det ? { details: det } : {}) })
+      const { job } = await importFile(ctx, { rows: [row(a, 2, registryPart({ otherInfo: 'А' })), row(b, 3, registryPart({ otherInfo: 'Б' })), row(c, 4, null)], date: NEWER })
+      assert.equal(job.result.updated, 3)
+      assert.equal((await details(a.id)).registry.otherInfo, 'А')
+      assert.equal((await details(b.id)).registry.otherInfo, 'Б')
+      assert.deepEqual(await details(c.id), before)
+    })
+
+    it('смена ИНН и КПП очищает всё, включая registry; журнал базы значений не содержит', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard({ kpp: '770101001' })
+      const fill = async () => {
+        await company(ctx, card.inn)
+        await registry(ctx, card.inn)
+        assert.ok((await details(card.id)).registry)
+      }
+      await fill()
+      await q(`update public.counterparties set kpp = '770101002' where id = $1`, [card.id])
+      assert.equal(await details(card.id), null)
+      await q(`update public.counterparties set kpp = '770101001' where id = $1`, [card.id])
+      await fill()
+      await q(`update public.counterparties set inn = $2 where id = $1`, [card.id, nextInn()])
+      assert.equal(await details(card.id), null)
+      const audit = (await q(`select coalesce(string_agg(changes::text, ' '), '') as t from osp_private.data_audit_log where table_name = 'counterparties' and row_id = $1`, [card.id]))[0].t
+      for (const mark of ['МЕТКА-ДРУГАЯ-ИНФОРМАЦИЯ', 'Выдуман Пётр Петрович', 'supplierContracts']) assert.ok(!audit.includes(mark), mark)
+      assert.ok(audit.includes('focus_details'), 'имя скрытого столбца названо')
+    })
+
+    it('итог задания: warned и unknownColumns — только когда есть; замечания строку не пропускают', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const warnings = [{ code: 'authorizedCapital_invalid', field: 'authorizedCapital', column: 'H' }]
+      const { job } = await registry(ctx, card.inn, { over: { warnings }, parsed: { unknownColumns: ['Новый выдуманный столбец', 'я'.repeat(300)] } })
+      assert.equal(job.status, 'succeeded')
+      assert.deepEqual([job.result.updated, job.result.skipped, job.result.warned], [1, 0, 1])
+      assert.deepEqual(job.result.unknownColumns, ['Новый выдуманный столбец', 'я'.repeat(100)])
+      const clean = await registry(ctx, card.inn, { date: NEWER, parsed: { unknownColumns: [] } })
+      assert.equal('warned' in clean.job.result, false)
+      assert.equal('unknownColumns' in clean.job.result, false)
+    })
+
+    it('до 20270410 (прежний предел 256 КиБ) крупные сведения — failed/details_unavailable без повторов и паузы; реестр и небольшие принимаются; после migrate файл применяется', async () => {
+      const dir = path.join(ROOT, 'migration')
+      const NAME = '20270410_counterparty_focus_details_limit'
+      await q(`update public.counterparties set focus_details = null where octet_length(focus_details::text) > 262144`)
+      psqlAt(stand.db.port, null, { file: path.join(dir, 'rollback', `${NAME}_rollback.sql`) })
+      try {
+        const ctx = makeFocus()
+        const [a, b] = [await seedCard(), await seedCard()]
+        const big = 'ж'.repeat(150000)
+        for (const [card, run] of [[a, () => company(ctx, a.inn, { details: companyPart({ note: big }) })], [b, () => registry(ctx, b.inn, { details: registryPart({ notes: big }) })]]) {
+          const { job, stats, jobId } = await run()
+          assert.deepEqual([stats.outcomes, job.status, job.errorCode], [['failed'], 'failed', 'details_unavailable'])
+          const raw = await jobRow(jobId)
+          assert.deepEqual([raw.file_bytes, raw.attempts], [null, 1], 'закрыто сразу, файл очищен')
+          const row = await cardRow(card.id)
+          assert.deepEqual([row.focus_data, row.focus_details], [null, null], 'пакет откатился целиком')
+        }
+        assert.equal((await registry(ctx, a.inn)).job.status, 'succeeded', 'небольшие сведения принимаются, воркер не на паузе')
+      } finally {
+        psqlAt(stand.db.port, null, { file: path.join(dir, 'yandex', `${NAME}.sql`) })
+      }
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const after = await company(ctx, card.inn, { details: companyPart({ note: 'ж'.repeat(150000) }) })
+      assert.equal(after.job.status, 'succeeded')
+      assert.equal((await details(card.id)).note.length, 150000)
+    })
+  })
+
   function hookedDb(hook) {
     return {
       ...app,
