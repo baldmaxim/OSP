@@ -56,7 +56,7 @@ export const API_RESOURCES = [
   { code: DOC_REVIEW_SCOPE, label: 'Заявки на проверку ДП/ДС: выгрузка', path: '/api/doc-review/v1', hint: 'Отдельный ключ для программы выгрузки заявок и документов на ПК: чтение выгрузки, запись журнала обработки ИИ и сообщений в обсуждение заявки (заявки и файлы не меняет), один ключ на одну установку',
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
   { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
-    checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,description,status&order=created_at.desc&limit=10' },
+    checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,work_description,status&tender_type=eq.main&deleted_at=is.null&order=start_date.desc.nullslast,id&limit=10' },
   { code: CP_READ, label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
     checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
   { code: CP_FOCUS_READ, label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
