@@ -242,11 +242,24 @@ describe('Договоры в заявках на ДС и у контраген�
   // 28.10.2026: с «Договором», «Статусом ОКС» и «Комментарием» таблица выросла до 124.75rem, а порог overflow-x: clip
   // остался под 98.75rem — на широком мониторе «Комментарий» и «Действия» уходили за край без прокрутки. Теперь
   // связанное — в одном столбце (99.5rem, как до этих столбцов), а clip — только там, где таблица помещается.
-  it('реестр помещается в окно: № ДС — под договором, ответственный — под статусом, комментарий — под статусом ОКС', async () => {
+  // С 03.12.2026 столбца «Статус и ответственный» нет: статус заявки и ответственный — в столбце «Объект», под названием,
+  // на его месте «Статус СТО» (миграция 20270311; в стенде колонки базы включает сам тест). Столбцы стали уже: всего
+  // 91.75rem вместо 99.5rem, и с 217px обвязки таблица помещается уже в окне 1840, а не помещается — в окне 1600.
+  it('реестр помещается в окно: № ДС — под договором, статус и ответственный — под объектом, комментарий — под статусом ОКС', async () => {
     // Обвязка приложения и полоса 217px слева: сайдбар 200px + полоса прокрутки 17px (у безголового Chromium её нет).
-    for (const width of [1840, 1880, 1920, 2000, 2400]) {
+    for (const width of [1600, 1840, 1880, 1920, 2000, 2400]) {
       const { page, errors, close } = await openPage(`${DC}&dcContracts=1&dcSubmission=1&shell=1`, '.dcr-table tbody tr', { width, height: 1000 })
       try {
+        // Колонки СТО — как после миграции 20270311: полный набор столбцов; страница монтируется заново.
+        await page.evaluate(() => {
+          for (const r of window.__fakeDb.dc_requests) Object.assign(r, { sto_status: 'not_started', sto_user_id: null, sto_name: null })
+          window.__fakeTouch('dc_requests')
+          window.__navigate('/stand/none')
+        })
+        await page.locator('.dcr-table').waitFor({ state: 'detached' })
+        await page.evaluate(() => window.__navigate('/dc-requests'))
+        await page.locator('.dcr-table thead th', { hasText: 'Статус СТО' }).waitFor()
+        await page.locator('.dcr-table tbody tr td.ui-rownum').first().waitFor()
         await page.addStyleTag({ content: '.layout { display: flex; } .layout::before { content: ""; flex: 0 0 217px; }' })
         // Помещается ли таблица, страница узнаёт по изменению размера места под неё — кадр-другой.
         await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
@@ -262,15 +275,18 @@ describe('Договоры в заявках на ДС и у контраген�
           }
         })
         assert.deepEqual(m.headers, ['№', 'Объект', 'Контрагент', 'Договор и № ДС', 'Описание ДС', 'Сумма, руб. с НДС 22%',
-          'Статус и ответственный', 'Документы', 'Статус ОКС', 'Действия'])
+          'Статус СТО', 'Документы', 'Статус ОКС', 'Действия'])
         // Срезать без прокрутки нельзя: когда горизонтальной прокрутки нет (hidden — с 28.10, когда таблица
-        // прокручивается в своём блоке под закреплённой шапкой; раньше clip), «Действия» целиком внутри; от 1880 окна
-        // таблица помещается вся (03.11: у блока таблицы нет чужих полей по 16px — раньше было от 1920).
-        if (['clip', 'hidden'].includes(m.overflow) || width >= 1880) assert.ok(m.lastRight <= m.boxRight + 0.5, `${width}: ${JSON.stringify(m)}`)
-        if (width === 1840) assert.equal(m.overflow, 'auto', 'не помещается — прокрутка, а не обрезка')
+        // прокручивается в своём блоке под закреплённой шапкой; раньше clip), «Действия» целиком внутри; от 1840 окна
+        // таблица помещается вся (03.12: столбцы стали уже — раньше было от 1880).
+        if (['clip', 'hidden'].includes(m.overflow) || width >= 1840) assert.ok(m.lastRight <= m.boxRight + 0.5, `${width}: ${JSON.stringify(m)}`)
+        if (width === 1600) assert.equal(m.overflow, 'auto', 'не помещается — прокрутка, а не обрезка')
         if (width === 1920) {
-          assert.match(await row(page, 12).locator('.dcr-resp-line').innerText(), /Юристов Ю\.\s*Ю\./)
-          assert.match(await row(page, 14).locator('.dcr-resp-line').innerText(), /Не назначен/)
+          // Второй столбец — «Объект» (порядок заголовков проверен выше): под ним статус заявки и ответственный.
+          const underObject = (no) => row(page, no).locator('td:nth-child(2) .dcr-object-status')
+          assert.equal(await underObject(12).locator('.dcr-status-chip').count(), 1)
+          assert.match(await underObject(12).locator('.dcr-resp-line').innerText(), /Юристов Ю\.\s*Ю\./)
+          assert.match(await underObject(14).locator('.dcr-resp-line').innerText(), /Не назначен/)
           // Комментарий статуса ОКС правит только «Отдел по удорожанию» (20261118) — у администратора стенда он текстом.
           assert.equal((await row(page, 12).locator('td.dcr-cell-sub .dcr-sub-comment-text').innerText()).trim(), 'Письмо № 123')
         }

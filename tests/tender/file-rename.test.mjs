@@ -98,8 +98,9 @@ describe('Окно просмотра: переименование', { skip: !l
     const d = window.__fakeDb.s3_documents.find((r) => r.id === x)
     return d && { file_name: d.file_name, s3_key: d.s3_key }
   }, id)
+  // У Word и Excel рядом в шапке «Скачать» того же вида — кнопку берём по подписи.
   const startRename = async (page) => {
-    await page.locator('.s3-doc-rename-btn').click()
+    await page.locator('.s3-doc-rename-btn', { hasText: 'Переименовать' }).click()
     return page.locator('.s3-doc-rename-input')
   }
 
@@ -223,17 +224,44 @@ describe('Окно просмотра: переименование', { skip: !l
     } finally { await close() }
   })
 
-  it('файл без просмотра: «Скачать» — под новым именем', async () => {
+  // С 13.11.2026 Word открывается в окне (docx-preview): «Скачать» у него — в шапке.
+  it('Word в окне: «Скачать» в шапке — под новым именем', async () => {
     const { page, errors, close } = await open('dcf-2', { flags: { __fakeRemoteFiles: true } })
     try {
       const input = await startRename(page)
       assert.equal(await page.locator('.s3-doc-rename-ext').innerText(), '.docx')
       await input.fill('Письмо заказчику')
       await input.press('Enter')
-      const btn = page.locator('.s3-doc-preview-fallback button')
-      await btn.getByText('Скачать «Письмо заказчику.docx»').waitFor()
+      await page.locator('.s3-doc-modal-title', { hasText: 'Письмо заказчику.docx' }).waitFor()
+      assert.equal(await page.locator('.s3-doc-preview-fallback').count(), 0, 'просмотр есть — заглушки «не поддерживается» нет')
+      const btn = page.locator('.s3-doc-preview-name button', { hasText: 'Скачать' })
       const [download] = await Promise.all([page.waitForEvent('download'), btn.click()])
       assert.equal(download.suggestedFilename(), 'Письмо заказчику.docx')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('файл без просмотра: «Скачать» — под новым именем', async () => {
+    const { page, errors, close } = await open('dcf-2', { flags: { __fakeRemoteFiles: true } })
+    try {
+      // Просмотра нет у старого формата Word (.doc): тот же файл стенда под таким именем, список перечитывается заново.
+      await page.locator('.s3-doc-modal-close').click()
+      await page.evaluate(() => {
+        Object.assign(window.__fakeDb.s3_documents.find((r) => r.id === 'dcf-2'), { file_name: 'Письмо.doc', mime_type: 'application/msword' })
+      })
+      await page.evaluate(() => window.__navigate('/stand/away'))
+      await page.locator('.s3-doc-table').waitFor({ state: 'detached' })
+      await page.evaluate(() => window.__navigate('/stand/file-list'))
+      await page.locator('.s3-doc-table tbody tr', { hasText: 'Письмо.doc' }).getByRole('button', { name: 'Просмотр' }).click()
+
+      const input = await startRename(page)
+      assert.equal(await page.locator('.s3-doc-rename-ext').innerText(), '.doc')
+      await input.fill('Письмо заказчику')
+      await input.press('Enter')
+      const btn = page.locator('.s3-doc-preview-fallback button')
+      await btn.getByText('Скачать «Письмо заказчику.doc»').waitFor()
+      const [download] = await Promise.all([page.waitForEvent('download'), btn.click()])
+      assert.equal(download.suggestedFilename(), 'Письмо заказчику.doc')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
