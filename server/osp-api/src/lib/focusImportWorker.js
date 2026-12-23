@@ -29,9 +29,10 @@
 //     и по его исчерпании дают failed/apply_unavailable (занятые карточки — apply_busy); тайм-аут и ошибка кода — повтор с задержкой, попытка НЕ
 //     возвращается (следующий захват — новая попытка), исчерпаны — failed/apply_failed. Взаимная блокировка (40P01) хранилище переводит в busy
 //     (откат и отложенный повтор с возвратом попытки). Исключение — барьер записи: писать нельзя, задание ждёт конца срока захвата;
-//   • детальная выгрузка одной компании до миграции 20270405 (колонки focus_details нет, образ выложен раньше migrate): failed/details_unavailable
-//     сразу, файл очищен, карточка не тронута, воркер НЕ простаивает — реестровые выгрузки в этом окне принимаются как прежде. Нет схемы совсем —
-//     пауза до повторной проверки (schemaRecheckMs) и отложение реестровых заданий, как раньше;
+//   • база ещё не принимает расширенные сведения (образ выложен раньше migrate: нет колонки focus_details — до 20270405, или сведения больше
+//     прежнего предела 262144 — до 20270410): failed/details_unavailable сразу, без повторов, файл очищен, карточки не тронуты (пакет откатился
+//     целиком), воркер НЕ простаивает; после migrate файл загружают заново. Реестровый файл без расширенных сведений и до миграций принимается
+//     как прежде. Нет схемы совсем — пауза до повторной проверки (schemaRecheckMs) и отложение реестровых заданий, как раньше;
 //   • запись воркера допустима, только пока задание running, токен свой и срок не истёк; иначе попытка завершается локально;
 //   • журнал: id задания, коды и счётчики — без ключа, байтов, значений ячеек и ИНН.
 import { dbUnavailable } from './db.js'
@@ -168,6 +169,15 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
     }
   }
 
+  // База ещё не принимает расширенные сведения: повтор до migrate даст то же — задание закрывается сразу, воркер на паузу не встаёт.
+  // Запись не прошла (база недоступна) — исходная ошибка уходит дальше, задание дождётся конца срока захвата.
+  async function closeDetailsUnavailable(job, err) {
+    let ok
+    try { ok = await store.fail(job, 'details_unavailable') } catch { throw err }
+    logger.warn({ job: job.id, code: 'details_unavailable', written: ok }, 'focus import: расширенные сведения база пока не принимает, задание закрыто')
+    return ok ? 'failed' : 'lost'
+  }
+
   // Сбой применения, которого нет среди обычных исходов. Что безопасно записать, зависит от причины:
   //   • барьер записи — писать нельзя вовсе (так задумано: переносу данных не должна мешать запись состояния очереди); задание остаётся
   //     running до конца срока захвата, и попытка расходуется — редкий случай, повторять нечем;
@@ -179,16 +189,11 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
     if (err?.code === 'barrier') throw err
     const safe = async (write) => { try { return await write() } catch { return null } }
     if (err?.code === 'schema_missing') {
-      // Детальная выгрузка одной компании (kind: 'company') до миграции: колонки focus_details нет (42703), пакет откатился, карточка не тронута.
-      // Задание закрывается сразу — failed/details_unavailable с понятным текстом «повторите позже» — и воркер НЕ встаёт на паузу: реестровые
-      // выгрузки в этом окне принимаются как прежде (их UPDATE колонку не упоминает), а детальные не должны их задерживать. Если схемы нет целиком,
-      // следующее реестровое задание упадёт тем же schema_missing и поставит паузу, как раньше.
-      if (parsed?.kind === 'company') {
-        const ok = await safe(() => store.fail(job, 'details_unavailable'))
-        if (ok === null) throw err // запись не прошла (база недоступна) — пауза до повторной проверки схемы, срок захвата истечёт сам
-        logger.warn({ job: job.id, code: 'details_unavailable', written: ok }, 'focus import: расширенные сведения база пока не принимает, задание закрыто')
-        return ok ? 'failed' : 'lost'
-      }
+      // Детальная выгрузка одной компании (kind: 'company') без схемы: задание закрывается сразу — failed/details_unavailable с понятным текстом
+      // «повторите позже» — и воркер НЕ встаёт на паузу: реестровые выгрузки не должны задерживаться из-за детальных. Если схемы нет целиком,
+      // следующее реестровое задание упадёт тем же schema_missing и поставит паузу, как раньше. Отсутствие самой колонки или прежний предел
+      // хранилище называет само (details_unavailable, applyJob).
+      if (parsed?.kind === 'company') return closeDetailsUnavailable(job, err)
       // Реестровое задание: схемы нет совсем (образ выложен раньше migrate). Карточки не тронуты (пакет откатился). Задание — в очередь с возвратом
       // попытки и отложением (иначе оно висело бы running до конца срока захвата, а попытки сгорали); по исчерпании лимита отложений —
       // failed/apply_unavailable. Воркер при этом ждёт схему (schemaRecheckMs), как и раньше.
@@ -219,12 +224,13 @@ export function createFocusImportWorker({ store, gate, isReadOnly = () => false,
   async function applyJob(job, parsed) {
     try {
       const res = await applyWithRetries(job, parsed)
-      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows, ...(res.counts.detailsUpdated ? { detailsUpdated: res.counts.detailsUpdated } : {}) } : { code: res.code }) },
+      logger.info({ job: job.id, outcome: res.outcome, ...(res.counts ? { rows: res.counts.rows, updated: res.counts.updated, unchanged: res.counts.unchanged, skipped: res.counts.skippedRows, ...(res.counts.detailsUpdated ? { detailsUpdated: res.counts.detailsUpdated } : {}), ...(res.counts.warned ? { warned: res.counts.warned } : {}) } : { code: res.code }) },
         'focus import: задание завершено')
       return res.outcome
     } catch (err) {
       if (err?.code === 'busy') return deferApply(job)
       if (err?.code === 'access_unavailable') return deferApply(job, 'access')
+      if (err?.code === 'details_unavailable') return closeDetailsUnavailable(job, err)
       if (err?.code === 'lease_lost') {
         logger.warn({ job: job.id }, 'focus import: захват потерян, попытка завершена локально')
         return 'lost'
