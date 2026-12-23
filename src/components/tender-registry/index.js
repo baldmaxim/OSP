@@ -4,7 +4,7 @@ import './registryGrid.css'
 
 export { default as TenderNumCell } from './TenderNumCell.jsx'
 export { default as TenderObjectCell } from './TenderObjectCell.jsx'
-export { default as TenderDescCell } from './TenderDescCell.jsx'
+export { default as TenderDescCell, TenderDescContent } from './TenderDescCell.jsx'
 export { default as TenderDeadlineCell } from './TenderDeadlineCell.jsx'
 export { default as ResponsibleCell } from './ResponsibleCell.jsx'
 export { default as TenderOpenCell } from './TenderOpenCell.jsx'

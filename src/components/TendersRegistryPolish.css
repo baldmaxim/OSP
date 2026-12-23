@@ -504,8 +504,8 @@ tr:hover .mat-notes-tools { opacity: 1; }
    тире; главный статус длиннее «Заявка на тендер» — в две строки. */
 .ui-work.ui-work.tp-dense .tp-grid { min-width: 92rem; }
 .ui-work.ui-work.tp-dense .tp-grid.data-table--compact { min-width: 67.25rem; }
-.ui-work.ui-work.tp-dense .tp-c-num { width: 6rem; }   /* № + раскрытие, под ними «3/10 КП» */
-.ui-work.ui-work.tp-dense .tp-c-object { width: 10rem; }   /* название + «Показать адрес» */
+.ui-work.ui-work.tp-dense .tp-c-num { width: 6rem; }   /* раскрытие, № и «3/7 КП» первой строкой */
+.ui-work.ui-work.tp-dense .tp-c-object { width: 11.75rem; }   /* название + «Показать адрес» */
 .ui-work.ui-work.tp-dense .tp-c-status { width: 8.5rem; }   /* «Идет тендерная процедура» в две строки */
 .ui-work.ui-work.tp-dense .tp-c-winner { width: 11rem; }
 .ui-work.ui-work.tp-dense .tp-c-period { width: 8.5rem; }   /* «17.09 — 21.09.2026» целиком */
@@ -520,8 +520,9 @@ tr:hover .mat-notes-tools { opacity: 1; }
    на широком мониторе росло только оно. Теперь у всех столбцов ширины, и браузер (table-layout: fixed) делит
    лишнее место между ВСЕМИ пропорционально. 14rem — то, что описанию оставалось в самом узком окне без
    прокрутки (92rem − 78rem остальных); в других наборах столбцов (завершённые, компактный вид, «Прочее») сумма
-   не больше их min-width — прокрутка появляется на том же окне, что и раньше. */
-.ui-work.ui-work.tp-dense .tp-c-desc { width: 14rem; }
+   не больше их min-width — прокрутка появляется на том же окне, что и раньше. С 23.12.2026 объекту отдано 1,75rem из
+   описания (14 → 12,25rem): суммы и min-width прежние. */
+.ui-work.ui-work.tp-dense .tp-c-desc { width: 12.25rem; }
 /* «Прочее» (29.10.2026) — тот же плотный вариант, но без «ВОРов и РД», плана затрат и тендера
    на материалы (−20,5rem): иначе в окне уже 92rem таблица прокручивалась бы ради широкого описания. */
 .ui-work.ui-work.tp-dense.tp-dept-other .tp-grid:not(.data-table--compact) { min-width: 71.5rem; }
@@ -585,11 +586,24 @@ tr:hover .mat-notes-tools { opacity: 1; }
 
 /* ── Плотный реестр: служебная колонка, переносы, действия в ячейках ──────── */
 
-/* № и раскрытие — сверху, счётчик участников/КП — под ними. */
-.ui-work.ui-work.tp-dense .tp-grid > tbody > tr > td.tp-num-merged { text-align: left; }
-.ui-work.ui-work.tp-dense .tp-num-top { display: flex; align-items: center; gap: 0.375rem; }
-.ui-work.ui-work.tp-dense .tp-num-value { min-width: 2.25rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Первой строкой — стрелка раскрытия (RowLead), номер и счётчик КП; ниже — отметки перезапуска, «заявки: N» и направление.
+   Не помещается счётчик — переносится под номер, не под стрелку. */
+.ui-work.ui-work.tp-dense .tp-grid > tbody > tr > td.tp-num-merged { text-align: left; padding-left: 0.25rem; padding-right: 0.125rem; }
+/* Промежутки 3px: с 4px «1/1 КП» не помещался рядом с трёхзначным номером на 1px. Снизу 3px — на столько стрелка (22px)
+   выступает под первую строку (16px), чтобы не задевать отметки под ней. */
+.ui-work.ui-work.tp-dense .tp-grid .tp-num-lead { gap: 0.1875rem; margin-bottom: 0.1875rem; }
+.ui-work.ui-work.tp-dense .tp-num-top { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.1875rem; }
+.ui-work.ui-work.tp-dense .tp-num-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ui-work.ui-work.tp-dense .tp-num-merged .kp-counter { margin-top: 0.1875rem; }
+/* Счётчик в строке номера — текст без подложки; цвет задают классы состояний. */
+.ui-work.ui-work.tp-dense .tp-grid .tp-num-merged .kp-counter.kp-counter--inline {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+}
 
 /* Без автоматических переносов по слогам: «мон-/таж», «пере-/запуск» мешали
    читать. Перенос — по пробелам; слово длиннее колонки всё же переносится
@@ -611,7 +625,8 @@ tr:hover .mat-notes-tools { opacity: 1; }
 }
 .ui-work.ui-work.tp-dense .tp-grid .phase-actions:empty { display: none; }
 .ui-work.ui-work.tp-dense .tp-grid .link-with-edit { gap: 0.125rem; }
-.ui-work.ui-work.tp-dense .tp-grid .link-with-edit .btn-icon { width: 1.5rem; height: 1.5rem; }
+/* Значки этапов («↗» и карандаш) — 24px. */
+.ui-work.ui-work.tp-dense .tp-grid :is(.link-with-edit, .phase-cell) .btn-icon { width: 1.5rem; height: 1.5rem; }
 
 /* ── Плотный реестр: адрес объекта под кнопкой «Показать адрес» ─────────────
    Адрес часто растягивал всю строку. По умолчанию свёрнут; кнопка — тихая
@@ -831,10 +846,10 @@ tr:hover .mat-notes-tools { opacity: 1; }
 }
 
 /* «Совместные» без ОС (08.12.2026) — «ВОРы и РД» есть, плана затрат и тендера на материалы нет (−13rem от 92rem). Чтобы
-   в окне 1280px (рабочая область 1246px) реестр шёл без прокрутки, описанию — 12,5rem: 65rem остальных + 12,5 = 77,5rem.
+   в окне 1280px (рабочая область 1246px) реестр шёл без прокрутки, описанию — 10,75rem: 66,75rem остальных + 10,75 = 77,5rem.
    Набор столбцов задаёт выбор направлений, а не маршрут (tenderDeptSelection.js). */
 .ui-work.ui-work.tp-dense.tp-dept-vor .tp-grid:not(.data-table--compact) { min-width: 77.5rem; }
-.ui-work.ui-work.tp-dense.tp-dept-vor .tp-grid:not(.data-table--compact) .tp-c-desc { width: 12.5rem; }
+.ui-work.ui-work.tp-dense.tp-dept-vor .tp-grid:not(.data-table--compact) .tp-c-desc { width: 10.75rem; }
 
 /* ── Направления реестра (08.12.2026): «Все» + ОС · ГО · Совместные · Прочее ─────────────────────────────────────────
    Рядом с названием, как переключатель направления в «ВОРах и РД»; галочки — как в «Проверке КП» (любые сочетания).
