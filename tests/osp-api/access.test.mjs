@@ -147,10 +147,10 @@ describe('osp-api: права объявлены на маршруте, закр
     const BINARY_BODY = ['/api/db/*', '/api/counterparties/v1/imports', '/api/counterparty-focus/imports']
     for (const r of table.filter((x) => x.method === 'POST' && !BINARY_BODY.includes(x.url))) assert.ok(Array.isArray(r.body), `у ${r.url} нет схемы тела`)
     assert.equal(table.find((x) => x.method === 'POST' && x.url === '/api/counterparties/v1/imports').body, null, 'схемы тела у приёма выгрузки нет: тело бинарное')
-    // «Контур.Фокус» портала: четыре маршрута сотрудника есть всегда (и на прежнем портале — тогда 503), открытых среди них нет; режим «проверка до тела» объявил только приём.
+    // «Контур.Фокус» портала: пять маршрутов сотрудника есть всегда (и на прежнем портале — тогда 503), открытых среди них нет; режим «проверка до тела» объявил только приём.
     const focusRoutes = table.filter((x) => x.url.startsWith('/api/counterparty-focus/'))
     assert.deepEqual(focusRoutes.map((x) => `${x.method} ${x.url}`).sort(), [
-      'GET /api/counterparty-focus/cards/:id', 'GET /api/counterparty-focus/imports', 'GET /api/counterparty-focus/imports/:jobId', 'POST /api/counterparty-focus/imports'])
+      'GET /api/counterparty-focus/cards', 'GET /api/counterparty-focus/cards/:id', 'GET /api/counterparty-focus/imports', 'GET /api/counterparty-focus/imports/:jobId', 'POST /api/counterparty-focus/imports'])
     assert.ok(focusRoutes.every((x) => x.kind === 'user' && x.require === 'employee'), 'только вошедший сотрудник')
     assert.deepEqual(focusRoutes.filter((x) => x.preBody).map((x) => `${x.method} ${x.url}`), ['POST /api/counterparty-focus/imports'])
     assert.equal(focusRoutes.find((x) => x.method === 'POST').body, null, 'схемы тела у приёма файла нет: тело бинарное')
@@ -285,6 +285,7 @@ describe('osp-api: права объявлены на маршруте, закр
     // tests/osp-api/counterparty-focus-routes.test.mjs.
     const FOCUS_ID = '0f0e0d0c-0b0a-4908-8706-050403020100'
     Object.assign(requests, {
+      'GET /api/counterparty-focus/cards': { method: 'GET', url: '/api/counterparty-focus/cards' },
       'GET /api/counterparty-focus/cards/:id': { method: 'GET', url: `/api/counterparty-focus/cards/${FOCUS_ID}` },
       'POST /api/counterparty-focus/imports': { method: 'POST', url: '/api/counterparty-focus/imports', payload: Buffer.from('PK-synthetic'),
         headers: { 'content-type': 'application/octet-stream', 'x-osp-expected-user': FOCUS_ID, 'x-focus-file-name': encodeURIComponent('Мои_контрагенты-2026-12-10.xlsx') } },
@@ -452,7 +453,7 @@ describe('osp-api: права объявлены на маршруте, закр
     // «Контур.Фокус» портала: без входа и с чужим токеном — 401; неодобренный, заблокированный, без роли, подрядчик (в том числе без организации) — 403; сотрудник и
     // администратор прошли права и на прежнем портале получили 503 (нет базы), а не 404: маршруты есть всегда.
     const focusTitles = Object.keys(measured).filter((t) => t.includes(' /api/counterparty-focus/'))
-    assert.equal(focusTitles.length, 4)
+    assert.equal(focusTitles.length, 5)
     for (const title of focusTitles) {
       const row = measured[title]
       assert.equal(row['без токена'], 401, title)

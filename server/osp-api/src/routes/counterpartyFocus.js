@@ -9,6 +9,8 @@
 //                                    или она удалена. «Тендеры» и прочие разделы без права на «Контрагентов» отчёта не получают (справочные поля они читают
 //                                    обычным шлюзом /api/db): 403. У отчёта тяжелее 1 МБ без texts=1 у дел нет инстанций и аннотаций
 //                                    (report.details.caseTextsOmitted).
+//   GET  /cards                    — право «Контрагенты: просмотр»: 200 { ids: [UUID, …] } — карточки, у которых есть отчёт (state: ready): число и фильтр «Сверка
+//                                    Контур Фокус» реестра. Ни значений отчёта, ни дат, ни реквизитов; параметров нет.
 //   POST /imports                  — право «Контрагенты: изменение» (свежее, не из кэша): тело — один XLSX; заголовки X-Focus-File-Name, X-Focus-Report-Date,
 //                                    Idempotency-Key и ответы — как у внешнего приёма (routes/counterpartiesImports.js), плюс обязательный X-OSP-Expected-User.
 //                                    202 { jobId, status: 'queued' } + Location; повтор — 200 { jobId, status, repeated: true }; 409 OSP_IDEMPOTENCY_CONFLICT;
@@ -57,6 +59,7 @@ import {
 import { SCHEMA_MISSING, SCHEMA_MISSING_TEXT, codeOf, schemaMissing, unavailable } from './counterparties.js'
 
 export const FOCUS_BASE = '/api/counterparty-focus'
+export const FOCUS_CARDS_URL = `${FOCUS_BASE}/cards`
 export const FOCUS_CARD_URL = `${FOCUS_BASE}/cards/:id`
 export const FOCUS_IMPORTS_URL = `${FOCUS_BASE}/imports`
 export const FOCUS_IMPORT_JOB_URL = `${FOCUS_BASE}/imports/:jobId`
@@ -94,6 +97,7 @@ const SUPERADMIN_SQL = 'select exists (select 1 from public.superadmins s where 
 
 const CARD_ID = z.strictObject({ id: z.string().refine(isUuid) })
 const CARD_QUERY = z.strictObject({ version: z.string().refine(isVersion).optional(), texts: z.literal('1').optional() })
+const NO_QUERY = z.strictObject({})
 const JOB_ID = z.strictObject({ jobId: z.string().refine(isUuid) })
 const KEY_QUERY = z.strictObject({ idempotencyKey: z.string().regex(IDEMPOTENCY_KEY_PATTERN) })
 const EMPLOYEE = { require: 'employee', deny: 'Только сотрудники' }
@@ -242,6 +246,25 @@ export function registerCounterpartyFocus(app, {
       }
       if (!card) return failWith(reply, 404, 'OSP_NOT_FOUND', TEXT.cardNotFound)
       return reply.code(200).header('cache-control', 'no-store').send(card)
+    },
+  })
+
+  // ── Карточки с отчётом (реестр: число и фильтр) ────────────────────────────────────────────────────────
+  app.route({
+    method: 'GET', url: FOCUS_CARDS_URL, exposeHeadRoute: false,
+    config: { access: access.user(EMPLOYEE) },
+    handler: async (request, reply) => {
+      if (!data || !sectionRights) return focusUnavailable(reply)
+      if (!NO_QUERY.safeParse(request.query ?? {}).success) return failWith(reply, 400, 'OSP_BAD_REQUEST', TEXT.noParams)
+      if (!(await allowed(request, reply, 'view'))) return reply
+      let ids
+      try {
+        ids = await data.focusReadyIds()
+      } catch (err) {
+        if (dbFailure(request, reply, err)) return reply
+        throw err
+      }
+      return reply.code(200).header('cache-control', 'no-store').send({ ids })
     },
   })
 

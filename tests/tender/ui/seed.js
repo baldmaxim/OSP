@@ -1933,7 +1933,7 @@ if (params.get('compareRpc') !== '0') {
 // ── Реестр контрагентов: постоянный номер и фильтры вместе (?route=/general/counterparties&cps=8&cpDivisions=1&cpFilters=1) ──
 //            вид работ                  договор  учётки  прочее
 //   cp-1     Монолитные, Кровельные     да       2
-//   cp-2     Монолитные                 да
+//   cp-2     Монолитные                 да                сайт
 //   cp-3     Монолитные                          1
 //   cp-4     Фасадные                   да       1
 //   cp-5     Фасадные
@@ -1949,6 +1949,7 @@ if (params.get('cpFilters') === '1') {
     cp.work_type = WORK[i]
     if (params.get('cpNoNumbers') !== '1') cp.counterparty_number = params.get('cpBigNumbers') === '1' ? 1936 + i * 17011 : 100 - i * 3
   })
+  cps[1].website = 'https://example.invalid/'
   cps[6].status = 'blacklist'
   cps[7].deleted_at = '2026-10-01T00:00:00Z'
   const contract = (id, counterparty_id, division = null) => ({ id, counterparty_id, division, record_type: 'dp', status: 'completed', signed_date: null, deleted_at: null })

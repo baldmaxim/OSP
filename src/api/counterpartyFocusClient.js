@@ -110,6 +110,17 @@ export function createCounterpartyFocusClient({ fetchImpl }) {
     // texts — вместе с инстанциями и аннотациями дел (у тяжёлого отчёта без него их нет: report.details.caseTextsOmitted).
     getCard: (id, { version, texts, signal } = {}) => call(`/cards/${part(id)}${query({ version, texts: texts ? 1 : null })}`, { signal }),
 
+    // ID карточек, у которых есть отчёт (реестр: число и фильтр «Сверка Контур Фокус») → массив UUID.
+    listReady: async ({ signal } = {}) => {
+      const { ids } = await call('/cards', { signal })
+      if (!Array.isArray(ids)) {
+        const bad = failure(502, null)
+        bad.code = 'invalid_response'
+        throw bad
+      }
+      return ids
+    },
+
     // Выгрузка XLSX: тело — сам файл (Blob/File/ArrayBuffer), имя — percent-кодировкой UTF-8. expectedUserId — UUID учётки,
     // которой выбран файл: сервер отказывает до чтения тела, если сессия уже другая. → { jobId, status } (202) или
     // { jobId, status, repeated: true } (200, повтор с тем же ключом).

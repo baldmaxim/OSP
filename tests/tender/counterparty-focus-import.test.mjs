@@ -145,7 +145,7 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
     } finally { await readOnly.close() }
   })
 
-  it('прежний импорт реквизитов не затронут: пункт «Реквизиты контрагентов» → инструкция → выбор .xlsx и .xls обрабатывает прежний обработчик, выгрузка Фокуса не уходит', async () => {
+  it('прежний импорт реквизитов не затронут: пункт «Реквизиты контрагентов» → инструкция → выбор .xlsx и .xls — файл виден, «Импортировать» отдаёт его прежнему обработчику, выгрузка Фокуса не уходит', async () => {
     const { page, errors, close } = await openPage(q())
     try {
       // Файл без обязательного поля «Наименование организации»: прежний обработчик разбирает его и показывает ошибки, записей в базу нет.
@@ -162,6 +162,8 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
         await instructions.waitFor()
         await instructions.locator('.btn-primary', { hasText: 'Выбрать файл' }).click()
         await page.locator('input[type="file"][accept=".xlsx,.xls"]').setInputFiles({ name: fileName, mimeType: XLSX_TYPE_BY_EXT[bookType], buffer: book(bookType) })
+        await instructions.locator('.cp-import-file-name', { hasText: fileName }).waitFor()
+        await instructions.getByRole('button', { name: 'Импортировать' }).click()
         const result = page.locator('.modal', { hasText: 'Результат импорта' })
         await result.waitFor({ timeout: 30000 })
         assert.match(await result.innerText(), /отсутствует обязательное поле "Наименование организации"/, fileName)
@@ -170,6 +172,62 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
       }
       assert.equal((await stats(page, 'import')).length, 0, 'файлы реквизитов в отчёт Контур.Фокуса не попали')
       assert.equal(await dialog(page).count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('импорт реквизитов: выбранный файл виден с именем и размером, его можно заменить и убрать; до «Импортировать» в базу ничего не пишется', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      const book = (name) => {
+        const wb = XLSX.utils.book_new()
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Наименование организации', 'ИНН'], [name, '']]), 'Контрагенты')
+        return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }))
+      }
+      const instructions = page.locator('.modal', { hasText: 'Инструкция по импорту контрагентов из Excel' })
+      const openImport = async () => {
+        await importButton(page).click()
+        await page.locator('[data-choice="requisites"]').click()
+        await instructions.waitFor()
+      }
+      const pick = (name) => page.locator('input[type="file"][accept=".xlsx,.xls"]').setInputFiles({ name: `${name}.xlsx`, mimeType: XLSX_TYPE_BY_EXT.xlsx, buffer: book(name) })
+      const total = () => page.evaluate(() => window.__fakeDb.counterparties.length)
+      const file = instructions.locator('.cp-import-file')
+      const before = await total()
+
+      await openImport()
+      assert.equal(await file.count(), 0)
+      assert.equal(await instructions.getByRole('button', { name: 'Импортировать' }).count(), 0)
+      await pick('Первый')
+      assert.match(await file.innerText(), /Первый\.xlsx\s+[\d,.]+\s*(КБ|Б|KB|B)/)
+      // Убрали: файла и «Импортировать» нет, тот же файл выбирается снова.
+      await instructions.getByRole('button', { name: 'Убрать файл Первый.xlsx' }).click()
+      assert.equal(await file.count(), 0)
+      assert.equal(await instructions.getByRole('button', { name: 'Импортировать' }).count(), 0)
+      await pick('Первый')
+      await file.waitFor()
+      await instructions.getByRole('button', { name: 'Заменить файл' }).waitFor()
+      await pick('Второй')
+      await file.locator('.cp-import-file-name', { hasText: 'Второй.xlsx' }).waitFor()
+      // Закрыли окно — выбор забыт, записей нет.
+      await instructions.getByRole('button', { name: 'Отмена' }).click()
+      await openImport()
+      assert.equal(await file.count(), 0)
+      assert.equal(await total(), before)
+
+      await pick('Третий')
+      // Телефон: все кнопки окна и строка файла — в пределах экрана.
+      await file.waitFor()
+      await page.setViewportSize({ width: 360, height: 740 })
+      const outside = await instructions.evaluate((modal) => [...modal.querySelectorAll('.modal-footer button, .cp-import-file')]
+        .filter((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > window.innerWidth }).map((el) => el.textContent.trim()))
+      assert.deepEqual(outside, [])
+      await page.setViewportSize({ width: 1280, height: 800 })
+      await instructions.getByRole('button', { name: 'Импортировать' }).click()
+      const result = page.locator('.modal', { hasText: 'Результат импорта' })
+      await result.waitFor({ timeout: 30000 })
+      assert.match(await result.innerText(), /Третий/)
+      assert.equal(await total(), before + 1, 'записан только последний файл')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

@@ -577,7 +577,8 @@ curl -X POST "https://tender.su10.ru/api/counterparties/v1/imports" \
   `X-OSP-Expected-User` — UUID сотрудника, выбравшего файл (чужой — `409 OSP_SESSION_MISMATCH`). Право — «Контрагенты: изменение», проверяется свежим чтением базы. Включается отдельным
   переключателем `OSP_FOCUS_USER_IMPORT` (по умолчанию выключен) поверх `OSP_FOCUS_IMPORT` и границы выпуска. Все отказы по сессии, защите запроса, праву, переключателям, барьеру,
   схеме, допуску СУ-10 (`403 OSP_SSO_REAUTH_REQUIRED`), служебному каналу СУ-10 (`503 OSP_SSO_CHECK_UNAVAILABLE`) и заголовкам приходят до чтения тела.
-- **Чтение.** `GET /cards/{id}[?version=][&texts=1]` — отчёт карточки (право «Контрагенты: просмотр»; `version` — отметка `updated_at`, совпала — `{ id, version, unchanged: true }`).
+- **Чтение.** `GET /cards/{id}[?version=][&texts=1]` — отчёт карточки (право «Контрагенты: просмотр»; `version` — отметка `updated_at`, совпала — `{ id, version, unchanged: true }`);
+  `GET /cards` — `{ ids }`, ID карточек с отчётом для числа и фильтра «Сверка Контур Фокус» реестра (то же право).
   Если JSON отчёта больше 1 000 000 байт, у судебных дел не отдаются `instances` и `annotation` (`details.caseTextsOmitted: true`); вкладка запрашивает полный отчёт с `texts=1`
   при первом раскрытии дела. Внешний API (§5) всегда отдаёт всё;
   `GET /imports/{jobId}` и `GET /imports?idempotencyKey=` — только задания этого сотрудника (право «изменение»), доступны и при выключенном приёме. Старый портал и база без схемы — `503 OSP_FOCUS_UNAVAILABLE`.

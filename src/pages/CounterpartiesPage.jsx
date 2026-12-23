@@ -21,12 +21,14 @@ import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, INACTIVE_MISSING_TEXT, cpStatusFro
 // Компанию завели по заявке с сайта (миграция 20261203).
 const SELF_REGISTERED_HINT = 'Компанию завели по заявке с сайта: ИНН проверен только по контрольной сумме. Цены попадут в реестр расценок, только если сделать её участником тендера.'
 import { docTitle } from '../utils/counterpartyDocs'
+import { formatBytes } from '../utils/docCheckHelpers'
 import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
-import { CounterpartyFocusTab, clearFocusStore } from '../components/counterparty/focus'
+import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocusImportApplied } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
-  compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
+  compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingFocusList,
+  isMissingSiteAccounts,
 } from '../utils/counterpartyFilters'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
@@ -34,8 +36,8 @@ import {
   WORK_TYPE_DIVISIONS, WORK_TYPE_DIVISION_LABEL, divisionByWorkType, divisionCounts, hasDivisionColumn,
   matchesDivisions, mergeDivisions, splitWorkTypes, workTypeDivisionSaveError, workTypesDivisions,
 } from '../utils/workTypeDivisions'
-import { counterpartyFocusAvailable } from '../api/counterpartyFocus'
-import { FocusImportDialog } from '../components/counterparty/focus'
+import { counterpartyFocus, counterpartyFocusAvailable } from '../api/counterpartyFocus'
+import { IconArrowUpRight, IconClose, IconFile, IconFileCheck } from '../components/icons/ActionIcons'
 import './CounterpartiesPage.css'
 import '../components/GeneralInfo.css'
 
@@ -267,11 +269,12 @@ function CounterpartiesPage() {
   const [showContactModal, setShowContactModal] = useState(false)
   const [showImportInstructionsModal, setShowImportInstructionsModal] = useState(false)
   const [showImportDialog, setShowImportDialog] = useState(false) // выбор сценария импорта и загрузка выгрузки Контур.Фокуса
+  // Файл реквизитов, выбранный в окне импорта: до «Импортировать» его видно и можно убрать, в базу ничего не пишется.
+  const [requisitesFile, setRequisitesFile] = useState(null)
   const importButtonRef = useRef(null)
   const [editingCounterparty, setEditingCounterparty] = useState(null)
   const [selectedCounterparty, setSelectedCounterparty] = useState(null)
   const [editingContact, setEditingContact] = useState(null)
-  const [selectedCounterpartyIds, setSelectedCounterpartyIds] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
   // task 339: useDeferredValue — фильтрация большой таблицы (500+ строк)
   // переезжает в low-priority render, инпут остаётся отзывчивым на каждый
@@ -293,6 +296,11 @@ function CounterpartiesPage() {
   // грузятся, 'error' — не загрузились, 'missing' — в базе нет функции (миграция 20261225): ни столбца, ни кнопки.
   const [siteAccounts, setSiteAccounts] = useState(null)
   const [onlyRegistered, setOnlyRegistered] = useState(false)
+  // Карточки с отчётом «Контур.Фокус» (вкладка внутри карточки): Set(id) — число и фильтр «Сверка Контур Фокус». null — ещё
+  // грузятся, 'error' — не загрузились, 'missing' — отчётов на этом портале или сервере нет: нет и кнопки.
+  const [focusReady, setFocusReady] = useState(null)
+  const [onlyFocusReady, setOnlyFocusReady] = useState(false)
+  const focusReadySeq = useRef(0)
   const fileInputRef = useRef(null)
 
   const [counterpartyFormData, setCounterpartyFormData] = useState(EMPTY_CP_FORM)
@@ -340,7 +348,6 @@ function CounterpartiesPage() {
   const switchTab = useCallback((tab) => {
     startTabTransition(() => {
       setActiveTab(tab)
-      setSelectedCounterpartyIds([])
       setDetailCp(null)
     })
   }, [])
@@ -399,6 +406,25 @@ function CounterpartiesPage() {
       setSiteAccounts('error')
     }
   }
+
+  // Запросов бывает несколько подряд (правка карточки, импорт): действует ответ последнего. Сбой обновления прежнего числа не стирает.
+  const fetchFocusReady = useCallback(async () => {
+    if (!counterpartyFocusAvailable()) { setFocusReady('missing'); return }
+    const seq = ++focusReadySeq.current
+    try {
+      const ids = await counterpartyFocus.listReady()
+      if (seq === focusReadySeq.current) setFocusReady(new Set(ids))
+    } catch (err) {
+      if (seq !== focusReadySeq.current) return
+      if (isMissingFocusList(err)) { setFocusReady('missing'); return }
+      console.warn('Не удалось загрузить список сверенных по Контур.Фокусу:', err?.message || err)
+      setFocusReady(prev => (prev instanceof Set ? prev : 'error'))
+    }
+  }, [])
+  // После загрузки списка и каждой его правки: смена ИНН или КПП убирает отчёт карточки.
+  useEffect(() => { if (!loading) fetchFocusReady() }, [loading, counterparties, fetchFocusReady])
+  // Импорт выгрузки Фокуса применён — число меняется сразу.
+  useEffect(() => subscribeFocusImportApplied(fetchFocusReady), [fetchFocusReady])
 
   // Блокируем скролл body при открытой модалке
   const anyModalOpen = showCounterpartyModal || showContactModal || showImportInstructionsModal || showWorkTypeModal || importResult || detailCp
@@ -1035,70 +1061,6 @@ function CounterpartiesPage() {
     }
   }
 
-  // Функции для массового выбора и удаления
-  const handleSelectCounterparty = (id) => {
-    setSelectedCounterpartyIds(prev => {
-      if (prev.includes(id)) {
-        return prev.filter(selectedId => selectedId !== id)
-      } else {
-        return [...prev, id]
-      }
-    })
-  }
-
-  // Только видимые строки (вкладка, фильтр, поиск). Раньше выбирался весь загруженный список — и
-  // «В корзину» на вкладке «Активные» уносило заодно чёрный список, а «Удалить безвозвратно» на
-  // «Удалённых» — действующих контрагентов.
-  const handleSelectAll = () => {
-    setSelectedCounterpartyIds(allVisibleSelected ? [] : filteredCounterparties.map(cp => cp.id))
-  }
-
-  const handleBulkDelete = async () => {
-    if (selectedCounterpartyIds.length === 0) {
-      alert('Выберите контрагентов для удаления')
-      return
-    }
-
-    const isHardDelete = activeTab === 'deleted'
-    if (isHardDelete && !isAdmin) {
-      alert('Безвозвратное удаление доступно только администратору.')
-      return
-    }
-
-    const verb = isHardDelete ? 'безвозвратно удалить' : 'перенести в «Удалённые»'
-    const confirmed = window.confirm(
-      `Вы уверены, что хотите ${verb} ${selectedCounterpartyIds.length} ${
-        selectedCounterpartyIds.length === 1 ? 'контрагента' :
-        selectedCounterpartyIds.length < 5 ? 'контрагента' : 'контрагентов'
-      }?`
-    )
-
-    if (!confirmed) return
-
-    try {
-      const query = isHardDelete
-        ? db.from('counterparties').delete().in('id', selectedCounterpartyIds)
-        : db.from('counterparties').update({ deleted_at: new Date().toISOString() }).in('id', selectedCounterpartyIds)
-      const { error } = await query
-      if (error) throw error
-
-      // Безвозвратное удаление не логируем — записи уходят каскадом вместе с
-      // контрагентом, писать их некуда.
-      if (!isHardDelete) {
-        await Promise.all(selectedCounterpartyIds.map(id =>
-          logCpEvent(id, 'soft_deleted', { description: 'Перенесён в «Удалённые» (массовая операция)' })
-        ))
-      }
-
-      setSelectedCounterpartyIds([])
-      fetchCounterparties()
-      alert(`${isHardDelete ? 'Безвозвратно удалено' : 'Перемещено в «Удалённые»'}: ${selectedCounterpartyIds.length}`)
-    } catch (error) {
-      console.error('Ошибка массового удаления:', error.message)
-      alert('Ошибка удаления: ' + hardDeleteErrorText(error))
-    }
-  }
-
   // Функция для обновления статуса контрагента
   const handleStatusChange = async (counterpartyId, newStatus) => {
     const prevStatus = counterpartyById.get(counterpartyId)?.status ?? null
@@ -1331,9 +1293,21 @@ function CounterpartiesPage() {
     XLSX.writeFile(wb, `${parts.join('_')}.xlsx`)
   }
 
-  const handleProceedWithImport = () => {
+  const closeRequisitesImport = () => {
     setShowImportInstructionsModal(false)
-    fileInputRef.current?.click()
+    setRequisitesFile(null)
+  }
+
+  const handlePickRequisitesFile = (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = '' // тот же файл можно выбрать повторно (иначе onChange не сработает)
+    if (file) setRequisitesFile(file)
+  }
+
+  const handleProceedWithImport = () => {
+    const file = requisitesFile
+    closeRequisitesImport()
+    if (file) importRequisites(file)
   }
 
   const handleDownloadTemplate = () => {
@@ -1358,10 +1332,7 @@ function CounterpartiesPage() {
     XLSX.writeFile(wb, 'Шаблон_импорта_контрагентов.xlsx')
   }
 
-  const handleFileImport = async (event) => {
-    const file = event.target.files?.[0]
-    if (!file) return
-
+  const importRequisites = async (file) => {
     setImporting(true)
 
     try {
@@ -1486,8 +1457,6 @@ function CounterpartiesPage() {
         totalParsed: 0
       })
     } finally {
-      // Тот же файл можно выбрать повторно (иначе onChange не сработает).
-      event.target.value = ''
       setImporting(false)
     }
   }
@@ -1517,6 +1486,7 @@ function CounterpartiesPage() {
   const contractFilterOn = onlyWithContract && contractCounts instanceof Map
   const siteFilterOn = onlyRegistered && siteAccounts instanceof Map
   const siteShown = siteAccounts !== 'missing'
+  const focusFilterOn = onlyFocusReady && focusReady instanceof Set
 
   // Все фильтры — одним расчётом (utils/counterpartyFilters.js): список и числа на кнопках считаются по одним правилам.
   const filters = useMemo(() => ({
@@ -1529,7 +1499,9 @@ function CounterpartiesPage() {
     contractCounts: contractCounts instanceof Map ? contractCounts : null,
     onlySite: siteFilterOn,
     siteAccounts: siteAccounts instanceof Map ? siteAccounts : null,
-  }), [activeTab, workTypeFilter, divisionFilterOn, filterDivisions, divisionsById, contractFilterOn, contractCounts, siteFilterOn, siteAccounts])
+    onlyFocus: focusFilterOn,
+    focusReady: focusReady instanceof Set ? focusReady : null,
+  }), [activeTab, workTypeFilter, divisionFilterOn, filterDivisions, divisionsById, contractFilterOn, contractCounts, siteFilterOn, siteAccounts, focusFilterOn, focusReady])
 
   // Поиск — task 339: по deferred-значению, отвязан от ввода в input. Ничего не нашлось как набрано — поиск
   // в другой раскладке, затем с опечатками; searchFix — чем заменён запрос (строка над списком).
@@ -1557,7 +1529,7 @@ function CounterpartiesPage() {
     [divisionsById, facets],
   )
 
-  const anyFilterOn = !!(searchQuery.trim() || workTypeFilter || divisionFilterOn || contractFilterOn || siteFilterOn)
+  const anyFilterOn = !!(searchQuery.trim() || workTypeFilter || divisionFilterOn || contractFilterOn || siteFilterOn || focusFilterOn)
   const resetFilters = () => {
     setSearchQuery('')
     setWorkTypeFilter('')
@@ -1565,22 +1537,13 @@ function CounterpartiesPage() {
     setFilterDivisions([])
     setOnlyWithContract(false)
     setOnlyRegistered(false)
+    setOnlyFocusReady(false)
   }
-
-  const selectedSet = useMemo(() => new Set(selectedCounterpartyIds), [selectedCounterpartyIds])
-  const allVisibleSelected = filteredCounterparties.length > 0 && filteredCounterparties.every(cp => selectedSet.has(cp.id))
-  // Отмеченные остаются отмеченными при смене фильтра (можно собрать строки из разных выборок), поэтому пишем, сколько из них
-  // сейчас не видно: «В корзину» заденет и их.
-  const selectedHidden = useMemo(() => {
-    if (selectedCounterpartyIds.length === 0) return 0
-    const visible = new Set(filteredCounterparties.map(cp => cp.id))
-    return selectedCounterpartyIds.filter(id => !visible.has(id)).length
-  }, [selectedCounterpartyIds, filteredCounterparties])
 
   // При смене вкладки/фильтра/поиска показываем список с начала (лёгкий первый экран).
   useEffect(() => {
     setVisibleCount(RENDER_STEP)
-  }, [activeTab, workTypeFilter, contractFilterOn, siteFilterOn, deferredSearchQuery, filterDivisions])
+  }, [activeTab, workTypeFilter, contractFilterOn, siteFilterOn, focusFilterOn, deferredSearchQuery, filterDivisions])
 
   const tabCounts = useMemo(() => {
     const counts = { active: 0, blacklist: 0, inactive: 0, deleted: 0 }
@@ -1815,6 +1778,28 @@ function CounterpartiesPage() {
                 </button>
               )}
 
+              {/* Только контрагенты, сверенные по Контур.Фокусу, — те, у кого во вкладке «Контур.Фокус» есть отчёт. */}
+              {focusReady !== 'missing' && (
+                <button
+                  type="button"
+                  className={`cp-contract-filter${focusFilterOn ? ' is-active' : ''}`}
+                  onClick={() => setOnlyFocusReady(v => !v)}
+                  aria-pressed={focusFilterOn}
+                  disabled={!(focusReady instanceof Set)}
+                  title={focusReady === 'error'
+                    ? 'Сверка по Контур.Фокусу не загрузилась — фильтр недоступен. Обновите страницу'
+                    : focusReady === null
+                      ? 'Сверка по Контур.Фокусу загружается…'
+                      : focusFilterOn
+                        ? 'Показаны только контрагенты, сверенные по Контур.Фокусу, — нажмите, чтобы показать всех'
+                        : 'Показать только контрагентов, сверенных по Контур.Фокусу: отчёт есть во вкладке «Контур.Фокус» карточки'}
+                >
+                  <IconFileCheck size={14} />
+                  Сверка Контур Фокус
+                  {facets.focus != null && <span className="cp-contract-filter-count">{facets.focus}</span>}
+                </button>
+              )}
+
             </div>
 
             <div className="toolbar-actions">
@@ -1856,21 +1841,6 @@ function CounterpartiesPage() {
               ? `Показаны результаты по запросу «${searchFix.query}» — набран в другой раскладке`
               : 'Точных совпадений нет — показаны похожие названия и ФИО контактов'}
           </p>
-        )}
-
-        {activeTab !== 'work_types' && canEditCp && selectedCounterpartyIds.length > 0 && (
-          <div className="toolbar-selection">
-            <span>
-              Выбрано: {selectedCounterpartyIds.length}
-              {selectedHidden > 0 && <span className="cp-selection-hidden"> (скрыто фильтрами: {selectedHidden})</span>}
-            </span>
-            <button className="btn-link" onClick={handleSelectAll}>
-              {allVisibleSelected ? 'Снять' : 'Выбрать все'}
-            </button>
-            <button className="btn-bulk-delete" onClick={handleBulkDelete}>
-              {activeTab === 'deleted' ? 'Удалить безвозвратно' : 'В корзину'}
-            </button>
-          </div>
         )}
 
         {/* task 197 + 201: вкладки Активные / Чёрный список / Удалённые.
@@ -1921,7 +1891,7 @@ function CounterpartiesPage() {
         ref={fileInputRef}
         type="file"
         accept=".xlsx,.xls"
-        onChange={handleFileImport}
+        onChange={handlePickRequisitesFile}
         style={{ display: 'none' }}
       />
 
@@ -2138,13 +2108,6 @@ function CounterpartiesPage() {
                 <thead>
                   <tr>
                     <th className="col-num">№</th>
-                    <th className="col-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={allVisibleSelected}
-                        onChange={handleSelectAll}
-                      />
-                    </th>
                     <th className="col-name">Наименование</th>
                     <th className="col-contract" title="Есть заключённые договоры с компанией">Договор</th>
                     {siteShown && <th className="col-site-account" title="Есть регистрация на сайте: действующая учётка кабинета подрядчика">Регистрация</th>}
@@ -2169,25 +2132,14 @@ function CounterpartiesPage() {
                   {filteredCounterparties.slice(0, visibleCount).map((counterparty) => {
                     const contacts = counterparty.counterparty_contacts || []
                     const contactsCount = contacts.length
-                    const isSelected = selectedSet.has(counterparty.id)
 
                     return (
                       <tr
                         key={counterparty.id}
-                        className={`table-row ${isSelected ? 'selected' : ''} ${counterparty.status === 'blacklist' ? 'blacklist' : ''}`}
+                        className={`table-row ${counterparty.status === 'blacklist' ? 'blacklist' : ''}`}
                         onClick={() => openDetail(counterparty)}
                       >
                         <td className="col-num">{numbersById.get(counterparty.id)}</td>
-                        <td className="col-checkbox" onClick={(e) => e.stopPropagation()}>
-                          {/* task 333: bulk-select только с правом редактирования */}
-                          {canEditCp && (
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => handleSelectCounterparty(counterparty.id)}
-                            />
-                          )}
-                        </td>
                         <td className="col-name">
                           <span className="company-name">{counterparty.name}</span>
                           {counterparty.registered_via === 'self' && <span className="cp-self-registered" title={SELF_REGISTERED_HINT}>с сайта</span>}
@@ -2307,8 +2259,15 @@ function CounterpartiesPage() {
                         </td>
                         <td className="col-website" onClick={(e) => e.stopPropagation()}>
                           {counterparty.website ? (
-                            <a href={counterparty.website} target="_blank" rel="noopener noreferrer" className="contact-link">
-                              ссылка
+                            <a
+                              href={counterparty.website}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn-action cp-site-link"
+                              title={`Открыть сайт: ${counterparty.website}`}
+                              aria-label={`Открыть сайт: ${counterparty.website}`}
+                            >
+                              <IconArrowUpRight size={14} />
                             </a>
                           ) : <span className="empty-cell">--</span>}
                         </td>
@@ -2360,7 +2319,7 @@ function CounterpartiesPage() {
                   })}
                   {visibleCount < filteredCounterparties.length && (
                     <tr className="show-more-row">
-                      <td colSpan={12 + (siteShown ? 1 : 0)}>
+                      <td colSpan={11 + (siteShown ? 1 : 0)}>
                         <button
                           type="button"
                           className="btn-show-more"
@@ -3254,13 +3213,13 @@ function CounterpartiesPage() {
 
       {/* Modal с инструкцией по импорту */}
       {showImportInstructionsModal && (
-        <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowImportInstructionsModal(false) }}>
+        <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeRequisitesImport() }}>
           <div className="modal" style={{ maxWidth: '800px' }}>
             <div className="modal-header">
               <h3>Инструкция по импорту контрагентов из Excel</h3>
               <button
                 className="modal-close"
-                onClick={() => setShowImportInstructionsModal(false)}
+                onClick={closeRequisitesImport}
               >
                 ×
               </button>
@@ -3348,7 +3307,25 @@ function CounterpartiesPage() {
               </div>
             </div>
 
-            <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+            {/* Выбранный файл — над кнопками: имя, размер, «убрать». До «Импортировать» в базу ничего не пишется. */}
+            {requisitesFile && (
+              <div className="cp-import-file" role="status">
+                <IconFile size={16} />
+                <span className="cp-import-file-name" title={requisitesFile.name}>{requisitesFile.name}</span>
+                <span className="cp-import-file-size">{formatBytes(requisitesFile.size)}</span>
+                <button
+                  type="button"
+                  className="btn-action delete"
+                  onClick={() => setRequisitesFile(null)}
+                  title="Убрать файл"
+                  aria-label={`Убрать файл ${requisitesFile.name}`}
+                >
+                  <IconClose size={14} />
+                </button>
+              </div>
+            )}
+
+            <div className="modal-footer cp-import-footer">
               <button
                 type="button"
                 className="btn-secondary"
@@ -3357,21 +3334,26 @@ function CounterpartiesPage() {
               >
                 Скачать шаблон (.xlsx)
               </button>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div className="cp-import-actions">
                 <button
                   type="button"
                   className="btn-secondary"
-                  onClick={() => setShowImportInstructionsModal(false)}
+                  onClick={closeRequisitesImport}
                 >
                   Отмена
                 </button>
                 <button
                   type="button"
-                  className="btn-primary"
-                  onClick={handleProceedWithImport}
+                  className={requisitesFile ? 'btn-secondary' : 'btn-primary'}
+                  onClick={() => fileInputRef.current?.click()}
                 >
-                  Выбрать файл
+                  {requisitesFile ? 'Заменить файл' : 'Выбрать файл'}
                 </button>
+                {requisitesFile && (
+                  <button type="button" className="btn-primary" onClick={handleProceedWithImport}>
+                    Импортировать
+                  </button>
+                )}
               </div>
             </div>
           </div>

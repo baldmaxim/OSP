@@ -1482,6 +1482,7 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 | Метод | Право | Что делает |
 |---|---|---|
 | `GET /cards/:id[?version=][&texts=1]` | «Контрагенты: просмотр» | `{ id, version, state, report }` или `{ id, version, unchanged: true }`; `404 OSP_NOT_FOUND`. Читает прямым SQL (`counterpartiesData.focusCard`), не через шлюз. У отчёта больше 1 000 000 байт без `texts=1` нет инстанций и аннотаций дел (`details.caseTextsOmitted`) |
+| `GET /cards` | «Контрагенты: просмотр» | `{ ids }` — ID карточек с отчётом (`state: ready`): число и фильтр «Сверка Контур Фокус» реестра (`counterpartiesData.focusReadyIds`); параметров нет |
 | `POST /imports` | «Контрагенты: изменение» (свежее чтение) | один XLSX в очередь; ответы и заголовки — как у внешнего приёма, плюс `X-OSP-Expected-User` |
 | `GET /imports/:jobId`, `GET /imports?idempotencyKey=` | «Контрагенты: изменение» | ход задания; поиск `{ jobId }` по ключу повтора; только свои, при выключенном приёме доступны |
 
