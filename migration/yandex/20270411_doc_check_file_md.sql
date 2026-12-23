@@ -205,9 +205,10 @@ AS $$
 $$;
 
 -- Перед загрузкой в хранилище: источник, право, ключ, совпадение содержимого. ready — ключ объекта записан в очередь уборки
--- (не дойдёт до save — такт уберёт объект); unchanged — те же байты уже приложены, загружать нечего.
+-- (не дойдёт до save — такт уберёт объект); unchanged — те же байты уже приложены, загружать нечего. p_repair — osp-api проверил,
+-- что объект прежней строки пропал или подменён: тот же sha256 тогда заменяет строку, как новый текст.
 CREATE OR REPLACE FUNCTION osp_private.doc_check_md_begin(p_source uuid, p_s3_key text, p_size bigint, p_sha256 text,
-    p_api_key uuid) RETURNS jsonb
+    p_api_key uuid, p_repair boolean DEFAULT false) RETURNS jsonb
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = osp_private, public, pg_temp
   SET application_name = 'osp:internal'
@@ -222,7 +223,7 @@ BEGIN
   PERFORM osp_private.doc_check_md_actor(p_api_key);
   PERFORM osp_private.doc_check_md_source(p_source, true);
   SELECT * INTO m FROM osp_private.doc_check_file_md x WHERE x.source_document_id = p_source;
-  IF FOUND AND m.sha256 = p_sha256 THEN
+  IF FOUND AND m.sha256 = p_sha256 AND p_repair IS NOT TRUE THEN
     RETURN jsonb_build_object('status', 'unchanged', 'md', osp_private.doc_check_md_json(m));
   END IF;
   INSERT INTO osp_private.s3_upload_intents (s3_key, user_id, size_bytes)
@@ -235,7 +236,7 @@ $$;
 -- Объект уже в хранилище: источник и право проверяются снова, прежняя строка заменяется новой (действует последняя загрузка).
 -- Записи загрузки нет или она старше 50 минут (такт мог убрать объект — он берёт записи старше часа) — MD410, строки не будет.
 CREATE OR REPLACE FUNCTION osp_private.doc_check_md_save(p_source uuid, p_id uuid, p_s3_key text, p_size bigint, p_sha256 text,
-    p_etag text, p_api_key uuid) RETURNS jsonb
+    p_etag text, p_api_key uuid, p_repair boolean DEFAULT false) RETURNS jsonb
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = osp_private, public, pg_temp
   SET application_name = 'osp:internal'
@@ -255,7 +256,7 @@ BEGIN
   SELECT * INTO s FROM osp_private.doc_check_md_source(p_source, true);
   SELECT * INTO v_old FROM osp_private.doc_check_file_md x WHERE x.source_document_id = p_source FOR UPDATE;
   v_replaced := FOUND;
-  IF v_replaced AND v_old.sha256 = p_sha256 THEN
+  IF v_replaced AND v_old.sha256 = p_sha256 AND p_repair IS NOT TRUE THEN
     RETURN jsonb_build_object('status', 'unchanged', 'md', osp_private.doc_check_md_json(v_old));
   END IF;
   DELETE FROM osp_private.s3_upload_intents i
@@ -310,6 +311,6 @@ REVOKE ALL ON FUNCTION osp_private.doc_check_md_actor(uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION osp_private.doc_check_md_source(uuid, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION osp_private.doc_check_md_history(uuid, text, text, osp_private.doc_check_file_md, osp_private.doc_check_file_md, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION osp_private.doc_check_md_rows(uuid[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION osp_private.doc_check_md_begin(uuid, text, bigint, text, uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION osp_private.doc_check_md_begin(uuid, text, bigint, text, uuid, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION osp_private.doc_check_md_delete(uuid) FROM PUBLIC;

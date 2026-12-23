@@ -241,14 +241,34 @@ describe('«.md» к PDF заявки: выгрузка, портал и убо�
     assertError(await portal('GET', `/files/${source}`, U.editor), 410, 'OSP_FILE_MISSING')
   })
 
-  it('повтор тех же байтов — 200 changed:false, хранилище не трогается', async () => {
+  it('повтор тех же байтов — 200 changed:false, в хранилище ничего не пишется', async () => {
     const source = pdf()
     const first = (await keyPut(source, 'тот же текст')).json()
     s3.calls.length = 0
     const again = await keyPut(source, 'тот же текст')
     assert.equal(again.statusCode, 200, again.body)
     assert.deepEqual(again.json(), { schema: 1, changed: false, md: first.md })
-    assert.deepEqual(s3.calls, [])
+    assert.deepEqual(s3.calls.map((c) => c.name), ['HeadObjectCommand'])
+  })
+
+  it('объект пропал или подменён — те же байты восстанавливают .md: ключом и с портала', async () => {
+    const source = pdf()
+    const text = 'тот же текст'
+    const first = (await keyPut(source, text)).json()
+
+    s3.objects.delete(objectKey(source))
+    const restored = await keyPut(source, text)
+    assert.equal(restored.statusCode, 200, restored.body)
+    assert.equal(restored.json().changed, true)
+    assert.notEqual(restored.json().md.id, first.md.id)
+    assert.equal((await portal('GET', `/files/${source}`, U.editor)).body, text)
+
+    const stored = s3.objects.get(objectKey(source))
+    s3.objects.set(objectKey(source), { ...stored, buf: Buffer.from('подменённый'), etag: md5(Buffer.from('подменённый')) })
+    const repaired = await portalPut(U.editor, source, text)
+    assert.equal(repaired.statusCode, 200, repaired.body)
+    assert.equal(repaired.json().changed, true)
+    assert.equal((await portal('GET', `/files/${source}`, U.editor)).body, text)
   })
 
   it('входные отказы: ключ, ID, тип, размер, кодировка — без строки и без объекта', async () => {

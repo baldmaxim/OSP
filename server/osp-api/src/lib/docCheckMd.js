@@ -13,12 +13,13 @@
 // — файл вне выгрузки (в том числе черновик обсуждения) не отличить от отсутствующего; действующий ключ проверяет функция.
 //
 // Загрузка: байты проверяются (1 Б … 5 МиБ, UTF-8, без U+0000, не из одних пробелов) и сохраняются без изменений. Порядок:
-// транзакция doc_check_md_begin (тот же sha256 — ответ без хранилища) → PutObject вне транзакции → транзакция doc_check_md_save
-// (право и источник снова). Сбой после PutObject оставляет объект с записью в очереди уборки: его уберёт такт службы
+// транзакция doc_check_md_begin → PutObject вне транзакции → транзакция doc_check_md_save (право и источник снова). Тот же
+// sha256 — «unchanged» без записи, но сначала HeadObject: пропал или подменён объект прежней строки — повторная загрузка
+// заменяет его, как новый текст (иначе совет «загрузите заново» не работал бы, а бот по API восстановить .md не смог бы). Сбой после PutObject оставляет объект с записью в очереди уборки: его уберёт такт службы
 // (lib/uploadIntents.js), отдельной уборки при ошибке нет.
 import { Buffer, isUtf8 } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3'
 import { fileScopeSql, isUuid } from './docReviewData.js'
 
 export const MD_MAX_BYTES = 5 * 1024 * 1024
@@ -103,6 +104,18 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     return row
   }
 
+  // Объект строки на месте и тот же, что загружали: повтор тех же байтов можно принять без записи.
+  async function objectIntact(md) {
+    const s3 = storage()
+    try {
+      const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: md.key }))
+      return !md.contentEtag || head.ETag === md.contentEtag
+    } catch (err) {
+      if (objectMissing(err)) return false
+      throw new DocCheckMdError('storage_unavailable', { cause: err })
+    }
+  }
+
   async function list(who, requestId) {
     if (!isUuid(requestId)) throw new TypeError('docCheckMd.list: requestId — UUID')
     return read(who, async (tx) => {
@@ -156,15 +169,21 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     const id = randomUUID()
     const find = (tx) => (who ? visibleSource(tx, source) : exportedSource(tx, source))
     barrier()
-    const first = await write(who, async (tx) => {
+    const begin = (repair) => write(who, async (tx) => {
       const found = await find(tx)
       barrier()
       const s3Key = `doc-check-requests/${found.owner_id}/md/${source}/${id}.md`
-      const out = (await tx.query('select osp_private.doc_check_md_begin($1, $2, $3, $4, $5) as r',
-        [source, s3Key, size, sha256, keyId])).rows[0].r
+      const out = (await tx.query('select osp_private.doc_check_md_begin($1, $2, $3, $4, $5, $6) as r',
+        [source, s3Key, size, sha256, keyId, repair])).rows[0].r
       return { ...out, s3Key, pdfName: found.file_name }
     })
-    if (first.status === 'unchanged') return { status: 'unchanged', md: { ...first.md, name: mdName(first.pdfName) } }
+    let first = await begin(false)
+    let repair = false
+    if (first.status === 'unchanged') {
+      if (await objectIntact(first.md)) return { status: 'unchanged', md: { ...first.md, name: mdName(first.pdfName) } }
+      repair = true
+      first = await begin(true)
+    }
 
     const s3 = storage()
     let etag
@@ -179,8 +198,8 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     return write(who, async (tx) => {
       const found = await find(tx)
       barrier()
-      const out = (await tx.query('select osp_private.doc_check_md_save($1, $2, $3, $4, $5, $6, $7) as r',
-        [source, id, first.s3Key, size, sha256, etag, keyId])).rows[0].r
+      const out = (await tx.query('select osp_private.doc_check_md_save($1, $2, $3, $4, $5, $6, $7, $8) as r',
+        [source, id, first.s3Key, size, sha256, etag, keyId, repair])).rows[0].r
       await options.beforeCommit?.(tx)
       barrier()
       return { status: out.status, md: { ...out.md, name: mdName(found.file_name) } }

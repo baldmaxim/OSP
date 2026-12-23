@@ -101,7 +101,7 @@ describe('«.md» к PDF: миграция на настоящей базе', { 
       [`ALTER TABLE ${TABLE} DROP CONSTRAINT doc_check_file_md_s3_key_check`, 3],
       [`ALTER TABLE ${TABLE} NO FORCE ROW LEVEL SECURITY`, 5],
       [`GRANT SELECT ON ${TABLE} TO PUBLIC`, 6],
-      [`ALTER FUNCTION osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid) RESET application_name`, 7],
+      [`ALTER FUNCTION osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid, boolean) RESET application_name`, 7],
       [`DROP TRIGGER doc_check_file_md_cleanup ON ${TABLE}`, 8],
       [`COMMENT ON COLUMN ${TABLE}.sha256 IS NULL`, 9],
     ]
@@ -182,7 +182,7 @@ describe('«.md» к PDF: права, гонки и история на наст
     S.contractor = seed.employee({ role: 'contractor', counterparty: seed.counterparty({ name: 'ООО «Подрядчик»' }), fullName: 'Подрядчик Тестов' })
     S.key = key('Бот распознавания')
     sdb = await db.serverDb()
-    md = createDocCheckMd({ db: sdb, bucket: 'test', getS3: () => ({ send: async (command) => { puts.push(command.input); return { ETag: '"e"' } } }) })
+    md = createDocCheckMd({ db: sdb, bucket: 'test', getS3: () => ({ send: async (command) => { if (command.constructor.name === 'PutObjectCommand') puts.push(command.input); return { ETag: '"e"' } } }) })
   })
   after(async () => { await db?.stop() })
 
@@ -330,7 +330,7 @@ describe('«.md» к PDF: права, гонки и история на наст
     assert.equal((await save({ keyId: key('со сроком', { expires: '2099-01-01' }) }, source, 't')).status, 'created')
   })
 
-  it('25 замен подряд проходят; повтор тех же байтов не трогает хранилище; объекты прежних — в очереди уборки', async () => {
+  it('25 замен подряд проходят; повтор тех же байтов ничего не пишет; объекты прежних — в очереди уборки', async () => {
     const r = request()
     const source = pdf(r)
     const keys = []

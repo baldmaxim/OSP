@@ -42,8 +42,8 @@ $$;
 
 -- Без CASCADE: зависимости не скрываем. Сначала функции — они принимают строку таблицы.
 DROP FUNCTION IF EXISTS osp_private.doc_check_md_delete(uuid);
-DROP FUNCTION IF EXISTS osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid);
-DROP FUNCTION IF EXISTS osp_private.doc_check_md_begin(uuid, text, bigint, text, uuid);
+DROP FUNCTION IF EXISTS osp_private.doc_check_md_save(uuid, uuid, text, bigint, text, text, uuid, boolean);
+DROP FUNCTION IF EXISTS osp_private.doc_check_md_begin(uuid, text, bigint, text, uuid, boolean);
 DROP FUNCTION IF EXISTS osp_private.doc_check_md_rows(uuid[]);
 DROP FUNCTION IF EXISTS osp_private.doc_check_md_source(uuid, boolean);
 DROP FUNCTION IF EXISTS osp_private.doc_check_md_actor(uuid);

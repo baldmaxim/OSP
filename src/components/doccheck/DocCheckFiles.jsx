@@ -128,7 +128,8 @@ export default function DocCheckFiles({
   }
 
   const remove = async (doc) => {
-    if (!window.confirm(`Удалить файл «${doc.file_name}»?`)) return
+    const withMd = md?.get(doc.id) ? '\nВместе с ним удалится его текст .md.' : ''
+    if (!window.confirm(`Удалить файл «${doc.file_name}»?${withMd}`)) return
     try {
       await deleteDocument(doc)
       setDocs(prev => prev.filter(d => d.id !== doc.id))
