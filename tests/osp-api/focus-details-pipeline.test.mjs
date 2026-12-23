@@ -35,7 +35,6 @@ function v1Part(value, key = '') {
     .filter(([k]) => !V2_FIELDS.has(k) && !(key === 'owners' && k === 'since'))
     .map(([k, v]) => [k, v1Part(v, k)]))
 }
-const TODO_V2 = { todo: 'ждёт поток В: белый список v2 в focusDetailsReport.js (после сведения потоков пометку убрать)' }
 
 // Что записывает в базу применение: details разбора плюс дата отчёта задания; из базы значение приходит как разобранный JSON.
 async function stored(options = {}, parseOptions = {}) {
@@ -74,12 +73,12 @@ function leaves(value) {
 }
 
 describe('Стык разбора и выдачи: расширенные сведения детальной выгрузки', () => {
-  it('книга образца: всё записанное разбором версии 2 доходит до выдачи под теми же именами', TODO_V2, async () => {
+  it('книга образца: всё записанное разбором версии 2 доходит до выдачи под теми же именами', async () => {
     const src = await stored()
     assert.deepEqual(lost(src, focusDetails(src)), [])
   })
 
-  it('пределы и длина строк выдачи не меньше пределов разбора версии 2', TODO_V2, async () => {
+  it('пределы и длина строк выдачи не меньше пределов разбора версии 2', async () => {
     const long = `Очень длинное название ${'я'.repeat(1800)}`
     const src = await stored({ fields: companyFields({ set: { 'Иностранное наименование': [long] } }) })
     assert.equal(src.names.foreign.length, DETAILS_LIMITS.stringChars)
@@ -166,7 +165,7 @@ describe('Стык разбора и выдачи: расширенные све
     assertNothingLost(src, out)
   })
 
-  it('усечение строк: значения, обрезанные разбором (1000 знаков), выдаются без изменений', TODO_V2, async () => {
+  it('усечение строк: значения, обрезанные разбором (1000 знаков), выдаются без изменений', async () => {
     const long = `Очень длинное название ${'я'.repeat(1800)}`
     const src = await stored({
       fields: companyFields({ set: { 'Иностранное наименование': [long], Статистика: [long] } }),

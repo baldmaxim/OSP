@@ -99,8 +99,8 @@ const detailsValue = (kind) => {
   return DETAILS_VALUE[kind]
 }
 // Пакетный UPDATE карточек. Параметры: $1 id[], $2 ogrn[], $3 full_name[], $4 focus_data[] (JSON), $5 дата отчёта, $6 время записи; с расширенными
-// сведениями (details — вид выгрузки) ещё $7 focus_details[] (JSON или null: null колонку не меняет). Без них (details не задан — реестровая
-// выгрузка без расширенных сведений) focus_details не упоминается вовсе: образ, выложенный раньше миграции, такие файлы принимает.
+// сведениями (details — вид выгрузки) ещё $7 focus_details[] (JSON или null: null колонку не меняет). Без них (details не задан — реестровый
+// пакет, где ни у одной карточки новых сведений нет) focus_details не упоминается вовсе.
 export const updateCardsSql = (details = null) => `update public.counterparties c
                 set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb,${details ? ` focus_details = ${detailsValue(details)},` : ''} focus_report_date = $5::date, focus_imported_at = $6::timestamptz
                from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]${details ? ', $7::text[]' : ''}) as u(id, ogrn, full_name, focus_data${details ? ', focus_details' : ''})
@@ -669,9 +669,8 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         for (const part of chunks([...byId.keys()].sort(), o.updateChunk)) {
           const items = part.map((id) => byId.get(id))
           // inn и kpp в SET нет: триггер инвалидации (BEFORE UPDATE OF inn, kpp) обнулил бы только что записанный отчёт.
-          // Расширенные сведения (focus_details) — тем же UPDATE (updateCardsSql). Реестровый пакет без них колонку не упоминает вовсе (образ,
-          // выложенный раньше миграции 20270405, принимает такие выгрузки). Нет колонки или стоит прежний предел — пакет откатится, а
-          // apply переведёт ошибку в details_unavailable (ниже).
+          // Расширенные сведения (focus_details) — тем же UPDATE (updateCardsSql). Реестровый пакет, где писать их не нужно, колонку не
+          // упоминает. Нет колонки или стоит прежний предел — пакет откатится, а apply переведёт ошибку в details_unavailable (ниже).
           const details = kind === 'company' || items.some((u) => u.focusDetails) ? kind : null
           const res = await tx.query(
             updateCardsSql(details),

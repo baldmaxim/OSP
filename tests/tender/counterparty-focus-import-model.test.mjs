@@ -249,7 +249,7 @@ describe('Итог задания: тексты и разбор', () => {
     assert.match(jobErrorText('actor_forbidden'), /права или допуск перестали действовать.*допуск СУ-10.*Войдите заново или обратитесь к администратору/)
     assert.match(jobErrorText('apply_unavailable'), /Проверка прав или база данных были недоступны.*не применено.*Повторите/)
     assert.match(jobErrorText('apply_busy'), /Карточки реестра или права были заняты.*не применено.*Повторите/)
-    assert.equal(jobErrorText('details_unavailable'), 'Расширенные сведения карточки компании база пока не принимает: портал обновляется. Повторите загрузку позже.')
+    assert.equal(jobErrorText('details_unavailable'), 'Расширенные сведения из выгрузки база пока не принимает: портал обновляется. Повторите загрузку позже.')
     assert.doesNotMatch(jobErrorText('details_unavailable'), /не распознан/, 'код детальной выгрузки до миграции известен клиенту')
     assert.match(jobErrorText('owner_unsupported'), /не распознан/, 'кода owner_unsupported больше нет: общий текст')
     assert.match(jobErrorText('новый_код'), /не распознан/)
