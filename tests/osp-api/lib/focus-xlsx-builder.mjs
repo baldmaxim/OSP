@@ -489,10 +489,11 @@ export function missingMarkers(markers, result) {
   return markers.filter(({ value }) => (String(value).includes('МЕТКА') || String(value).includes('metka') ? !all.includes(String(value)) : !exact.has(String(value))))
 }
 
-function marking() {
+// firstDay и firstNumber разводят значения двух книг: дата или число одной не должны «находиться» в ответе за счёт другой.
+function marking({ firstDay = 0, firstNumber = 7_100_000 } = {}) {
   const markers = []
-  let day = 0
-  let number = 7_100_000
+  let day = firstDay
+  let number = firstNumber
   const mark = (where, value) => { markers.push({ where, value }); return value }
   // Неповторяющиеся даты: ISO и «ДД.ММ.ГГГГ».
   const date = (where) => mark(where, new Date(Date.UTC(2001, 0, 1) + (day++) * 86_400_000).toISOString().slice(0, 10))
@@ -570,7 +571,7 @@ export function fullRegistryBook({ innBody = '990000101', kpp = COMPANY_KPP, ogr
 
 // Карточка компании: все поля «Сводки» с обеими датами и все столбцы всех остальных листов.
 export function fullCompanyBook({ innBody = '990000101' } = {}) {
-  const { markers, mark, date, dmy, next } = marking()
+  const { markers, mark, date, dmy, next } = marking({ firstDay: 3000, firstNumber: 8_100_000 })
   const inn = fakeInn10(innBody)
   const t = (where, name) => mark(where, `МЕТКА-${where}-${name}`)
   const n = (where) => mark(where, next())

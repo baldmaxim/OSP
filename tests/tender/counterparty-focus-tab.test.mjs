@@ -7,13 +7,15 @@
 //   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста;
 //   • подвкладки по темам: пустые не показываются, стрелки, таблицы, дела раскрываются, «Показать все», под подвкладкой — из какой выгрузки данные;
 //   • тексты судов тяжёлого отчёта — один запрос при первом раскрытии дела, загрузка и сбой с «Повторить»;
-//   • каждое поле отчёта, собранного настоящим focusReport из обеих выгрузок, видно хотя бы в одной подвкладке;
+//   • каждое поле отчёта, собранного настоящим focusReport из обеих выгрузок (в том числе из настоящих книг через базу), видно хотя бы в одной подвкладке;
 //   • кнопка «Обновить из файла Фокуса»: только с правом правки; чужой ИНН, не карточка компании, мусор — отказ до отправки (сети нет); свой файл — задание и обновлённая вкладка.
 // Чтобы не ждать реальных 20 секунд, часы страницы — page.clock (fastForward перескакивает интервал).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { Buffer } from 'node:buffer'
+import fs from 'node:fs'
+import path from 'node:path'
 import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { focusReport } from '../../server/osp-api/src/lib/counterpartiesData.js'
@@ -826,7 +828,7 @@ describe('Карточка контрагента: вкладка «Контур
     const tax = (keys, value) => ({ name: m(), values: Object.fromEntries(keys.map((k) => [k, value()])) })
     const details = {
       version: 2, reportDate: companyDate,
-      lists: many(m), names: { foreign: m() }, registration: { authorityCode: m(), taxAuthorityCode: m(), taxRegisteredAt: day() },
+      lists: many(m), names: { short: m(), foreign: m() }, registration: { authorityCode: m(), taxAuthorityCode: m(), taxRegisteredAt: day() },
       contacts: { address: m(), addressSince: day(), addressFirstRecordAt: day(), phones: many(m), emails: many(m), sites: many(m) },
       heads: many(() => ({ position: m(), ...link() })), founders: many(link), owners: many(() => ({ name: m(), inn: m(), sharePercent: 33, since: day(), firstRecordAt: day() })),
       okvedExtra: many(() => ({ code: m(), name: m() })),
@@ -851,6 +853,7 @@ describe('Карточка контрагента: вкладка «Контур
       warnings: many(m),
       registry: {
         reportDate: registryDate,
+        shortName: m(),
         address: { address: m(), since: day(), firstRecordAt: day() }, formerAddresses: many(() => ({ address: m(), since: day(), firstRecordAt: day() })),
         phones: many(m), sites: many(m), lists: many(m), heads: many(link), founders: many(link), formerHeads: many(link), shareholders: many(link),
         formerFounders: many(link), shares: many(link), foundedCompanies: many(link), predecessors: many(link), successors: many(link),
@@ -914,28 +917,45 @@ describe('Карточка контрагента: вкладка «Контур
     return { text: squash(texts.join('\n')), links }
   }
 
+  // Отдаёт ответ вкладке и сверяет: каждое значение видно хотя бы в одной подвкладке.
+  async function assertAllShown(report) {
+    const expected = leaves(report)
+    const { page, errors, close } = await openPage(q('focusTextsLimit=100000000'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await page.evaluate((r) => { window.__focusFake.setReport('cp-1', r); window.__focusFake.importApplied() }, report)
+      await subTab(page, 'Госзакупки').waitFor()
+      const { text, links } = await collect(page)
+      const missing = expected
+        .filter(({ path, value }) => (path === 'details.ekg.sourceUrl' ? !links.includes(value) : !text.includes(squash(shownAs(path, value)))))
+        .map(({ path, value }) => `${path} = ${value}`)
+      assert.deepEqual(missing, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  }
+
   for (const [name, dates] of [
     ['реестр позже карточки компании', { companyDate: '2026-12-10', registryDate: '2026-12-18', kind: 'company' }],
     ['карточка компании позже реестра', { companyDate: '2026-12-18', registryDate: '2026-12-10', kind: 'company' }],
   ]) {
     it(`каждое поле ответа видно хотя бы в одной подвкладке (${name})`, async () => {
       const report = focusReport(completeRow(dates))
-      const expected = leaves(report)
-      assert.ok(expected.length > 350, `полей с значениями: ${expected.length}`)
-      const { page, errors, close } = await openPage(q('focusTextsLimit=100000000'))
-      try {
-        await openCard(page, 'Подрядчик 01')
-        await openTab(page)
-        await waitState(page, 'ready')
-        await page.evaluate((r) => { window.__focusFake.setReport('cp-1', r); window.__focusFake.importApplied() }, report)
-        await subTab(page, 'Госзакупки').waitFor()
-        const { text, links } = await collect(page)
-        const missing = expected
-          .filter(({ path, value }) => (path === 'details.ekg.sourceUrl' ? !links.includes(value) : !text.includes(squash(shownAs(path, value)))))
-          .map(({ path, value }) => `${path} = ${value}`)
-        assert.deepEqual(missing, [])
-        assert.deepEqual(errors, [])
-      } finally { await close() }
+      assert.ok(leaves(report).length > 350, `полей с значениями: ${leaves(report).length}`)
+      await assertAllShown(report)
+    })
+  }
+
+  // Ответы, собранные настоящим путём (файл → разбор → база → focusReport) из книг с метками в каждой ячейке: их пишет и сверяет
+  // tests/osp-api/focus-completeness.test.mjs. Название и ИНН вкладке отдаёт карточка стенда.
+  const realReports = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'osp-api', 'fixtures', 'focus-completeness-reports.json'), 'utf8'))
+  for (const [key, name] of [['registryNewer', 'реестр новее'], ['companyNewer', 'карточка компании новее']]) {
+    it(`ответ из настоящих выгрузок виден целиком (${name})`, async () => {
+      const source = realReports[key]
+      const report = { ...source, company: { ...source.company, name: 'Подрядчик 01', inn: CARD_INN } }
+      assert.ok(leaves(report).filter(({ value }) => /МЕТКА|metka/.test(value)).length > 100, 'ответ действительно помечен')
+      await assertAllShown(report)
     })
   }
 
