@@ -17,12 +17,12 @@ export const cpStatusLabel = (status) => STATUS_LABEL[status] || STATUS_LABEL.ac
 // Значение для списка статуса: прежнее limited — «Активный».
 export const cpStatusValue = (status) => (STATUS_LABEL[status] ? status : CP_STATUS_ACTIVE)
 
-// Колонка «Статус» файла импорта: «Черный список» / «Чёрный список», «Неактивна» (и «неактивен», «неактивный»);
-// остальное, в том числе прежние «Малые суммы», — действующий.
+// Колонка «Статус» файла импорта: «Черный список» / «Чёрный список», «Неактивна» (и «неактивен», «неактивный», «неактивные»,
+// сокращение «Неактив.»); остальное, в том числе прежние «Малые суммы», — действующий.
 export function cpStatusFromText(text) {
   const t = String(text ?? '').trim().toLowerCase().replace(/ё/g, 'е')
   if (t === 'черный список') return CP_STATUS_BLACKLIST
-  if (/^неактивн/.test(t)) return CP_STATUS_INACTIVE
+  if (/^неактив(?:н|ен|\.?$)/.test(t)) return CP_STATUS_INACTIVE
   return CP_STATUS_ACTIVE
 }
 

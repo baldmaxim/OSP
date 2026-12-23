@@ -23,6 +23,9 @@ describe('Статус контрагента «Неактивна»: подпи
     assert.equal(cpStatusLabel(null), 'Активный')
     assert.equal(cpStatusFromText('Неактивна'), 'inactive')
     assert.equal(cpStatusFromText(' неактивен '), 'inactive')
+    for (const text of ['НЕАКТИВЕН', 'неактивный', 'Неактивные', 'Неактив.', ' неактив. ']) assert.equal(cpStatusFromText(text), 'inactive', text)
+    // Похожее, но не «Неактивна» — действующий.
+    for (const text of ['активный', 'Активная', 'действующий', 'неактивированный']) assert.equal(cpStatusFromText(text), 'active', text)
     assert.equal(cpStatusFromText('Малые суммы'), 'active')
     assert.equal(cpStatusFromText('Черный список'), 'blacklist')
     assert.equal(cpStatusFromText('Чёрный список'), 'blacklist')
