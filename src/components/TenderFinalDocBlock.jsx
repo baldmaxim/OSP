@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
+import { showToast } from './CopyToast'
 import PaperclipIcon from './icons/PaperclipIcon'
 import { fetchTenderFinalDoc, ensureTenderFinalDoc, deleteTenderDoc } from '../services/tenderDocs'
 import './TenderDocumentsTab.css'
@@ -92,7 +93,9 @@ export default function TenderFinalDocBlock({ tenderId, canEdit = false, version
           problems.push(`${f.name} — не удалось загрузить`)
         }
       }
+      // Плашка — одна на выбор и только когда добавлены все файлы: при ошибке хотя бы одного говорит текст в блоке.
       if (problems.length) setError(problems.join('; '))
+      else showToast('Файл добавлен в итоговый документ')
       await load()
       notify()
     } catch (err) {

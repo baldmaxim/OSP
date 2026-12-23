@@ -10,6 +10,7 @@ import { IconFileSpreadsheet, IconUpload } from '../icons/BsmIcons'
 import { IconSearch } from '../icons/ToolbarIcons'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { downloadS3File } from '../FileDownload'
+import { showToast } from '../CopyToast'
 import { fetchEmployees, employeesById } from '../../services/employees'
 import { loadDocsByIds, isWebLink } from '../../services/supplyPricing'
 import {
@@ -686,6 +687,7 @@ export default function WorkPricingPanel({ tenderId, estimateItems, editable: ed
     const num = tender?.public_tender_number ?? ''
     const desc = String(tender?.work_description || '').slice(0, 40).replace(/[\\/:*?"<>|]/g, '')
     XLSX.writeFile(wb, `${onlyUnpriced ? 'Работы без цены' : 'Расценки работ'}_№${num}_${desc}.xlsx`)
+    showToast(onlyUnpriced ? 'Работы без цены выгружены в Excel' : 'Расценки работ выгружены в Excel')
   }
 
   const startImport = (docName) => {
