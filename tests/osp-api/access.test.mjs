@@ -347,9 +347,11 @@ describe('osp-api: права объявлены на маршруте, закр
       ['PUT /api/doc-review/v1/requests/:id/processing/:corpusHash', `/api/doc-review/v1/requests/${REQ_ID}/processing/${'c'.repeat(64)}`],
       ['GET /api/doc-review/v1/requests/:id/processing', `/api/doc-review/v1/requests/${REQ_ID}/processing`],
       ['GET /api/doc-review/v1/processing', '/api/doc-review/v1/processing'],
+      // Сообщение в обсуждение карточки заявки: PUT с телом { text }, ключ — тоже до тела.
+      ['PUT /api/doc-review/v1/requests/:id/messages/:messageId', `/api/doc-review/v1/requests/${REQ_ID}/messages/${REQ_ID}`],
     ]) {
       const method = title.split(' ')[0]
-      const body = method === 'PUT' ? { payload: { status: 'done' } } : {}
+      const body = method === 'PUT' ? { payload: title.includes('/messages/') ? { text: 'x' } : { status: 'done' } } : {}
       const off = async (headers = {}, query = '') => (await app.inject({ method, url: url + query, headers, ...body })).statusCode
       const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers, ...body })).statusCode
       measured[title] = {

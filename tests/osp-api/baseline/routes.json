@@ -598,6 +598,14 @@
     "body": null
   },
   {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/requests/:id/messages/:messageId",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Выгрузка заявок ДП/ДС: сообщение (только текст) в обсуждение карточки заявки от имени ключа; заявка, файлы и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)",
+    "body": null
+  },
+  {
     "method": "GET",
     "url": "/api/doc-review/v1/requests/:id/processing",
     "kind": "apiKey",

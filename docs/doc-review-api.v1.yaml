@@ -1,19 +1,21 @@
 openapi: 3.1.0
 info:
   title: API выгрузки заявок ДП/ДС — портал ОСП
-  version: 1.1.0
-  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки
+  version: 1.2.0
+  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки; сообщения в обсуждение карточки заявки
   description: |
-    Заявки, файлы и записи реестра — только чтение (`GET`, `HEAD`). Изменить через этот доступ можно одно: журнал обработки ИИ
-    (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ»); заявки, файлы и реестр не меняются. Доступ — по ключу
+    Заявки, файлы и записи реестра — чтение (`GET`, `HEAD`). Изменить через этот доступ можно две вещи: журнал обработки ИИ
+    (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ») и сообщения в обсуждение карточки заявки
+    (`PUT /requests/{id}/messages/{messageId}`, только текст, только добавление); карточка заявки, файлы и реестр не меняются. Доступ — по ключу
     API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»), ключ передаётся **только** в заголовке `X-API-Key` и
     только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают в журналы. Один ключ — одна установка; ключ видит все
-    объекты, а тот же ключ пишет и читает журнал обработки.
+    объекты, а тот же ключ пишет и читает журнал обработки и отправляет сообщения от своего имени.
 
     Сервер не отслеживает изменения заявок: курсоров, сессий и отметок «выгружено» нет. `GET /index` отдаёт перечень заявок
     и записей реестра с хешем текущего состояния каждой; программа сравнивает хеши со своим буфером, забирает только изменившееся
     (`GET /requests/{id}`, `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
-    Единственное, что хранит сервер, — журнал обработки ИИ; его пишет только `PUT`, и на хеши состояния и корпуса он не влияет.
+    Сверх данных портала сервер по этому доступу хранит только записанное методами `PUT`: журнал обработки ИИ (на хеши состояния
+    и корпуса не влияет) и сообщения в обсуждение (меняют `hash` заявки и `ETag` индекса, но не `corpusHash`).
 
     **Общие правила ответов**
 
@@ -28,7 +30,8 @@ info:
       отдаётся как есть и может содержать что угодно, в том числе суммы. Полей с суммами договоров, контактами, телефонами и почтой нет.
     - В пределах версии `v1` допускается только добавление полей; незнакомые поля программа пропускает. Новое поле меняет хеши
       всех пакетов: пакеты перечитываются один раз, файлы повторно не скачиваются. Удаление и переименование полей — только в `v2`.
-      Версия 1.1.0 добавила `corpusHash` в элемент индекса и в пакет заявки и три метода журнала обработки.
+      Версия 1.1.0 добавила `corpusHash` в элемент индекса и в пакет заявки и три метода журнала обработки; версия 1.2.0 —
+      отправку сообщения в обсуждение заявки (поля и хеши прежних ответов не менялись).
 
     **Хеш состояния.** `hash = SHA-256(UTF-8(JCS(пакет без поля "hash")))` в шестнадцатеричном виде, нижний регистр; JCS — канонический
     JSON по RFC 8785. `ETag` индекса — тот же хеш от всего тела индекса, в кавычках. Эталонная функция и векторы проверки —
@@ -41,7 +44,7 @@ info:
     (`exported` — выгружено, `processing` — в работе, `done` — обработано, `failed` — сбой обработки) и три даты событий. Его пишет сторона
     ИИ; программа на ПК в журнал не пишет.
 
-    **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам, в том числе по записи в журнал; не больше 4 одновременных скачиваний файлов на ключ;
+    **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам, в том числе по записи в журнал и сообщениям; не больше 4 одновременных скачиваний файлов на ключ;
     неверные ключи ограничиваются по адресу. Предела размера файла API не вводит. Индекс собирается в памяти службы целиком:
     больше 20 000 элементов (заявки и записи реестра) он не выдаётся (`503`), порог — настройка `OSP_DOC_REVIEW_MAX_ITEMS`.
 
@@ -61,6 +64,8 @@ tags:
     description: Оригиналы файлов с докачкой
   - name: Журнал обработки ИИ
     description: Запись и чтение состояния обработки версии корпуса документов заявки
+  - name: Обсуждение заявки
+    description: Отправка текстового сообщения в обсуждение карточки заявки
 paths:
   /me:
     get:
@@ -564,7 +569,7 @@ paths:
       tags: [Журнал обработки ИИ]
       summary: Записать событие обработки версии корпуса — выгружено, в работе, обработано, сбой
       description: |
-        Единственный метод, который что-то пишет: запись в закрытый журнал обработки ИИ (заявки, файлы и реестр не меняются; на
+        Один из двух пишущих методов (второй — сообщение в обсуждение): запись в закрытый журнал обработки ИИ (заявки, файлы и реестр не меняются; на
         `hash`, `corpusHash`, индекс и историю заявки журнал не влияет). Тот же ключ `doc_review`. Запись журнала — пара «заявка +
         версия корпуса + ключ»; её ведёт сторона ИИ, программа на ПК в журнал не пишет.
 
@@ -889,6 +894,113 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /requests/{id}/messages/{messageId}:
+    put:
+      operationId: putMessage
+      tags: [Обсуждение заявки]
+      summary: Отправить текстовое сообщение в обсуждение карточки заявки
+      description: |
+        Добавляет сообщение в обсуждение карточки заявки на портале от имени ключа. Только текст: файлов, ответов, правки и удаления
+        нет. Карточка заявки, файлы, реестр и журнал обработки не меняются. Миграций не требует.
+
+        `messageId` — UUID, который задаёт клиент, **новый для каждого сообщения**. Повтор того же PUT (тот же ID, та же заявка, тот же
+        текст после обрезки крайних пробелов) безопасен: `200` с `created: false` и прежним сообщением, в том числе после удаления
+        заявки. Тот же ID с другим текстом или в другой заявке — `409 OSP_MESSAGE_CONFLICT`. Удалённая заявка — `409
+        OSP_REQUEST_DELETED`: обсуждение только для чтения.
+
+        Ключ и оба ID проверяются до чтения тела. Тело — `application/json`, не больше 20 КиБ, лишних полей нет; `text` после обрезки
+        крайних пробелов — 1…4000 знаков. Ключ, отозванный между проверкой и записью, ничего не запишет (`401`). Идёт перенос данных —
+        `503 OSP_READONLY`.
+
+        Автор сообщения — название ключа (`author.id` — `null`; название со знаком «@» — `author.name: null`). Сообщение видно в
+        карточке, попадает в `messages[]` пакета заявки и меняет `hash` пакета и `ETag` индекса, но не `corpusHash` (вложений нет).
+
+        **Возможна петля.** Программа на ПК с включённым триггером ИИ по новым сообщениям поставит заявку в очередь ИИ и из-за вашего
+        сообщения. Сторона ИИ отличает свои сообщения (по `messageId` или автору) и/или не обрабатывает заявку повторно, если по тому же
+        `corpusHash` в журнале уже есть `done`. Подробно — `docs/DOC_REVIEW_API.md`, раздел 8.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID заявки (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: messageId
+          in: path
+          required: true
+          description: ID сообщения — UUID клиента, новый для каждого сообщения; при повторе того же сообщения — тот же
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessagePut"
+            examples:
+              remark:
+                summary: Замечание по документам
+                value:
+                  text: "Проверка выполнена: в ДС № 3 не заполнен срок выполнения работ."
+      responses:
+        "201":
+          description: Сообщение создано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePutResult"
+              examples:
+                created:
+                  summary: Сообщение от ключа стороны ИИ
+                  value:
+                    schema: 1
+                    created: true
+                    message:
+                      id: 2b4d6f80-1a3c-4e5f-8a9b-0c1d2e3f4a5b
+                      at: "2026-12-23T07:30:00.000Z"
+                      author:
+                        id: null
+                        name: Агент ИИ, сервер проверки
+                      text: "Проверка выполнена: в ДС № 3 не заполнен срок выполнения работ."
+                      fileIds: []
+        "200":
+          description: "Повтор того же сообщения (`created: false`) — ничего не записано"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePutResult"
+              examples:
+                repeat:
+                  summary: Повтор после потерянного ответа
+                  value:
+                    schema: 1
+                    created: false
+                    message:
+                      id: 2b4d6f80-1a3c-4e5f-8a9b-0c1d2e3f4a5b
+                      at: "2026-12-23T07:30:00.000Z"
+                      author:
+                        id: null
+                        name: Агент ИИ, сервер проверки
+                      text: "Проверка выполнена: в ДС № 3 не заполнен срок выполнения работ."
+                      fileIds: []
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/MessageConflict"
+        "413":
+          $ref: "#/components/responses/MessageTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/UnavailableOrReadOnly"
 components:
   securitySchemes:
     ApiKey:
@@ -961,7 +1073,7 @@ components:
         minimum: 1
   responses:
     BadRequest:
-      description: ID не UUID, неверный заголовок, у журнала обработки — хеш корпуса не из 64 знаков `0-9a-f`, тело или параметры запроса, время события `at` (`OSP_BAD_REQUEST`). Ошибка программы — в журнал
+      description: ID не UUID, неверный заголовок, у журнала обработки — хеш корпуса не из 64 знаков `0-9a-f`, тело или параметры запроса, время события `at`; у сообщения — тело или длина текста (`OSP_BAD_REQUEST`). Ошибка программы — в журнал
       content:
         application/json:
           schema:
@@ -981,6 +1093,16 @@ components:
               value:
                 error: 'Тело — { "status": "exported" | "processing" | "done" | "failed", "at": "<время RFC 3339>" }: оба поля обязательны, других нет'
                 code: OSP_BAD_REQUEST
+            badMessageId:
+              summary: ID сообщения в пути — не UUID
+              value:
+                error: ID сообщения — UUID
+                code: OSP_BAD_REQUEST
+            badMessageBody:
+              summary: Тело сообщения — лишнее поле, пустой или слишком длинный текст
+              value:
+                error: 'Тело — { "text": "<текст сообщения>" }: от 1 до 4000 знаков без крайних пробелов, других полей нет'
+                code: OSP_BAD_REQUEST
     Unauthorized:
       description: Ключа нет, он неизвестен, отозван, истёк или отключён (`OSP_API_KEY_MISSING`, `OSP_API_KEY_INVALID`, `OSP_API_KEY_REVOKED`, `OSP_API_KEY_EXPIRED`, `OSP_API_KEY_REMOVED`). Остановить опрос и показать текст `error`
       content:
@@ -993,7 +1115,7 @@ components:
                 error: "Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)"
                 code: OSP_API_KEY_MISSING
             keyChanged:
-              summary: Запись журнала — ключ отозван, удалён или истёк между проверкой и записью
+              summary: Запись журнала или сообщения — ключ отозван, удалён или истёк между проверкой и записью
               value:
                 error: "Ключ больше не действует: отозван, удалён или истёк срок во время запроса"
                 code: OSP_API_KEY_INVALID
@@ -1063,6 +1185,34 @@ components:
               value:
                 error: "Событие запоздало: его время раньше последней даты записи"
                 code: OSP_PROCESSING_CONFLICT
+    MessageConflict:
+      description: "Сообщение не принято: ID уже занят другим текстом или в другой заявке (`OSP_MESSAGE_CONFLICT`) — для нового сообщения нужен новый ID; заявка удалена, обсуждение только для чтения (`OSP_REQUEST_DELETED`) — не повторять"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            conflict:
+              summary: ID сообщения уже занят
+              value:
+                error: "Сообщение с этим ID уже есть, с другим текстом или в другой заявке: для нового сообщения нужен новый ID"
+                code: OSP_MESSAGE_CONFLICT
+            deleted:
+              summary: Заявка удалена
+              value:
+                error: "Заявка удалена: обсуждение только для чтения"
+                code: OSP_REQUEST_DELETED
+    MessageTooLarge:
+      description: Тело сообщения больше 20 КиБ (`OSP_PAYLOAD_TOO_LARGE`); тело больше 24 КиБ отклоняет nginx сайта — без тела в формате выгрузки
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            tooLarge:
+              value:
+                error: Тело больше 20480 байт
+                code: OSP_PAYLOAD_TOO_LARGE
     PayloadTooLarge:
       description: Тело записи журнала больше 1 КиБ (`OSP_PAYLOAD_TOO_LARGE`)
       content:
@@ -1075,7 +1225,7 @@ components:
                 error: Тело больше 1024 байт
                 code: OSP_PAYLOAD_TOO_LARGE
     UnsupportedMediaType:
-      description: "У записи журнала нет заголовка `Content-Type: application/json` (`OSP_UNSUPPORTED_MEDIA_TYPE`)"
+      description: "У записи журнала или сообщения нет заголовка `Content-Type: application/json` (`OSP_UNSUPPORTED_MEDIA_TYPE`)"
       content:
         application/json:
           schema:
@@ -1086,7 +1236,7 @@ components:
                 error: "Тело — JSON: заголовок Content-Type: application/json"
                 code: OSP_UNSUPPORTED_MEDIA_TYPE
     UnavailableOrReadOnly:
-      description: База недоступна, выгрузка выключена на сервере или нет таблицы журнала (`OSP_UNAVAILABLE`), либо идёт перенос данных и запись временно запрещена (`OSP_READONLY`). Повторить позже; повтор того же PUT безопасен
+      description: База недоступна, выгрузка выключена на сервере или нет таблицы журнала или обсуждения (`OSP_UNAVAILABLE`), либо идёт перенос данных и запись временно запрещена (`OSP_READONLY`). Повторить позже; повтор того же PUT безопасен
       headers:
         Retry-After:
           $ref: "#/components/headers/RetryAfter"
@@ -1100,7 +1250,7 @@ components:
                 error: Сервис временно недоступен, повторите через минуту
                 code: OSP_UNAVAILABLE
             readOnly:
-              summary: Запись журнала во время переноса данных
+              summary: Запись журнала или сообщения во время переноса данных
               value:
                 error: "Идёт перенос данных: запись временно недоступна. Повторите через несколько минут."
                 code: OSP_READONLY
@@ -1213,8 +1363,10 @@ components:
         - OSP_PAYLOAD_TOO_LARGE
         - OSP_UNSUPPORTED_MEDIA_TYPE
         - OSP_READONLY
+        - OSP_MESSAGE_CONFLICT
+        - OSP_REQUEST_DELETED
       x-dictionary:
-        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события" }
+        - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события; у сообщения — ID, тело, длина текста" }
         - { value: OSP_API_KEY_MISSING, title: "401: ключа нет в заголовке X-API-Key" }
         - { value: OSP_API_KEY_INVALID, title: "401: ключ неизвестен" }
         - { value: OSP_API_KEY_REVOKED, title: "401: ключ отозван" }
@@ -1227,9 +1379,11 @@ components:
         - { value: OSP_RATE_LIMIT, title: "429: превышен предел запросов, скачиваний или неверных ключей" }
         - { value: OSP_UNAVAILABLE, title: "503: база или хранилище недоступны, выгрузка выключена, индекс слишком велик, нет таблицы журнала обработки" }
         - { value: OSP_PROCESSING_CONFLICT, title: "409: журнал обработки не принимает событие — недопустимый переход или запоздавшее событие" }
-        - { value: OSP_PAYLOAD_TOO_LARGE, title: "413: тело записи журнала обработки больше 1 КиБ" }
-        - { value: OSP_UNSUPPORTED_MEDIA_TYPE, title: "415: у записи журнала обработки нет Content-Type: application/json" }
-        - { value: OSP_READONLY, title: "503: идёт перенос данных, запись журнала временно запрещена" }
+        - { value: OSP_PAYLOAD_TOO_LARGE, title: "413: тело записи журнала обработки больше 1 КиБ или тело сообщения больше 20 КиБ" }
+        - { value: OSP_UNSUPPORTED_MEDIA_TYPE, title: "415: у записи журнала обработки или сообщения нет Content-Type: application/json" }
+        - { value: OSP_READONLY, title: "503: идёт перенос данных, запись журнала и сообщений временно запрещена" }
+        - { value: OSP_MESSAGE_CONFLICT, title: "409: ID сообщения уже занят другим текстом или в другой заявке" }
+        - { value: OSP_REQUEST_DELETED, title: "409: заявка удалена, обсуждение только для чтения" }
     Me:
       type: object
       description: Ответ `GET /me`
@@ -1801,6 +1955,29 @@ components:
         mine:
           type: boolean
           description: Запись сделана ключом, которым выполнен запрос
+    MessagePut:
+      type: object
+      description: Тело отправки сообщения
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          description: Текст сообщения; крайние пробелы и переводы строк обрезаются, после обрезки — от 1 до 4000 знаков
+    MessagePutResult:
+      type: object
+      description: Ответ отправки сообщения
+      required: [schema, created, message]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        created:
+          type: boolean
+          description: "`true` — сообщение создано; `false` — повтор того же сообщения, ничего не записано"
+        message:
+          $ref: "#/components/schemas/Message"
     ProcessingPut:
       type: object
       description: Тело записи журнала — одно событие

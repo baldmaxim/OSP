@@ -11,7 +11,9 @@
 //   GET, HEAD /files/:id   — оригинал файла из хранилища с докачкой (п. 4.6), описан ниже;
 //   PUT /requests/:id/processing/:corpusHash — событие обработки версии корпуса { status, at? } (п. 4.10), описан ниже;
 //   GET /requests/:id/processing             — журнал заявки: записи всех ключей, признак current;
-//   GET /processing                          — сводка по всем заявкам: status, since, cursor, limit.
+//   GET /processing                          — сводка по всем заявкам: status, since, cursor, limit;
+//   PUT /requests/:id/messages/:messageId    — сообщение в обсуждение карточки заявки от имени ключа: { text } (разд. 8 инструкции),
+//                                              ID сообщения — UUID клиента, повтор безопасен (lib/docReviewMessages.js).
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
 // HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
@@ -57,6 +59,7 @@ import {
   createDocReviewProcessing, ProcessingError, PROCESSING_STATUSES, AT_SKEW_MS, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, parseEventTime, decodeCursor,
 } from '../lib/docReviewProcessing.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
+import { createDocReviewMessages, MessageError, MESSAGE_MAX_LENGTH } from '../lib/docReviewMessages.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
 import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
 import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, dbUnavailable, dbDeadlineError } from '../lib/db.js'
@@ -71,6 +74,7 @@ export const DOC_REVIEW_FILE_URL = `${DOC_REVIEW_BASE}/files/:id`
 export const DOC_REVIEW_PROCESSING_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/processing/:corpusHash`
 export const DOC_REVIEW_PROCESSING_GET_URL = `${DOC_REVIEW_BASE}/requests/:id/processing`
 export const DOC_REVIEW_PROCESSING_LIST_URL = `${DOC_REVIEW_BASE}/processing`
+export const DOC_REVIEW_MESSAGE_PUT_URL = `${DOC_REVIEW_BASE}/requests/:id/messages/:messageId`
 
 // Причины открытого маршрута (src/open-routes.js): ключ, заголовок, только чтение, ссылка на ТЗ.
 const reasonOf = (what, clause) => `Выгрузка заявок ДП/ДС для программы на ПК: ${what}; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key, только чтение (ТЗ «API выгрузки заявок ДП/ДС», ${clause})`
@@ -84,6 +88,8 @@ export const DOC_REVIEW_FILE_HEAD_REASON = reasonOf('заголовки ориг
 export const DOC_REVIEW_PROCESSING_PUT_REASON = `Журнал обработки ИИ выгрузки заявок ДП/ДС: запись состояния обработки по хешу корпуса документов заявки в закрытый журнал; данные заявки не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.10)`
 export const DOC_REVIEW_PROCESSING_GET_REASON = reasonOf('журнал обработки ИИ заявки по версиям корпуса', 'п. 4.10')
 export const DOC_REVIEW_PROCESSING_LIST_REASON = reasonOf('сводка журнала обработки ИИ по всем заявкам', 'п. 4.10')
+// Сообщение в обсуждение карточки заявки — вторая запись ключа выгрузки: только текстовое сообщение, заявка и файлы не меняются.
+export const DOC_REVIEW_MESSAGE_PUT_REASON = `Выгрузка заявок ДП/ДС: сообщение (только текст) в обсуждение карточки заявки от имени ключа; заявка, файлы и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
 // позже; администратору — запись в журнале службы (только код).
@@ -142,6 +148,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   const data = db ? createDocReviewData(db, { maxItems: config.docReview?.maxIndexItems, ...options }) : null
   // Журнал обработки: options.processing — крючки и пределы тестов (beforeCommit, afterKeyCheck, requestLogLimit).
   const processing = db ? createDocReviewProcessing({ db, isReadOnly, options: { dbOptions: options.dbOptions, ...options.processing } }) : null
+  // Сообщения в обсуждение: options.messages — крючки тестов (beforeCommit, afterKeyCheck).
+  const messages = db ? createDocReviewMessages({ db, isReadOnly, options: { dbOptions: options.dbOptions, ...options.messages } }) : null
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
   app.decorate('docReviewData', data)
 
@@ -411,7 +419,8 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   // Запись: ключ — в onRequest, до чтения и разбора тела (неверный ключ и исчерпанный предел не тратят разбор); config.access повторяет ту
   // же проверку без второго обращения к базе и пределу. Ошибки разбора тела — в формате выгрузки { error, code }.
   const checkPut = guard.check('processing_put')
-  const putErrors = async (err, request, reply) => {
+  // Ошибки разбора тела у маршрутов записи; tooLarge — текст своего предела тела.
+  const bodyErrors = (tooLarge) => async (err, request, reply) => {
     const code = String(err?.code || '')
     if (code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || err?.statusCode === 415) {
       guard.note(request, { reason: 'bad_param', rows: null })
@@ -419,7 +428,7 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
     }
     if (code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err?.statusCode === 413) {
       guard.note(request, { reason: 'bad_param', rows: null })
-      return sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', PROCESSING_TEXT.tooLarge)
+      return sendError(reply, 413, 'OSP_PAYLOAD_TOO_LARGE', tooLarge)
     }
     if (code === 'FST_ERR_CTP_INVALID_JSON_BODY' || code === 'FST_ERR_CTP_EMPTY_JSON_BODY' || err instanceof SyntaxError
       || (err?.statusCode >= 400 && err?.statusCode < 500)) {
@@ -455,7 +464,7 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       if (!ID.safeParse(request.params.id).success) { badId(request, reply, 'заявки'); return reply }
       if (!CORPUS_HASH_RE.test(String(request.params.corpusHash ?? ''))) { badRequest(request, reply, PROCESSING_TEXT.badHash); return reply }
     },
-    errorHandler: putErrors,
+    errorHandler: bodyErrors(PROCESSING_TEXT.tooLarge),
   })
 
   route(DOC_REVIEW_PROCESSING_GET_URL, 'processing_get', DOC_REVIEW_PROCESSING_GET_REASON, withStore(async (request, reply) => {
@@ -475,8 +484,81 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
     return send(reply, 200, { schema: SCHEMA_VERSION, items: page.items, next: page.next })
   }))
 
-  return { guard, data, processing }
+  // ── Сообщение в обсуждение карточки заявки ──────────────────────────────────────────────────────────────
+  // Порядок, как у записи журнала: выгрузка выключена → 503; ключ, ID заявки и ID сообщения — в onRequest, до тела; тело { text } (zod,
+  // строго; после обрезки пробелов 1…4000 знаков) → 400; барьер → 503 OSP_READONLY; транзакция хранилища: ключ ещё раз → 401, заявки
+  // нет → 404, ID сообщения занят другим текстом или заявкой → 409 OSP_MESSAGE_CONFLICT, заявка удалена → 409 OSP_REQUEST_DELETED.
+  const checkMessage = guard.check('message_put')
+  const messageFailed = (request, reply, err) => {
+    switch (err.kind) {
+      case 'readonly':
+        guard.note(request, { reason: 'read_only', rows: null })
+        return sendError(reply, 503, READONLY_CODE, READONLY_TEXT, RETRY_AFTER_SECONDS)
+      case 'key_changed':
+        guard.note(request, { reason: 'key_changed', rows: null })
+        return sendError(reply, 401, 'OSP_API_KEY_INVALID', PROCESSING_TEXT.keyChanged)
+      case 'not_found':
+        return notFound(request, reply, PROCESSING_TEXT.notFound)
+      case 'conflict':
+        guard.note(request, { reason: 'message_conflict', rows: null })
+        return sendError(reply, 409, 'OSP_MESSAGE_CONFLICT', MESSAGE_TEXT.conflict)
+      case 'request_deleted':
+        guard.note(request, { reason: 'request_deleted', rows: null })
+        return sendError(reply, 409, 'OSP_REQUEST_DELETED', MESSAGE_TEXT.deleted)
+      case 'schema_missing':
+        request.log.error({ code: String(err.cause?.code || '') }, 'doc-review message: no discussion table')
+        guard.note(request, { reason: 'schema_missing', rows: null })
+        return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+      default:
+        throw err
+    }
+  }
+  route(DOC_REVIEW_MESSAGE_PUT_URL, 'message_put', DOC_REVIEW_MESSAGE_PUT_REASON, async (request, reply) => {
+    if (!messages) return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
+    if (!isJson(request.headers['content-type'])) {
+      guard.note(request, { reason: 'bad_param', rows: null })
+      return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
+    }
+    const body = MESSAGE_BODY.safeParse(request.body)
+    const text = body.success ? body.data.text.trim() : ''
+    // U+0000 база не принимает (вышла бы 500), а одиночный суррогат сохранила бы как другой знак — повтор того же PUT стал бы конфликтом.
+    // Длина — в знаках (кодовых точках), как char_length базы: эмодзи — один знак, а не два.
+    const length = [...text].length
+    if (!body.success || length < 1 || length > MESSAGE_MAX_LENGTH || text.includes('\u0000') || !text.isWellFormed()) {
+      return badRequest(request, reply, MESSAGE_TEXT.badBody)
+    }
+    let result
+    try {
+      result = await messages.post({ requestId: request.params.id, messageId: request.params.messageId, keyId: request.docReview.key.id, text })
+    } catch (err) {
+      if (err instanceof MessageError) return messageFailed(request, reply, err)
+      throw err
+    }
+    guard.note(request, { rows: 1 })
+    return send(reply, result.created ? 201 : 200, { schema: SCHEMA_VERSION, created: result.created, message: result.message })
+  }, 'PUT', {
+    bodyLimit: MESSAGE_BODY_LIMIT,
+    onRequest: async (request, reply) => {
+      if (!await checkMessage(request, reply)) return reply
+      if (!ID.safeParse(request.params.id).success) { badId(request, reply, 'заявки'); return reply }
+      if (!ID.safeParse(request.params.messageId).success) { badId(request, reply, 'сообщения'); return reply }
+    },
+    errorHandler: bodyErrors(MESSAGE_TEXT.tooLarge),
+  })
+
+  return { guard, data, processing, messages }
 }
+
+// ── Сообщение в обсуждение: вход ────────────────────────────────────────────────────────────────────────
+// Предел тела: 4000 знаков текста — до 16 000 байт UTF-8 и экранирование JSON.
+export const MESSAGE_BODY_LIMIT = 20 * 1024
+const MESSAGE_BODY = z.object({ text: z.string() }).strict()
+export const MESSAGE_TEXT = Object.freeze({
+  badBody: `Тело — { "text": "<текст сообщения>" }: от 1 до ${MESSAGE_MAX_LENGTH} знаков без крайних пробелов, других полей нет`,
+  tooLarge: `Тело больше ${MESSAGE_BODY_LIMIT} байт`,
+  conflict: 'Сообщение с этим ID уже есть, с другим текстом или в другой заявке: для нового сообщения нужен новый ID',
+  deleted: 'Заявка удалена: обсуждение только для чтения',
+})
 
 // ── Журнал обработки: вход ──────────────────────────────────────────────────────────────────────────────
 // Предел тела записи: событие — пара коротких полей.
