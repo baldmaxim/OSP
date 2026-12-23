@@ -1,0 +1,37 @@
+/* Повтор класса — сильнее правил ссылок и кнопок в таблицах. Текст — ступень 12/16: внутри плотного реестра --ui-hint
+   мельче, поэтому значения заданы явно. */
+.sh-action-button.sh-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  box-sizing: border-box;
+  min-height: 2rem;
+  margin: 0;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  font-family: inherit;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: var(--ui-semibold);
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sh-action-button.sh-action-button--accent {
+  border-color: color-mix(in srgb, var(--ui-link) 40%, var(--border-color));
+  background: color-mix(in srgb, var(--ui-link) 8%, var(--bg-secondary));
+  color: var(--ui-link);
+}
+.sh-action-button.sh-action-button--accent:hover:not(:disabled) { border-color: var(--ui-link); text-decoration: none; }
+.sh-action-button.sh-action-button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.sh-action-button.sh-action-button:disabled { opacity: 0.55; cursor: not-allowed; }
+.sh-action-button.sh-action-button--block { width: 100%; }
+.sh-action-button__icon { display: inline-flex; flex: 0 0 auto; }
+.sh-action-button__icon > svg { width: 0.875rem; height: 0.875rem; }
+
+@media (max-width: 640px) {
+  .sh-action-button.sh-action-button--block { min-height: 2.5rem; }
+}

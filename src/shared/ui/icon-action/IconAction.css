@@ -1,0 +1,26 @@
+/* Значения по умолчанию — под :where(): там, где кнопку-значок уже оформляет экран (.btn-icon в своей таблице), вид не
+   меняется. */
+:where(.sh-icon-action) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  background: none;
+  color: var(--text-secondary);
+  text-decoration: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+:where(.sh-icon-action:hover) { border-color: var(--border-color); background: var(--hover-bg); color: var(--text-primary); }
+:where(.sh-icon-action:disabled) { opacity: 0.55; cursor: not-allowed; }
+.sh-icon-action.sh-icon-action--sm { width: 1.625rem; height: 1.625rem; }
+.sh-icon-action.sh-icon-action--xs { width: 1.5rem; height: 1.5rem; }
+.sh-icon-action.sh-icon-action--danger:hover:not(:disabled) { color: var(--danger-color); }
+.sh-icon-action:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }

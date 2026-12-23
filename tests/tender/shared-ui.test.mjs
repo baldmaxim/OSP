@@ -19,6 +19,10 @@ const COMPONENTS = {
   'field-list': 'FieldList',
   'dialog': 'Dialog',
   'loading-state': 'LoadingState',
+  'registry-table': 'RegistryTable',
+  'virtual-table-body': 'VirtualTableBody',
+  'icon-action': 'IconAction',
+  'action-button': 'ActionButton',
 }
 const readLayerFiles = (exts) => {
   const out = []
@@ -39,7 +43,9 @@ describe('Слой src/shared/ui: правила без браузера', () =>
     for (const [dir, name] of Object.entries(COMPONENTS)) {
       const text = fs.readFileSync(path.join(LAYER, dir, 'index.js'), 'utf8')
       const imports = [...text.matchAll(/^import '([^']+)'/gm)].map((m) => m[1])
-      assert.deepEqual(imports, ['../../../styles/workUi.css', '../tokens.css', `./${name}.css`], dir)
+      // Окно строк без текста и цветов: базовый слой оно не подключает, чтобы не сдвигать порядок CSS у экранов (README слоя).
+      const base = dir === 'virtual-table-body' ? [] : ['../../../styles/workUi.css', '../tokens.css']
+      assert.deepEqual(imports, [...base, `./${name}.css`], dir)
       assert.match(text, new RegExp(`export \\{ default as ${name} \\} from '\\./${name}\\.jsx'`), dir)
     }
     const list = fs.readFileSync(path.join(LAYER, 'link-list', 'index.js'), 'utf8')
