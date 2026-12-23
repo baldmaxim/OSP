@@ -10,6 +10,7 @@ import http from 'node:http'
 import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BAD_FUNCTIONS, BAD_WIRE } from './lib/protected-columns-cases.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -393,6 +394,54 @@ describe('API «Тендеры»: защищённые колонки и фор�
     ]) {
       await refused(`/api/db/counterparties?select=id&or=${q(value)}`, 403)
       await refused(`/api/db/tenders?select=id,cp:counterparties(id)&cp.or=${q(value)}`, 403)
+    }
+  })
+
+  // PostgREST обрезает любое имя на первом NUL (trimNullChars): «ogrn%00zz» уходит в базу как ogrn, а проверка по словам видит другое имя.
+  it('байт NUL в любом имени или значении параметра — отказ 400 до PostgREST', async () => {
+    for (const target of [
+      `/api/db/counterparties?select=id&or=${q('(name.eq.a","ogrn\u0000".eq.222,name.eq.b")')}`,
+      '/api/db/counterparties?select=id&%22ogrn%00zz%22=like.1*',
+      '/api/db/counterparties?select=id&%22focus_data%00%22->>x=eq.7',
+      '/api/db/counterparties?select=id&ogrn%00=eq.1',
+      '/api/db/counterparties?select=id,%22ogrn%00%22',
+      '/api/db/counterparties?select=id&order=%22ogrn%00%22.desc',
+      '/api/db/counterparties?select=id&name=eq.a%00',
+      `/api/db/tenders?select=id,counterparties(id)&counterparties.or=${q('("ogrn\u0000".eq.222)')}`,
+      '/api/db/tenders?select=id,counterparties(id)&counterparties.%22full_name%00%22=eq.1',
+    ]) await refused(target, 400)
+  })
+
+  it('NUL в имени колонки тела записи и аргумента функции — отказ 400: на любой глубине, в повторном ключе и в форме', async () => {
+    const post = async (target, body, type = 'application/json') => {
+      seen.length = 0
+      const res = await app.inject({ method: 'POST', url: target, headers: { 'x-api-key': 'tn-good', 'content-type': type }, payload: body })
+      assert.equal(res.statusCode, 400, `${target} ${body} → ${res.statusCode} ${res.body}`)
+      assert.equal(seen.length, 0, `${target} ${body}: до PostgREST не дошло`)
+    }
+    for (const body of [
+      '{"work_description":"x","work\\u0000":"y"}',
+      '[{"work_description":"x"},{"work_description\\u0000zz":"y"}]',
+      '{"work_description":"x","a":{"b":[{"c\\u0000":1}]}}',
+      '{"work\\u0000":"x","work\\u0000":"y"}',
+    ]) await post('/api/db/tenders', body)
+    await post('/api/db/rpc/supply_autofill', '{"p_tender\\u0000":"x"}')
+    await post('/api/db/tenders', 'work_description%00=x', 'application/x-www-form-urlencoded')
+    // Экранированный обратный слеш перед «u0000» — это не NUL: такой ключ проверка не путает.
+    seen.length = 0
+    const plain = await app.inject({ method: 'POST', url: '/api/db/tenders', headers: { 'x-api-key': 'tn-good', 'content-type': 'application/json' }, payload: '{"work_description":"a\\u0000b"}' })
+    assert.equal(plain.statusCode, 200, `значение с \\u0000 не имя: ${plain.body}`)
+    assert.equal(seen.length, 1)
+  })
+
+  // Неизвестное имя колонки PostgREST передаёт в базу как "таблица"."имя", а PostgreSQL читает это как функцию от строки.
+  it('функция от строки («to_jsonb», «row_to_json», «record_out» …) у защищённой таблицы — отказ до PostgREST', async () => {
+    // projects ключу неизвестна (404 до проверки колонок) — эти формы проверяет tests/db/protected-columns-postgrest.test.mjs.
+    for (const [table, query] of [...BAD_FUNCTIONS, ...BAD_WIRE].filter(([t]) => t !== 'projects')) {
+      seen.length = 0
+      const res = await get(`/api/db/${table}?${query}`)
+      assert.ok(res.status === 400 || res.status === 403, `${table}?${query} → ${res.status} ${res.body}; в базу ушло: ${seen.join(' ')}`)
+      assert.equal(seen.length, 0, `${table}?${query}: до PostgREST не дошло`)
     }
   })
 })

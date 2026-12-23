@@ -307,7 +307,7 @@ describe('защищённые колонки: запрос к шлюзу (guard
     const long = b(`${'я'.repeat(20000)} focus_data ${'ю'.repeat(20000)}`)
     assert.equal(long, 'колонка focus_data')
     assert.ok(long.length < 40)
-    assert.equal(b('x'.repeat(5000)), null)
+    assert.equal(b('x'.repeat(5000)), 'колонка не из перечня', 'неизвестный ключ — отказ без его текста')
   })
 
   it('запросы интерфейса (select-строки из src/, опрос таблиц, запись с представлением) проходят; «*» раскрывается ровно в перечень', () => {
@@ -372,7 +372,8 @@ describe('защищённые колонки: запрос к шлюзу (guard
     // Список, из которого вынута одна колонка: запросы именно этой колонки уходят в PostgREST — тест на каждую колонку способен упасть.
     for (const column of PROTECTED) {
       const t = CFG_RAW.tables.counterparties
-      const minus = g.validateProtectedColumns({ tables: { counterparties: { protected: PROTECTED.filter((c) => c !== column), columns: t.columns } } })
+      // Колонку убрали из защищённых и внесли в перечень: иначе её держит сам перечень (неизвестное имя — отказ).
+      const minus = g.validateProtectedColumns({ tables: { counterparties: { protected: PROTECTED.filter((c) => c !== column), columns: [...t.columns, column] } } })
       const leaks = fill(BAD_ROOT, column).filter((query) => !closed(q(minus, query)))
       assert.ok(leaks.length >= 20, `${column}: без неё в списке пропускается ${leaks.length} запросов`)
       const leaksEmbed = [...fill(BAD_EMBED, column).map((query) => [query, 'tenders']), ...fill(BAD_MANY, column).map((query) => [query, 'projects'])]

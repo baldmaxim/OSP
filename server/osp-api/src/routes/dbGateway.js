@@ -40,6 +40,7 @@
 // пользователя одновременно — отказ. Вызов пишется в журнал ключа.
 //
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { Readable } from 'node:stream'
@@ -158,13 +159,48 @@ export function contractorReadColumnsProblem(allow, table, params) {
 //   «;» — для PostgREST тоже разделитель параметров, для URLSearchParams — нет;
 //   «#» — построитель адреса к PostgREST (new URL) считает всё дальше якорем и отрезает: пропал бы, например, select, и ушли бы все колонки;
 //   «\» — PostgREST читает «"og\rn"» как имя ogrn, проверки по словам его не находят. Запрещена там, где стоят имена: в названии параметра,
-//   order, columns и on_conflict. В значениях условий это обычный символ.
+//   order, columns и on_conflict. В значениях условий это обычный символ;
+//   байт NUL — PostgREST обрезает на нём любое имя (trimNullChars: «ogrn%00zz» уходит в базу как ogrn). Запрещён в любом имени и значении.
 // Построитель запросов портала кодирует «;» и «#» как %3B и %23.
 const NAME_VALUES = new Set(['order', 'columns', 'on_conflict'])
 export function addressProblem(rawQuery) {
   for (const ch of [';', '#']) if (rawQuery.includes(ch)) return `Недопустимый символ «${ch}» в параметрах запроса`
   for (const [key, value] of new URLSearchParams(rawQuery)) {
+    if (key.includes('\0') || value.includes('\0')) return 'Недопустимый байт NUL в параметрах запроса'
     if (key.includes('\\') || (NAME_VALUES.has(key.split('.').pop()) && value.includes('\\'))) return 'Недопустимый символ «\\» в именах параметров запроса'
+  }
+  return null
+}
+
+// Ключ где-нибудь в JSON-тексте (на любой глубине, и повторный) содержит \u0000? Разбор идёт по строковым литералам самого текста:
+// JSON.parse из повторных ключей оставил бы последний и не показал остальное.
+function jsonKeyHasNul(text) {
+  for (let i = text.indexOf('"'); i !== -1; i = text.indexOf('"', i + 1)) {
+    let nul = false
+    let j = i + 1
+    for (; j < text.length && text[j] !== '"'; j += 1) {
+      if (text[j] !== '\\') continue
+      if (text.startsWith('u0000', j + 1)) nul = true
+      j += 1
+    }
+    if (nul) {
+      let k = j + 1
+      while (/\s/.test(text[k] || '')) k += 1
+      if (text[k] === ':') return true
+    }
+    i = j
+  }
+  return false
+}
+
+// Тело записи или аргументов функции: имя колонки или параметра с NUL PostgREST обрезал бы на нём («ogrn\u0000» записался бы в ogrn).
+// Ключ с \u0000 в JSON, байт 0x00 в любом виде тела, «%00» в форме. → текст отказа | null.
+export function nulProblem(body, contentType = '') {
+  if (!body || body.length === 0) return null
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body))
+  const form = String(contentType).split(';')[0].trim().toLowerCase() === 'application/x-www-form-urlencoded'
+  if (buf.includes(0) || (form && buf.includes('%00')) || (buf.includes('\\u0000') && jsonKeyHasNul(buf.toString('utf8')))) {
+    return 'Недопустимый байт NUL в теле запроса'
   }
   return null
 }
@@ -322,8 +358,9 @@ export function registerDbGateway(app, ctx) {
     return send(reply, who.role === 'anon' ? 401 : 403, pgError('42501', `permission denied: ${what}`))
   }
 
-  // Клиент закрыл соединение раньше, чем запрос занял место: место отдаётся сразу, запрос не выполняется — иначе при обрывах к базе
-  // уходило бы больше запросов, чем допускает предел (так же — src/lib/counterpartiesGuard.js).
+  // Клиент закрыл соединение раньше, чем запрос ушёл в базу: занятое место отдаётся сразу («close» уже был и не повторится), запрос не
+  // выполняется (так же — src/lib/counterpartiesGuard.js). Обрыв после начала fetch это не покрывает: место освобождается по «close», а
+  // запрос в базе продолжается, поэтому запросов к базе может быть больше предела одновременных.
   const clientGone = (reply, release) => {
     release()
     return send(reply, 499, pgError('OSP_CLIENT_CLOSED', 'Клиент закрыл соединение до ответа'))
@@ -488,7 +525,11 @@ export function registerDbGateway(app, ctx) {
     const { kind, name, rawQuery, who } = request.dbCall
     const method = request.method
 
-    // Ключи тела у защищённой таблицы (объект или любой элемент массива) — не защищённые колонки; для любой роли.
+    // Имена с NUL — для любой таблицы и функции, до всех проверок ключей тела.
+    const nul = nulProblem(request.body, request.headers['content-type'] || '')
+    if (nul) return send(reply, 400, pgError('PGRST102', nul))
+
+    // Ключи тела у защищённой таблицы (объект или любой элемент массива) — только колонки из перечня; для любой роли.
     const bodyProblem = guardBody(protectedColumns, { kind, name, method, body: request.body, contentType: request.headers['content-type'] || '' })
     if (bodyProblem) return denyProtected(request, reply, who, `${name} (${bodyProblem})`)
 

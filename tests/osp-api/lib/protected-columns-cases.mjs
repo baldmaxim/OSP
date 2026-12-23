@@ -78,6 +78,68 @@ export const BAD_UNRESOLVED = [
   'select=id,counterparties!winner_counterparty_id!inner(id)&Counterparties.{c}=eq.1111',
 ]
 
+// Формы адреса, которые проверка по словам и PostgREST читают по-разному: [таблица, строка запроса]. Отказ даёт не только guardQuery, но и
+// разбор адреса шлюзом (addressProblem, logicColumnProblem в routes/dbGateway.js).
+const OR_VALUES = [
+  '(name.eq.a",ogrn.eq.1111,name.eq.b")',
+  '(and (name.neq.x,ogrn.eq.1111))',
+  '(name.eq.x,not.or\t(name.eq.y,full_name.like.*А*))',
+  '(name.cs.{(},ogrn.eq.1111,name.cs.{)})',
+  '(name.eq.a",focus_data->company->>status.eq.liquidated,name.eq.b")',
+  '(name.eq.a","og\\rn".eq.1111,name.eq.b")',
+  // Байт NUL: PostgREST обрезает на нём имя, и «ogrn\0» уходит в базу как ogrn.
+  '(name.eq.a","ogrn\u0000".eq.1111,name.eq.b")',
+  '(name.eq.a","focus_data\u0000zz"->company->>status.eq.liquidated,name.eq.b")',
+]
+export const BAD_WIRE = [
+  // «#»: построитель адреса к PostgREST считает всё дальше якорем — «select» пропадает, уходят все колонки.
+  ['counterparties', 'order=name#&select=id'],
+  ['counterparties', 'id=neq.00000000-0000-4000-8000-000000000000#&select=id'],
+  ['tenders', 'select=id#,counterparties(ogrn)'],
+  // «\»: PostgREST читает «"og\rn"» как ogrn.
+  ['counterparties', 'select=id&order=%22og%5Crn%22.desc'],
+  ['counterparties', 'select=id&%22focus%5C_data%22->company->>status=eq.liquidated'],
+  ['tenders', 'select=id,cp:counterparties!winner_counterparty_id(id)&order=cp(%22og%5Crn%22).desc'],
+  ['tenders', 'select=id,counterparties!winner_counterparty_id(id)&counterparties.%22og%5Crn%22=eq.1111'],
+  // Байт NUL вне or / and: имя фильтра, порядка и самой колонки в select.
+  ['counterparties', 'select=id&ogrn%00=eq.1111'],
+  ['counterparties', 'select=id&%22ogrn%00zz%22=like.1*'],
+  ['counterparties', 'select=id&order=%22ogrn%00%22.desc'],
+  ['counterparties', 'select=id,%22ogrn%00%22'],
+  ['tenders', 'select=id,counterparties!winner_counterparty_id!inner(id,%22full_name%00%22)'],
+  ...OR_VALUES.flatMap((value) => [
+    ['counterparties', `select=id&or=${encodeURIComponent(value)}`],
+    ['tenders', `select=id,cp:counterparties!winner_counterparty_id!inner(id)&cp.or=${encodeURIComponent(value)}`],
+  ]),
+]
+
+// Неизвестное имя колонки PostgREST передаёт в базу как "таблица"."имя", а PostgreSQL читает это как функцию от строки: вся строка вместе с
+// защищёнными колонками. «{f}» — имя такой функции.
+export const ROW_FUNCTIONS = [
+  'to_jsonb', 'to_json', 'row_to_json', 'record_out', 'record_send', 'quote_literal', 'quote_nullable', 'concat', 'json_build_array', 'jsonb_build_array',
+  'hash_record', 'pg_column_size',
+]
+const FUNCTION_FORMS = [
+  ['counterparties', 'select=id,{f}'],
+  ['counterparties', 'select={f}'],
+  ['counterparties', 'select=id,x:{f}'],
+  ['counterparties', 'select=id,{f}::text'],
+  ['counterparties', 'select=id,%22{f}%22'],
+  ['counterparties', 'select=id,{f}->>ogrn'],
+  ['counterparties', 'select=id&{f}->>ogrn=like.1*'],
+  ['counterparties', 'select=id&or=({f}->>ogrn.eq.1111,name.eq.zz)'],
+  ['counterparties', 'select=id&order={f}->>ogrn.desc'],
+  ['counterparties', 'select=id&columns=name,{f}'],
+  ['counterparties', 'select=id&on_conflict={f}'],
+  ['tenders', 'select=id,w:counterparties!winner_counterparty_id(id,{f})'],
+  ['tenders', 'select=id,...counterparties!winner_counterparty_id({f})'],
+  ['tenders', 'select=id,counterparties!winner_counterparty_id!inner(id)&counterparties.{f}->>ogrn=eq.1111'],
+  ['tenders', 'select=id,cp:counterparties!winner_counterparty_id(id)&order=cp({f})'],
+  ['projects', 'select=id,counterparties(id,{f})'],
+  ['projects', 'select=id,counterparties(id)&counterparties.order={f}->>ogrn.desc'],
+]
+export const BAD_FUNCTIONS = ROW_FUNCTIONS.flatMap((f) => FUNCTION_FORMS.map(([table, query]) => [table, query.replaceAll('{f}', f)]))
+
 // Запросы интерфейса, которые должны работать: { table, query, rewrites } — rewrites: «*» защищённой таблицы раскрывается в перечень.
 // Взяты из src/ (CounterpartiesPage, contractorBids, tenderWinners, TendersPage, ContractsPage, ContractDetailPage) и опроса таблиц
 // (src/api/tablePolling.js); таблицы в стенде — урезанные копии.

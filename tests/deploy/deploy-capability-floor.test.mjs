@@ -709,8 +709,9 @@ describe('deploy.sh: нижняя граница возможностей вып
       const names = labelOf().value.split(',').map((x) => x.trim())
       assert.ok(names.includes(GUARD_2), `метка объявляет ${GUARD_2}: ${names}`)
       assert.ok(Number(/-(\d+)$/.exec(mod.GUARD_CAPABILITY)?.[1] ?? 1) >= 2, `GUARD_CAPABILITY (${mod.GUARD_CAPABILITY}) не ниже -2`)
-      // Прежний список (до 20270405): колонка не закрыта — это и есть обход, ради которого имя повышено.
-      const old = mod.validateProtectedColumns({ tables: { counterparties: { protected: FOCUS_COLUMNS_V1, columns: raw.columns } } })
+      // Прежний список (до 20270405): колонка не закрыта — это и есть обход, ради которого имя повышено. Прежний образ имена вне перечня не проверял;
+      // нынешний код проверяет, поэтому «колонку прежний образ пропускает» здесь изображается её присутствием в перечне columns.
+      const old = mod.validateProtectedColumns({ tables: { counterparties: { protected: FOCUS_COLUMNS_V1, columns: [...raw.columns, 'focus_details'] } } })
       const rawQuery = 'select=id,focus_details&focus_details=not.is.null'
       const asOld = mod.guardQuery(old, { kind: 'table', name: 'counterparties', method: 'GET', rawQuery })
       assert.deepEqual(asOld, { rawQuery }, 'прежний образ пропускает чтение и фильтр по focus_details')
@@ -895,7 +896,7 @@ describe('deploy.sh: нижняя граница возможностей вып
 
     // app.inject отрезает «#…» ещё до службы, поэтому здесь настоящий сокет: адрес приходит в шлюз байт в байт, а подделка PostgREST разбирает
     // то, что он переслал, тем же new URL, что и настоящая отправка.
-    it('за именем -3: «#», «\\» и or / and в адресе не отдают колонки Фокуса — отказ до PostgREST', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
+    it('за именем -3: «#», «\\», or / and, байт NUL и функция от строки не отдают колонки Фокуса — отказ до PostgREST', { skip: depsMissing ? 'нет зависимостей: npm ci --prefix server/osp-api' : false }, async () => {
       const { GUARD_CAPABILITY } = await import(pathToFileURL(path.join(GATEWAY_DIR, 'lib', 'dbProtectedColumns.js')).href)
       assert.ok(Number(/-(\d+)$/.exec(GUARD_CAPABILITY)?.[1] ?? 1) >= 3, `GUARD_CAPABILITY (${GUARD_CAPABILITY}) не ниже -3`)
       assert.ok(labelOf().value.split(',').map((x) => x.trim()).includes(GUARD_3), `метка объявляет ${GUARD_3}`)
@@ -918,6 +919,17 @@ describe('deploy.sh: нижняя граница возможностей вып
           [`/api/db/counterparties?select=id&order=${q('"og\\rn".desc')}`, 400],
           [`/api/db/counterparties?select=id&or=${q('(name.eq.a",ogrn.eq.1,name.eq.b")')}`, 403],
           [`/api/db/counterparties?select=id&or=${q('(and (name.eq.x,ogrn.eq.1))')}`, 403],
+          // NUL: PostgREST обрезает на нём имя, и «ogrn%00zz» уходит в базу как ogrn.
+          [`/api/db/counterparties?select=id&or=${q('(name.eq.a","ogrn\u0000".eq.222,name.eq.b")')}`, 400],
+          ['/api/db/counterparties?select=id&%22ogrn%00zz%22.like.1*=1', 400],
+          ['/api/db/counterparties?select=id&%22ogrn%00zz%22=like.1*', 400],
+          ['/api/db/counterparties?select=id&%22focus_data%00%22->>x=eq.7', 400],
+          ['/api/db/tenders?select=id,counterparties(id)&counterparties.or=(%22ogrn%00%22.eq.222)', 400],
+          // Неизвестное имя PostgreSQL читает как функцию от строки: вся строка вместе с защищёнными колонками.
+          ['/api/db/counterparties?select=id,to_jsonb', 403],
+          ['/api/db/counterparties?select=id,row_to_json', 403],
+          ['/api/db/counterparties?select=id&to_jsonb->>ogrn=like.1*', 403],
+          ['/api/db/tenders?select=id,w:counterparties(id,record_out)', 403],
         ]) {
           seen.length = 0
           const res = await get(who, target)

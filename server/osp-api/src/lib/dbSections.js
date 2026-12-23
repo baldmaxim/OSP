@@ -15,6 +15,7 @@
 // Администратор проходит любое правило, кроме "none". Нет записи в карте — только администратор.
 // Чтение помечено "read": "sensitive" (проверяется всегда) или "reference" (справочник: режим OSP_DB_SECTIONS_READ_REFERENCE).
 import fs from 'node:fs'
+import { normName, orderTerms } from './postgrestSyntax.js'
 
 // Направления тендеров (tenders_dept_*, хотфикс 17.12.2026) — только допустимые имена разделов: правил карты на них пока нет (запрет по
 // строкам — отдельный этап), список совпадает с SECTIONS интерфейса (tests/osp-api/db-sections.test.mjs).
@@ -121,57 +122,78 @@ export function parseSelect(select) {
   return root
 }
 
-// Связанные таблицы дерева: [{ path: ['contracts'], rel, node }] — путь из ключей (псевдонимов).
-export function embedsOf(tree, prefix = []) {
+// Связанные таблицы дерева: [{ path: ['contracts'], chain: [[псевдоним, имя]], rel, node }] — path из ключей (псевдонимов).
+export function embedsOf(tree, prefix = [], chainPrefix = []) {
   const out = []
   for (const e of tree.embeds) {
     const path = [...prefix, e.key]
-    out.push({ path, rel: e.rel, node: e.node })
-    out.push(...embedsOf(e.node, path))
+    const chain = [...chainPrefix, [e.key, e.rel]]
+    out.push({ path, chain, rel: e.rel, node: e.node })
+    out.push(...embedsOf(e.node, path, chain))
   }
   return out
 }
 
 // ── Колонки запроса для одной связи ─────────────────────────────────────────
-const RESERVED = new Set(['select', 'order', 'limit', 'offset', 'on_conflict', 'columns', 'or', 'and', 'not.or', 'not.and'])
-const LOGIC = new Set(['or', 'and', 'not.or', 'not.and'])
+// Путь связи в параметре PostgREST читает по псевдониму ИЛИ по имени отношения, без пробелов по краям и без кавычек (normName — та же
+// нормализация, что у проверки защищённых колонок). Звено пути здесь — имя или список имён связи: [псевдоним, отношение].
+const namesOf = (link) => new Set([link].flat().map(normName))
+const sameChain = (segments, chain) => segments.length === chain.length && segments.every((seg, i) => namesOf(chain[i]).has(normName(seg)))
 
-// Колонки, по которым запрос фильтрует и сортирует связь с путём path ([] — верхняя таблица). → { cols: Set, logic: bool }
+// Ключ параметра → { kind: 'order' | 'logic' | 'range' | 'columns' | 'filter', path: [связи], last }.
+function paramShape(key) {
+  if (key === 'columns' || key === 'on_conflict') return { kind: 'columns', path: [], last: key }
+  const path = key.split('.')
+  const last = path.pop()
+  if (last === 'or' || last === 'and') return { kind: 'logic', path: path.filter((s) => s !== 'not'), last }
+  return { kind: last === 'order' ? 'order' : last === 'limit' || last === 'offset' ? 'range' : 'filter', path, last }
+}
+
+// Термы order или null, если запись не разбирается.
+const termsOf = (value) => { try { return orderTerms(value) } catch { return null } }
+
+// Колонки, по которым запрос фильтрует и сортирует связь с путём path ([] — верхняя таблица), включая порядок «связь(колонка)» уровнем
+// выше. → { cols: Set, logic: bool } — logic: запись, по которой колонку не установить (or, and, json-путь, непонятный order).
 export function queryColumnsFor(params, path) {
   const cols = new Set()
   let logic = false
-  const prefix = path.length ? `${path.join('.')}.` : ''
+  const add = (name) => { if (IDENT.test(name)) cols.add(name); else logic = true }
   for (const [key, value] of params) {
     if (key === 'select') continue
-    let rest
-    if (prefix) {
-      if (!key.startsWith(prefix)) continue
-      rest = key.slice(prefix.length)
-    } else {
-      rest = key
-    }
-    // Ключ другой (более глубокой) связи: «a.b.col» при пути [a] — не наш.
-    if (rest.includes('.') && !LOGIC.has(rest)) continue
-    if (LOGIC.has(rest)) { logic = true; continue }
-    if (rest === 'order') {
-      for (const part of value.split(',')) {
-        const name = part.split('.')[0]
-        if (!IDENT.test(name)) { logic = true; continue }
-        cols.add(name)
+    const shape = paramShape(key)
+    if (shape.kind === 'order') {
+      const own = sameChain(shape.path, path)
+      const parent = path.length > 0 && sameChain(shape.path, path.slice(0, -1))
+      if (!own && !parent) continue
+      const terms = termsOf(value)
+      if (!terms) { logic = true; continue }
+      for (const t of terms) {
+        const mine = own ? t.relation === null : t.relation !== null && namesOf(path.at(-1)).has(normName(t.relation))
+        if (mine) { if (t.json) logic = true; else add(t.name) } else if (own) logic = true
       }
       continue
     }
-    if (rest === 'limit' || rest === 'offset') continue
-    if (rest === 'on_conflict' || rest === 'columns') {
-      for (const name of value.split(',')) cols.add(name.trim())
-      continue
-    }
-    if (RESERVED.has(rest)) continue
-    // Фильтр по колонке. Json-путь или приведение в ключе — не простая колонка.
-    if (!IDENT.test(rest)) { logic = true; continue }
-    cols.add(rest)
+    if (!sameChain(shape.path, path)) continue
+    if (shape.kind === 'logic') { logic = true; continue }
+    if (shape.kind === 'columns') { for (const name of value.split(',')) add(name.trim().replace(/^"(.*)"$/s, '$1')); continue }
+    if (shape.kind === 'filter') add(shape.last)
   }
   return { cols, logic }
+}
+
+// Есть ли в параметрах путь связи, которого в select нет: к какой таблице он относится, неизвестно.
+function unknownPath(params, tree) {
+  const reach = (segments) => segments.reduce((nodes, seg) => nodes.flatMap((n) => n.embeds.filter((e) => namesOf([e.key, e.rel]).has(normName(seg))).map((e) => e.node)), [tree])
+  for (const [key, value] of params) {
+    if (key === 'select') continue
+    const shape = paramShape(key)
+    if (shape.kind === 'range') continue
+    if (reach(shape.path).length === 0) return true
+    if (shape.kind !== 'order') continue
+    const terms = termsOf(value)
+    if (!terms || terms.some((t) => t.relation !== null && reach([...shape.path, t.relation]).length === 0)) return true
+  }
+  return false
 }
 
 // ── Решение ──────────────────────────────────────────────────────────────────
@@ -214,7 +236,7 @@ export function evaluateKeyRule(rule, rights, { action, table }) {
 }
 
 // Ограничение колонками для чтения связи: всё запрошенное — из разрешённого, без «*», без сложных колонок и логики.
-function readColumnsProblem(node, allowed, params, path) {
+function readColumnsProblem(node, allowed, params, path, tree) {
   if (node.star) return 'запрошены все колонки'
   for (const c of node.cols) {
     if (c.complex) return `колонка ${c.name || '?'} не простая`
@@ -223,6 +245,7 @@ function readColumnsProblem(node, allowed, params, path) {
   const q = queryColumnsFor(params, path)
   if (q.logic) return 'сложное условие'
   for (const c of q.cols) if (!allowed.has(c)) return `условие по колонке ${c}`
+  if (unknownPath(params, tree)) return 'условие по связи, которой нет в select'
   return null
 }
 
@@ -259,7 +282,7 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
       if (!res) { denied.push({ what: `${name}.${action}`, rule: describe(t?.[action]), mode }); continue }
       if (res.full) continue
       if (action === 'select') {
-        const problem = readColumnsProblem(tree, res.columns, params, [])
+        const problem = readColumnsProblem(tree, res.columns, params, [], tree)
         if (problem) denied.push({ what: `${name}.select (${problem})`, rule: describe(t?.[action]), mode })
       } else if (action === 'delete') {
         denied.push({ what: `${name}.delete`, rule: describe(t?.[action]), mode })
@@ -281,7 +304,7 @@ export function decideSections(map, rights, { kind, name, method, actions, selec
     const mode = readMode(t)
     if (!res) { denied.push({ what: `${e.rel}.select (связь ${e.path.join('.')})`, rule: describe(t?.select), mode }); continue }
     if (res.full) continue
-    const problem = readColumnsProblem(e.node, res.columns, params, e.path)
+    const problem = readColumnsProblem(e.node, res.columns, params, e.chain, tree)
     if (problem) denied.push({ what: `${e.rel}.select (связь ${e.path.join('.')}: ${problem})`, rule: describe(t?.select), mode })
   }
   return { denied, bodyColumns }

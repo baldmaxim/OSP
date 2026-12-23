@@ -436,6 +436,43 @@ describe('права разделов: настоящая карта и спис
     for (const c of ['tender_id', 'counterparty_id']) assert.ok(open.includes(c), `условие по ${c}`)
   })
 
+  // PostgREST читает путь связи в условии и order по псевдониму ИЛИ по имени отношения, без пробелов и кавычек: «только эти колонки»
+  // действует при любом написании.
+  it('«только эти колонки» связи: условие и порядок по имени отношения, в кавычках, order=связь(колонка) и путь мимо select — отказ', async () => {
+    const { decideSections, loadSectionMap } = await lib('dbSections.js')
+    const { rightsFromRow } = await lib('sectionRights.js')
+    const rights = rightsFromRow({ role: 'engineer', is_approved: true, perms: { tenders: [true, false] } })
+    const decide = (address) => {
+      const [name, query] = address.split('?')
+      const params = new URLSearchParams(query)
+      return decideSections(loadSectionMap(), rights, { kind: 'table', name, method: 'GET', actions: ['select'], select: params.get('select'), params,
+        modes: { write: 'enforce', readReference: 'enforce' } }).denied.map((d) => d.what)
+    }
+    // «Тендерам» без раздела «Объекты» у документов открыты только перечисленные колонки: file_url среди них нет.
+    for (const address of [
+      'objects?select=id,d:object_documents!inner(id)&d.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%22object_documents%22.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%22d%22.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%20object_documents%20.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.or=(file_url.like.*)',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.order=file_url',
+      'objects?select=id,d:object_documents(id)&order=object_documents(file_url).desc',
+      'objects?select=id,d:object_documents(id)&order=d(file_url)',
+      'objects?select=id,d:object_documents(id)&nosuch.file_url=like.*',
+      'objects?select=id,d:object_documents(id)&order=nosuch(file_url)',
+    ]) {
+      assert.ok(decide(address).some((w) => w.startsWith('object_documents.select')), `${address} → ${decide(address)}`)
+    }
+    // Разрешённые колонки тем же написанием и запросы без ограничения колонками проходят.
+    for (const address of [
+      'objects?select=id,d:object_documents!inner(id)&object_documents.name=ilike.*x*&object_documents.order=name',
+      'objects?select=id,d:object_documents(id,name)&order=object_documents(name).desc&d.document_type=eq.x',
+      'objects?select=id,d:object_documents(id)&order=name&name=ilike.*x*',
+      'tenders?select=id,objects!inner(id,name)&objects.name=ilike.*x*&order=objects(name)',
+    ]) assert.deepEqual(decide(address), [], address)
+  })
+
   it('решения, принятые явно: роли и права — администратор; журналы и строки файлов через шлюз не меняются', () => {
     const map = read('db-sections.json')
     for (const t of ['user_roles', 'roles', 'role_permissions']) {
