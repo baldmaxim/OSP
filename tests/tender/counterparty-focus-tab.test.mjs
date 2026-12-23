@@ -765,6 +765,62 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  it('перенесённые из прежней выгрузки реестра поля подписаны своей датой; КПП по выгрузке, сноски финансов, примечания и повторные значения видны', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const link = (name) => ({ name, inn: '5001007321' })
+      await page.evaluate((patch) => {
+        window.__focusFake.setReport('cp-1', window.__focusFake.companyReport('cp-1', { details: window.__focusFake.details(patch) }))
+        window.__focusFake.importApplied()
+      }, {
+        registryDate: '2026-12-23',
+        registryDates: { formerHeads: '2026-11-01', 'codes.okpo': '2026-11-02', 'contacts.phones': '2026-11-03', 'procurement.supplierContracts': '2026-11-04', notes: '2026-11-05', kpp: '2026-11-06' },
+        sources: { formerHeads: 'registry', 'codes.okpo': 'registry', 'contacts.phones': 'registry', 'procurement.supplierContracts': 'registry', notes: 'registry', successors: 'registry', kpp: 'registry' },
+        kpp: '770901001', notes: 'Вымышленная заметка', formerHeads: [link('Бывший руководитель')], successors: [link('Преемник')],
+        procurement: { supplierContracts: { amountRub: 1000, count: 1 }, supplierPurchases: {}, customerContracts: {}, customerPurchases: {} },
+        codes: { okpo: '12345678' }, contacts: { phones: ['+7 (000) 000-00-07'] },
+        owners: [{ name: 'Владелец Тестовый', ogrn: '1027739000009', amountRub: 700, note: 'Хвост строки владельца' }],
+        finance: { years: [], rows: [], notes: ['* Вымышленная сноска об отчётности'] },
+        recordDates: [{ label: 'Адрес', value: 'г. Тестоград, второй адрес', since: null, firstRecordAt: null }],
+        ekg: { note: 'Экология: нет оценки' }, licenses: [{ number: 'ЛО-9', note: 'Окончание: бессрочно' }],
+      })
+      await subTab(page, 'Связи').waitFor()
+      const notes = () => panel(page).locator('.cpf-note').allInnerTexts()
+
+      await subTab(page, 'Связи').click()
+      assert.ok((await notes()).includes('Реестр от 01.11.2026.'), 'бывшие руководители — из прежней выгрузки')
+      assert.deepEqual(await sourceLines(page), ['Реестр от 01.11.2026', 'Реестр от 23.12.2026'])
+      assert.match(await panel(page).innerText(), /Владелец Тестовый[\s\S]*Хвост строки владельца/)
+
+      await subTab(page, 'Сводка').click()
+      const summary = await notes()
+      assert.ok(summary.includes('Реестр от 04.11.2026: участник госконтрактов.'), summary.join(' | '))
+      assert.ok(summary.includes('Реестр от 05.11.2026.'), 'заметки')
+      await subTab(page, 'Госзакупки').click()
+      assert.ok((await notes()).includes('Реестр от 04.11.2026: участник госконтрактов.'))
+
+      await subTab(page, 'Реквизиты').click()
+      assert.equal(await fieldOf(page, 'КПП по выгрузке').innerText(), '770901001')
+      const requisites = await notes()
+      for (const expected of ['Реестр от 06.11.2026: КПП по выгрузке.', 'Реестр от 03.11.2026: телефоны.', 'Реестр от 02.11.2026: ОКПО.']) {
+        assert.ok(requisites.includes(expected), `${expected}: ${requisites.join(' | ')}`)
+      }
+      assert.match(await panel(page).innerText(), /Ещё одно значение[\s\S]*г\. Тестоград, второй адрес/)
+
+      // Только сноски, без строк форм: подвкладка «Финансы» есть, переключателя и подписи о значениях нет.
+      await subTab(page, 'Финансы').click()
+      assert.match(await panel(page).innerText(), /\* Вымышленная сноска об отчётности/)
+      assert.equal(await panel(page).locator('button[aria-pressed], .cpf-caption').count(), 0)
+
+      await subTab(page, 'Лицензии и СРО').click()
+      assert.match(await panel(page).innerText(), /Окончание: бессрочно[\s\S]*Экология: нет оценки/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('тяжёлый отчёт: тексты судов запрашиваются один раз при первом раскрытии дела; загрузка, сбой и «Повторить»', async () => {
     const { page, errors, close } = await openPage(q('focusCompany=cp-1&focusTextsLimit=1000'))
     try {
@@ -830,30 +886,38 @@ describe('Карточка контрагента: вкладка «Контур
       version: 2, reportDate: companyDate,
       lists: many(m), names: { short: m(), foreign: m() }, registration: { authorityCode: m(), taxAuthorityCode: m(), taxRegisteredAt: day() },
       contacts: { address: m(), addressSince: day(), addressFirstRecordAt: day(), phones: many(m), emails: many(m), sites: many(m) },
-      heads: many(() => ({ position: m(), ...link() })), founders: many(link), owners: many(() => ({ name: m(), inn: m(), sharePercent: 33, since: day(), firstRecordAt: day() })),
+      heads: many(() => ({ position: m(), ...link() })), founders: many(link),
+      owners: many(() => ({ name: m(), inn: m(), ogrn: m(), sharePercent: 33, amountRub: n(), since: day(), firstRecordAt: day(), note: `${m()}\n${m()}` })),
+      kpp: m(),
       okvedExtra: many(() => ({ code: m(), name: m() })),
       codes: Object.fromEntries(['okpo', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs', 'sfr'].map((k) => [k, m()])),
       bankAccounts: many(() => ({ bank: m(), note: m() })), staff: many(() => ({ year: 2001 + next() % 20, headcount: n(), avgSalaryRub: n() })), statistics: many(m),
       fns: { year: 2019, incomeThousandRub: n(), expensesThousandRub: n() },
-      finance: { years: [2031, 2032], rows: [1, 2, 3, 4, 6].map((form) => ({ form, code: m(), name: m(), group: m(), values: { 2031: n(), 2032: -n() }, startValues: { 2031: n(), 2032: n() } })) },
+      finance: {
+        years: [2031, 2032], notes: many(m),
+        rows: [1, 2, 3, 4, 6].map((form) => ({ form, code: m(), name: m(), group: m(), values: { 2031: n(), 2032: -n() }, startValues: { 2031: n(), 2032: n() } })),
+      },
       taxesPaid: { years: [2033, 2034], rows: many(() => tax([2033, 2034], n)), notes: [`${m()}\n${m()}`] },
       taxDebts: { periods: ['2035-01', '2035-02'], rows: many(() => tax(['2035-01', '2035-02'], n)), notes: [m()] },
       taxBurden: { years: [2036], rows: many(() => tax([2036], m)) },
       arbitration: { plaintiff: many(courtCase), defendant: many(courtCase) },
-      leasing: many(() => ({ number: m(), lessor: m(), lessee: m(), sublease: m(), startDate: day(), plannedEndDate: day(), subject: m(), status: m(), endDate: day(), endReason: m() })),
+      leasing: many(() => ({
+        number: m(), lessor: m(), lessee: m(), sublease: m(), startDate: day(), plannedEndDate: day(), subject: m(), status: m(), endDate: day(), endReason: m(), note: `${m()}\n${m()}`,
+      })),
       licenses: many(() => ({
-        source: m(), number: m(), registeredAt: day(), startDate: day(), endDate: day(), status: m(), authority: m(), activity: m(), territory: m(), addresses: m(), other: m(),
+        source: m(), number: m(), registeredAt: day(), startDate: day(), endDate: day(), status: m(), authority: m(), activity: m(), territory: m(), addresses: m(), other: m(), note: m(),
       })),
       sro: many(() => ({
         regNumber: m(), name: m(), memberStatus: m(), sroStatus: m(), registeredAt: day(), endedAt: day(), responsibility: m(), basis: m(), rightCapital: m(),
-        rightHazardous: m(), rightNuclear: m(), obligations: m(), damageFund: m(), contractFund: m(),
+        rightHazardous: m(), rightNuclear: m(), obligations: m(), damageFund: m(), contractFund: m(), note: m(),
       })),
-      ekg: { grade: m(), status: m(), score: n(), ecology: n(), staff: n(), state: n(), sourceUrl: `https://ekg.example.invalid/${next()}` },
-      recordDates: many(() => ({ label: m(), since: day(), firstRecordAt: day() })),
+      ekg: { grade: m(), status: m(), score: n(), ecology: n(), staff: n(), state: n(), sourceUrl: `https://ekg.example.invalid/${next()}`, note: m() },
+      recordDates: many(() => ({ label: m(), value: `${m()}\n${m()}`, since: day(), firstRecordAt: day() })),
       warnings: many(m),
       registry: {
         reportDate: registryDate,
-        shortName: m(),
+        shortName: m(), kpp: m(),
+        keptDates: { formerHeads: '2026-03-01', taxOffice: '2026-03-02', supplierContracts: '2026-03-03', notes: '2026-03-04', pfr: '2026-03-05', enforcement: '2026-03-06' },
         address: { address: m(), since: day(), firstRecordAt: day() }, formerAddresses: many(() => ({ address: m(), since: day(), firstRecordAt: day() })),
         phones: many(m), sites: many(m), lists: many(m), heads: many(link), founders: many(link), formerHeads: many(link), shareholders: many(link),
         formerFounders: many(link), shares: many(link), foundedCompanies: many(link), predecessors: many(link), successors: many(link),

@@ -7,12 +7,15 @@
 //   • поле есть только в одной части — берётся оно; есть в обеих (краткое наименование, адрес, телефоны, сайты, руководители, учредители, списки, коды) — часть с более
 //     поздней датой, при равной — карточка компании. «Есть» — значит, ключ присутствует (пустое значение тоже ответ «нет данных»); у записи
 //     version: 1 (до второй версии разбора) пустое значение части компании считается отсутствующим;
+//   • дата поля реестра — registry.keptDates[ключ], если поле перенесено из прежней выгрузки (в новой его столбца не было), иначе
+//     registry.reportDate; по ней решается, какая часть позже;
 //   • sources — из какой части взято поле с данными: { 'contacts.phones': 'registry', heads: 'company', … }; даты частей — reportDate (карточка
-//     компании) и registryDate (реестр).
+//     компании) и registryDate (реестр); registryDates — даты тех полей реестра, что старше или новее registryDate.
 //
 // Выдача — строго белый список: ключ за ключом, у каждого проверен тип. Лишний ключ из базы, значение неожиданного типа, нечисловое
 // число, невозможная дата наружу не выходят (поле — null, список — пустой). Форма ответа постоянная: отсутствующее поле — null, список — [].
-//   • строки обрезаются по пробелам и до MAX_TEXT знаков (длинные тексты — инстанции, аннотации, заметки, «Другая информация», сноски — до
+//   • строки обрезаются по пробелам и до MAX_TEXT знаков (длинные тексты — инстанции, аннотации, заметки, «Другая информация», сноски,
+//     имена и примечания связей и сторон, адреса и виды деятельности лицензий, основания и обязательства СРО, предмет лизинга — до
 //     LONG_TEXT, переносы сохраняются); пустая строка — null;
 //   • числа — конечные (суммы в рублях или тысячах рублей — единицы в имени поля), доли — от 0 до 100;
 //   • даты — «ГГГГ-ММ-ДД» существующего дня, периоды — «ГГГГ-ММ», годы — целые 1900–2200; адрес первоисточника ЭКГ — только https:;
@@ -28,12 +31,12 @@ const YEAR_MIN = 1900
 const YEAR_MAX = 2200
 
 // Пределы длины списков в ответе — не меньше пределов разбора (lib/focus/limits.js): руководители и прочие связи реестра по 500 на список,
-// у карточки компании — руководители 20, учредители 200, владельцы 100; доп. ОКВЭД 300, счета 100, годы 20, статистика 50, периоды 60,
-// дела 300 на роль, лизинг 200, лицензии 100, СРО 50, предупреждения 50 на часть.
+// у карточки компании — руководители 20, учредители 200, владельцы 100; доп. ОКВЭД 300, счета 100, годы 20, статистика 50, периоды 240,
+// дела 1000 на роль, строки финансов 500, лизинг 200, лицензии 100, СРО 50, предупреждения 50 на часть.
 export const OUTPUT_LIMITS = Object.freeze({
   lists: 500, phones: 500, emails: 50, sites: 500, heads: 500, founders: 500, owners: 100, links: 500, formerAddresses: 500, okvedExtra: 300,
-  bankAccounts: 100, staff: 20, statistics: 50, years: 20, periods: 60, financeRows: 500, taxRows: 60, taxNotes: 50, cases: 300, parties: 2000,
-  recordDates: 200, leasing: 200, licenses: 100, sro: 50, warnings: 50, truncated: 40,
+  bankAccounts: 100, staff: 20, statistics: 50, years: 20, periods: 240, financeRows: 500, taxRows: 60, taxNotes: 50, cases: 1000, parties: 2000,
+  recordDates: 500, leasing: 200, licenses: 100, sro: 50, warnings: 50, truncated: 100,
 })
 
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -135,9 +138,10 @@ function table(raw, { keysOf, check, pick, limit, row, values = ['values'] }) {
   }
   return { [keysOf]: keys, rows }
 }
-const taxNotes = (raw) => strings(obj(raw).notes, OUTPUT_LIMITS.taxNotes, longText)
+// Сноски «*…» под таблицей (финансы, налоги).
+const tableNotes = (raw) => strings(obj(raw).notes, OUTPUT_LIMITS.taxNotes, longText)
 
-const party = (p) => ({ name: text(p.name), inn: text(p.inn), ogrn: text(p.ogrn) })
+const party = (p) => ({ name: longText(p.name), inn: text(p.inn), ogrn: text(p.ogrn) })
 const parties = (v) => list(v, OUTPUT_LIMITS.parties, party)
 const caseItem = (c) => ({
   date: day(c.date), number: text(c.number), category: text(c.category), amountRub: num(c.amountRub), status: text(c.status),
@@ -145,13 +149,13 @@ const caseItem = (c) => ({
   instances: longText(c.instances), annotation: longText(c.annotation),
 })
 
-// Связь (реестр «Мои контрагенты»): организация или лицо с долей, суммой, датами и нераспознанным остатком ячейки.
+// Связь: организация или лицо с долей, суммой, датами и нераспознанным остатком ячейки (реестр «Мои контрагенты» и строки «Сводки»).
 const link = (l) => ({
-  name: text(l.name), inn: text(l.inn), ogrn: text(l.ogrn), sharePercent: share(l.sharePercent), amountRub: amount(l.amountRub),
+  name: longText(l.name), inn: text(l.inn), ogrn: text(l.ogrn), sharePercent: share(l.sharePercent), amountRub: amount(l.amountRub),
   since: day(l.since), firstRecordAt: day(l.firstRecordAt), group: text(l.group), note: longText(l.note),
 })
 const links = (v) => list(v, OUTPUT_LIMITS.links, link)
-// Руководитель в одном списке из обеих частей: у реестрового нет должности, у карточки компании — доли, суммы, группы и примечания.
+// Руководитель в одном списке из обеих частей: у реестрового нет должности, у карточки компании — группы.
 const headItem = (h) => ({ position: text(h.position), ...link(h) })
 
 const procurementItem = (p) => ({ amountRub: amount(obj(p).amountRub), count: count(obj(p).count) })
@@ -189,7 +193,10 @@ function companyPart(raw) {
     },
     heads: list(raw.heads, OUTPUT_LIMITS.heads, headItem),
     founders: list(raw.founders, OUTPUT_LIMITS.founders, link),
-    owners: list(raw.owners, OUTPUT_LIMITS.owners, (o) => ({ name: text(o.name), inn: text(o.inn), sharePercent: share(o.sharePercent), since: day(o.since), firstRecordAt: day(o.firstRecordAt) })),
+    owners: list(raw.owners, OUTPUT_LIMITS.owners, (o) => ({
+      name: longText(o.name), inn: text(o.inn), ogrn: text(o.ogrn), sharePercent: share(o.sharePercent), amountRub: amount(o.amountRub), since: day(o.since),
+      firstRecordAt: day(o.firstRecordAt), note: longText(o.note),
+    })),
     okvedExtra: list(raw.okvedExtra, OUTPUT_LIMITS.okvedExtra, (o) => ({ code: text(o.code), name: text(o.name) })),
     codes: {
       okpo: text(codes.okpo), okato: text(codes.okato), oktmo: text(codes.oktmo), okopf: text(codes.okopf), okogu: text(codes.okogu), okfs: text(codes.okfs), sfr: text(codes.sfr),
@@ -198,17 +205,20 @@ function companyPart(raw) {
     staff: list(raw.staff, OUTPUT_LIMITS.staff, (s) => ({ year: year(s.year), headcount: num(s.headcount), avgSalaryRub: num(s.avgSalaryRub) })),
     statistics: strings(raw.statistics, OUTPUT_LIMITS.statistics),
     fns: { year: year(fns.year), incomeThousandRub: num(fns.incomeThousandRub), expensesThousandRub: num(fns.expensesThousandRub) },
-    finance: table(raw.finance, {
-      keysOf: 'years', check: year, pick: num, limit: OUTPUT_LIMITS.financeRows, values: ['values', 'startValues'],
-      row: (r) => (form(r.form) === null || text(r.name) === null ? null : { form: form(r.form), code: text(r.code), name: text(r.name), group: text(r.group) }),
-    }),
+    finance: {
+      ...table(raw.finance, {
+        keysOf: 'years', check: year, pick: num, limit: OUTPUT_LIMITS.financeRows, values: ['values', 'startValues'],
+        row: (r) => (form(r.form) === null || text(r.name) === null ? null : { form: form(r.form), code: text(r.code), name: text(r.name), group: text(r.group) }),
+      }),
+      notes: tableNotes(raw.finance),
+    },
     taxesPaid: {
       ...table(raw.taxesPaid, { keysOf: 'years', check: year, pick: num, limit: OUTPUT_LIMITS.taxRows, row: (r) => (text(r.name) === null ? null : { name: text(r.name) }) }),
-      notes: taxNotes(raw.taxesPaid),
+      notes: tableNotes(raw.taxesPaid),
     },
     taxDebts: {
       ...table(raw.taxDebts, { keysOf: 'periods', check: period, pick: num, limit: OUTPUT_LIMITS.taxRows, row: (r) => (text(r.name) === null ? null : { name: text(r.name) }) }),
-      notes: taxNotes(raw.taxDebts),
+      notes: tableNotes(raw.taxDebts),
     },
     taxBurden: table(raw.taxBurden, { keysOf: 'years', check: year, pick: text, limit: OUTPUT_LIMITS.taxRows, row: (r) => (text(r.name) === null ? null : { name: text(r.name) }) }),
     arbitration: {
@@ -216,25 +226,29 @@ function companyPart(raw) {
       defendant: list(arbitration.defendant, OUTPUT_LIMITS.cases, caseItem),
     },
     leasing: list(raw.leasing, OUTPUT_LIMITS.leasing, (l) => ({
-      number: text(l.number), lessor: text(l.lessor), startDate: day(l.startDate), plannedEndDate: day(l.plannedEndDate), subject: text(l.subject),
-      status: text(l.status), endDate: day(l.endDate), endReason: text(l.endReason), lessee: text(l.lessee), sublease: text(l.sublease),
+      number: text(l.number), lessor: text(l.lessor), startDate: day(l.startDate), plannedEndDate: day(l.plannedEndDate), subject: longText(l.subject),
+      status: text(l.status), endDate: day(l.endDate), endReason: text(l.endReason), lessee: text(l.lessee), sublease: text(l.sublease), note: longText(l.note),
     })),
     licenses: list(raw.licenses, OUTPUT_LIMITS.licenses, (l) => ({
       source: text(l.source), number: text(l.number), registeredAt: day(l.registeredAt), startDate: day(l.startDate), endDate: day(l.endDate),
-      status: text(l.status), authority: text(l.authority), activity: text(l.activity), territory: text(l.territory), addresses: text(l.addresses),
-      other: text(l.other),
+      status: text(l.status), authority: text(l.authority), activity: longText(l.activity), territory: longText(l.territory),
+      addresses: longText(l.addresses), other: longText(l.other), note: longText(l.note),
     })),
     sro: list(raw.sro, OUTPUT_LIMITS.sro, (s) => ({
       regNumber: text(s.regNumber), name: text(s.name), memberStatus: text(s.memberStatus), sroStatus: text(s.sroStatus), registeredAt: day(s.registeredAt),
-      endedAt: day(s.endedAt), responsibility: text(s.responsibility), basis: text(s.basis), rightCapital: text(s.rightCapital),
-      rightHazardous: text(s.rightHazardous), rightNuclear: text(s.rightNuclear), obligations: text(s.obligations), damageFund: text(s.damageFund),
-      contractFund: text(s.contractFund),
+      endedAt: day(s.endedAt), responsibility: text(s.responsibility), basis: longText(s.basis), rightCapital: text(s.rightCapital),
+      rightHazardous: text(s.rightHazardous), rightNuclear: text(s.rightNuclear), obligations: longText(s.obligations), damageFund: text(s.damageFund),
+      contractFund: text(s.contractFund), note: longText(s.note),
     })),
     ekg: {
       grade: text(ekg.grade), status: text(ekg.status), score: num(ekg.score), ecology: num(ekg.ecology), staff: num(ekg.staff), state: num(ekg.state),
-      sourceUrl: httpsUrl(ekg.sourceUrl),
+      sourceUrl: httpsUrl(ekg.sourceUrl), note: longText(ekg.note),
     },
-    recordDates: list(raw.recordDates, OUTPUT_LIMITS.recordDates, (r) => ({ label: clipped(r.label, LABEL_TEXT), since: day(r.since), firstRecordAt: day(r.firstRecordAt) })),
+    // value — второе и следующие значения поля «Сводки» с несколькими значениями; у обычной записи о датах — null.
+    recordDates: list(raw.recordDates, OUTPUT_LIMITS.recordDates, (r) => ({
+      label: clipped(r.label, LABEL_TEXT), value: longText(r.value), since: day(r.since), firstRecordAt: day(r.firstRecordAt),
+    })),
+    kpp: text(raw.kpp),
     warnings: strings(raw.warnings, OUTPUT_LIMITS.warnings),
     truncated: truncatedOf(raw.truncated),
   }
@@ -246,6 +260,7 @@ function registryPart(raw) {
   const codeKeys = ['okpo', 'sfr', 'pfr', 'fss', 'foms', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs']
   return {
     shortName: text(raw.shortName),
+    kpp: text(raw.kpp),
     address: { address: text(address.address), since: day(address.since), firstRecordAt: day(address.firstRecordAt) },
     formerAddresses: list(raw.formerAddresses, OUTPUT_LIMITS.formerAddresses, (a) => ({ address: text(a.address), since: day(a.since), firstRecordAt: day(a.firstRecordAt) })),
     phones: strings(raw.phones, OUTPUT_LIMITS.phones),
@@ -275,6 +290,16 @@ function registryPart(raw) {
 }
 
 /**
+ * Дата поля части реестра: своя у перенесённого из прежней выгрузки (keptDates), иначе дата части.
+ * @param {unknown} registry ключ registry колонки focus_details
+ * @param {string} key ключ части реестра («phones», «enforcement», «kpp»)
+ * @returns {string | null} «ГГГГ-ММ-ДД»
+ */
+export function registryKeyDate(registry, key) {
+  return day(obj(obj(registry).keptDates)[key]) ?? day(obj(registry).reportDate)
+}
+
+/**
  * Белый список расширенных сведений: одна картина из части карточки компании и части реестра.
  * @param {unknown} raw значение колонки focus_details (jsonb уже разобран драйвером)
  * @returns {object | null} null — колонки нет, значения нет или оно не объект
@@ -285,21 +310,30 @@ export function focusDetails(raw) {
   const version = int(raw.version)
   const reportDate = day(raw.reportDate)
   const registryDate = registry ? day(registry.reportDate) : null
-  // Более поздняя часть выигрывает; при равной дате — карточка компании.
-  const registryNewer = registryDate !== null && (reportDate === null || registryDate > reportDate)
+  // Более поздняя часть выигрывает; при равной дате — карточка компании. Дата — своя у каждого поля реестра (registryKeyDate).
+  const registryNewer = (key) => {
+    const date = registryKeyDate(registry, key)
+    return date !== null && (reportDate === null || date > reportDate)
+  }
   const c = companyPart(raw)
   const r = registryPart(registry ?? {})
   const sources = {}
-  const mark = (key, from, present) => { if (present) sources[key] = from }
+  const registryDates = {}
+  const mark = (key, from, present, registryKey = key) => {
+    if (!present) return
+    sources[key] = from
+    const date = from === 'registry' ? registryKeyDate(registry, registryKey) : null
+    if (date !== null && date !== registryDate) registryDates[key] = date
+  }
 
   // Есть ли ключ в части карточки компании; у записи первой версии пустое значение — «нет ключа».
   const inCompany = (parent, key, value) => (version === 1 ? filled(value) : has(parent, key))
   // Пересечение частей: значение берётся из части по наличию ключа и дате.
   function pick(sourceKey, companyHas, companyValue, registryKey, registryValue) {
     const registryHas = has(registry, registryKey)
-    const from = registryHas && (!companyHas || registryNewer) ? 'registry' : 'company'
+    const from = registryHas && (!companyHas || registryNewer(registryKey)) ? 'registry' : 'company'
     const value = from === 'registry' ? registryValue : companyValue
-    mark(sourceKey, from, filled(value))
+    mark(sourceKey, from, filled(value), registryKey)
     return value
   }
 
@@ -310,12 +344,13 @@ export function focusDetails(raw) {
   const heads = pick('heads', inCompany(raw, 'heads', c.heads), c.heads, 'heads', r.heads)
   const founders = pick('founders', inCompany(raw, 'founders', c.founders), c.founders, 'founders', r.founders)
   const shortName = pick('names.short', inCompany(raw.names, 'short', c.names.short), c.names.short, 'shortName', r.shortName)
+  const kpp = pick('kpp', inCompany(raw, 'kpp', c.kpp), c.kpp, 'kpp', r.kpp)
   const lists = pick('lists', inCompany(raw, 'lists', c.lists), c.lists, 'lists', r.lists)
   const codes = {}
   for (const key of Object.keys(c.codes)) codes[key] = pick(`codes.${key}`, inCompany(raw.codes, key, c.codes[key]), c.codes[key], key, r.codes[key])
   for (const key of ['pfr', 'fss', 'foms']) {
     codes[key] = r.codes[key]
-    mark(`codes.${key}`, 'registry', filled(r.codes[key]))
+    mark(`codes.${key}`, 'registry', filled(r.codes[key]), key)
   }
 
   // Только карточка компании.
@@ -324,7 +359,7 @@ export function focusDetails(raw) {
   mark('contacts.emails', 'company', filled(c.contacts.emails))
   for (const key of ['owners', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'leasing', 'licenses', 'sro', 'ekg', 'recordDates']) mark(key, 'company', filled(c[key]))
   mark('fns', 'company', filled(c.fns))
-  mark('finance', 'company', c.finance.rows.length > 0)
+  mark('finance', 'company', c.finance.rows.length > 0 || c.finance.notes.length > 0)
   for (const key of ['taxesPaid', 'taxDebts']) mark(key, 'company', c[key].rows.length > 0 || c[key].notes.length > 0)
   mark('taxBurden', 'company', c.taxBurden.rows.length > 0)
   for (const role of ['plaintiff', 'defendant']) mark(`arbitration.${role}`, 'company', c.arbitration[role].length > 0)
@@ -332,7 +367,7 @@ export function focusDetails(raw) {
   for (const key of ['formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'predecessors', 'successors', 'formerAddresses', 'taxOffice', 'notes']) {
     mark(key, 'registry', filled(r[key]))
   }
-  for (const key of Object.keys(r.procurement)) mark(`procurement.${key}`, 'registry', filled(r.procurement[key]))
+  for (const key of Object.keys(r.procurement)) mark(`procurement.${key}`, 'registry', filled(r.procurement[key]), key)
 
   const truncated = { ...c.truncated }
   for (const [key, value] of Object.entries(r.truncated)) truncated[`registry.${key}`] = value
@@ -380,5 +415,7 @@ export function focusDetails(raw) {
     notes: r.notes,
     predecessors: r.predecessors,
     successors: r.successors,
+    kpp,
+    registryDates,
   }
 }

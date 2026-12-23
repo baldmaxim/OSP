@@ -19,6 +19,7 @@ function Forms({ details }) {
   const note = joinNotes(
     axisTruncationNote(details, 'finance.years', finance.years.length, 'лет'),
     truncationNote(details, TRUNCATION_KEYS.financeRows, finance.rows.length),
+    truncationNote(details, TRUNCATION_KEYS.financeNotes, finance.notes.length),
   )
   return (
     <FocusCard
@@ -29,7 +30,7 @@ function Forms({ details }) {
         </button>
       )}
     >
-      <p className="cpf-caption">{both ? 'Значения на начало и на конец года.' : 'Значения на конец года.'}</p>
+      {finance.rows.length > 0 && <p className="cpf-caption">{both ? 'Значения на начало и на конец года.' : 'Значения на конец года.'}</p>}
       {financeForms(finance).map(({ form, title, rows }) => (
         <FocusDataTable
           key={form}
@@ -40,6 +41,7 @@ function Forms({ details }) {
           columns={[{ key: 'code', label: 'Код' }, { key: 'name', label: 'Показатель' }, ...yearColumns(finance.years, both)]}
         />
       ))}
+      {finance.notes.map((line, index) => <p key={index} className="cpf-note cpf-prewrap">{line}</p>)}
       {note && <p className="cpf-note">{note}</p>}
     </FocusCard>
   )
@@ -63,7 +65,7 @@ export default function FocusFinanceTab({ details }) {
           />
         </FocusCard>
       )}
-      {finance.rows.length > 0 && <Forms details={details} />}
+      {(finance.rows.length > 0 || finance.notes.length > 0) && <Forms details={details} />}
       {leasing.length > 0 && (
         <FocusCard title="Лизинг">
           <FocusDataTable
@@ -82,6 +84,7 @@ export default function FocusFinanceTab({ details }) {
               { key: 'status', label: 'Статус' },
               { key: 'endDate', label: 'Окончание', render: (r) => formatDay(r.endDate) },
               { key: 'endReason', label: 'Причина окончания' },
+              { key: 'note', label: 'Примечание', multiline: true },
             ]}
           />
         </FocusCard>

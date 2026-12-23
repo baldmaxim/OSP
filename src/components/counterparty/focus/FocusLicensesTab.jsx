@@ -14,6 +14,7 @@ const licenseFields = (l) => [
   { label: 'Территория', value: l.territory, multiline: true },
   { label: 'Адреса', value: l.addresses, multiline: true },
   { label: 'Другие данные', value: l.other, multiline: true },
+  { label: 'Примечание', value: l.note, multiline: true },
 ]
 
 const sroFields = (s) => [
@@ -31,6 +32,7 @@ const sroFields = (s) => [
   { label: 'Обязательства', value: s.obligations, multiline: true },
   { label: 'Размер взноса в компенсационный фонд возмещения вреда', value: s.damageFund },
   { label: 'Размер взноса в компенсационный фонд обеспечения договорных обязательств', value: s.contractFund },
+  { label: 'Примечание', value: s.note, multiline: true },
 ]
 
 export default function FocusLicensesTab({ details }) {
@@ -59,6 +61,7 @@ export default function FocusLicensesTab({ details }) {
               { label: 'Экология', value: num(ekg.ecology) },
               { label: 'Персонал', value: num(ekg.staff) },
               { label: 'Государство', value: num(ekg.state) },
+              { label: 'Примечание', value: ekg.note, multiline: true },
               {
                 label: 'Подробнее',
                 value: ekg.sourceUrl && <a className="cpf-link" href={ekg.sourceUrl} target="_blank" rel="noopener noreferrer">Ссылка на первоисточник</a>,

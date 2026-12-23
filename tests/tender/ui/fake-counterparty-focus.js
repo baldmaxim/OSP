@@ -126,7 +126,7 @@ function makeDetails(patch = {}) {
       link({ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50, amountRub: 5000, since: '2021-03-29' }),
       link({ name: 'ООО «Вымышленный холдинг»', inn: '5001007321', ogrn: '1027739000001', sharePercent: 50, amountRub: 5000, since: '2021-03-29' }),
     ],
-    owners: [{ name: 'Петров Пётр Петрович', inn: '500100732161', sharePercent: 50, since: null, firstRecordAt: null }],
+    owners: [{ name: 'Петров Пётр Петрович', inn: '500100732161', ogrn: null, sharePercent: 50, amountRub: null, since: null, firstRecordAt: null, note: null }],
     okvedExtra: Array.from({ length: 40 }, (_, i) => ({ code: `42.${String(i + 10).padStart(2, '0')}`, name: `Вымышленный вид деятельности ${i + 1}` })),
     codes: {
       okpo: '12345678', okato: '45286590000', oktmo: '45390000', okopf: '12400', okogu: '4210013', okfs: '16', sfr: '087-000-000000',
@@ -138,6 +138,7 @@ function makeDetails(patch = {}) {
     fns: { year: 2025, incomeThousandRub: 120500, expensesThousandRub: 118200 },
     finance: {
       years,
+      notes: [],
       rows: [
         { form: 1, code: '1600', name: 'Баланс', group: 'Актив', values: by(120000), startValues: by(110000) },
         { form: 1, code: '1300', name: 'Итого по разделу III (капитал и резервы)', group: 'Пассив', values: { 2025: -15800 }, startValues: {} },
@@ -177,7 +178,9 @@ function makeDetails(patch = {}) {
     warnings: ['Неизвестное поле «Прочее» пропущено'],
     truncated: {},
     registryDate: null,
-    recordDates: [{ label: 'Полное наименование', since: '2016-03-14', firstRecordAt: '2016-03-14' }],
+    registryDates: {},
+    kpp: null,
+    recordDates: [{ label: 'Полное наименование', value: null, since: '2016-03-14', firstRecordAt: '2016-03-14' }],
     formerHeads: [],
     shareholders: [],
     formerFounders: [],
