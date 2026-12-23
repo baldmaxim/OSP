@@ -80,7 +80,7 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     onBusyChange?.(false) // до close(): занятое окошко родитель не закрывает
     setSaving(false)
     if (result?.ok) {
-      showToast('Ссылка на сводную КП сохранена')
+      if (parsed.value) showToast('Ссылка на сводную КП сохранена') // удалили ссылку — «сохранена» не говорим
       close()
       // Кнопка-якорь после записи меняется (нет ссылки ↔ ссылка с ✎): фокус — на ту, что появилась.
       requestAnimationFrame(() => anchorRef.current?.focus())

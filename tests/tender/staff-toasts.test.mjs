@@ -119,6 +119,16 @@ describe('Плашки экрана тендера сотрудника', { skip
       await pop.waitFor({ state: 'detached' })
       await toast(page, SUMMARY)
       assert.deepEqual(await toasts(page), [SUMMARY])
+      await forget(page)
+
+      // Ссылку удалили (пустое поле): запись проходит, но «сохранена» не говорим (прототип r2).
+      await edit.click()
+      await save('')
+      await pop.waitFor({ state: 'detached' })
+      await kpToolbar(page).getByRole('button', { name: /^Сводная КП/ }).waitFor()
+      assert.equal(await page.evaluate(() => window.__fakeDb.tenders.find((t) => t.id === 'tender-1').summary_proposal_link), null)
+      await page.waitForTimeout(300)
+      assert.deepEqual(await toasts(page), [])
       assert.deepEqual(errors, [])
     } finally {
       await close()
