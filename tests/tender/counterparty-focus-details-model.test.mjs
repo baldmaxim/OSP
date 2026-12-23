@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   FOCUS_TABS, TRUNCATION_KEYS, axisTruncationNote, caseTextsNote, cellText, financeForms, joinNotes, formTitle, formatAmount, formatDay, formatPercent,
-  formatPeriod, formatRubles, hasCaseDetails, listNote, otherTruncationNotes, procurementRows, tabSources, truncationNote, visibleTabs,
+  formatPeriod, formatRubles, hasCaseDetails, listNote, otherTruncationNotes, procurementRows, registryDatesNote, tabSources, truncationNote, visibleTabs,
 } from '../../src/components/counterparty/focus/focusDetailsModel.js'
 import { normalizeDetails } from '../../src/components/counterparty/focus/focusModel.js'
 
@@ -24,6 +24,7 @@ describe('Подвкладки отчёта: что показывается', (
       ...['heads', 'formerHeads', 'shareholders', 'founders', 'formerFounders', 'shares', 'foundedCompanies', 'owners', 'predecessors', 'successors']
         .map((key) => ['links', { [key]: [{ name: 'Имя' }] }]),
       ['finance', { fns: { year: 2025 } }], ['finance', { finance: { years: [2025], rows: [{ form: 1, name: 'Баланс' }] } }], ['finance', { leasing: [{ number: 'Л-1' }] }],
+      ['finance', { finance: { notes: ['* сноска'] } }],
       ['taxes', { taxesPaid: { years: [2025], rows: [{ name: 'НДС' }] } }], ['taxes', { taxDebts: { notes: ['сноска'] } }],
       ['taxes', { taxBurden: { years: [2025], rows: [{ name: 'Нагрузка' }] } }],
       ['courts', { arbitration: { plaintiff: [{ number: 'А40-1' }] } }], ['courts', { arbitration: { defendant: [{ number: 'А40-2' }] } }],
@@ -62,6 +63,34 @@ describe('Подвкладки отчёта: что показывается', (
     assert.deepEqual(tabSources('summary', { reportDate: '2026-12-20', source: {} }, null), [registry], 'без сведений — отчёт карточки')
   })
 
+  it('Поле реестра из прежней выгрузки — со своей датой: в источнике подвкладки и в подписи', () => {
+    const details = normalizeDetails({
+      registryDate: '2026-12-20',
+      registryDates: { heads: '2026-12-01', 'contacts.phones': '2026-12-02', 'contacts.sites': '2026-12-02', taxOffice: 'не дата', 'codes.okpo': '2026-12-03' },
+      sources: { heads: 'registry', founders: 'registry', 'contacts.phones': 'registry', 'contacts.sites': 'registry', taxOffice: 'registry', 'codes.okpo': 'registry' },
+    })
+    const report = { reportDate: '2026-12-10', source: { kind: 'company' } }
+    assert.deepEqual(tabSources('links', report, details), [{ kind: 'registry', date: '2026-12-01' }, { kind: 'registry', date: '2026-12-20' }])
+    assert.equal(registryDatesNote(details, [['heads']]), 'Реестр от 01.12.2026.')
+    assert.equal(registryDatesNote(details, [['founders']]), null, 'дата части — подписывать нечего')
+    assert.equal(
+      registryDatesNote(details, [['contacts.phones', 'телефоны'], ['contacts.sites', 'сайты'], ['taxOffice', 'налоговый орган'], ['codes.okpo', 'ОКПО']]),
+      'Реестр от 02.12.2026: телефоны, сайты. Реестр от 03.12.2026: ОКПО.',
+    )
+  })
+
+  it('Новые поля разбора: КПП, сноски финансов, примечания, значение у записи о датах, поля владельцев; нет — null и пустой список', () => {
+    const empty = normalizeDetails({})
+    assert.deepEqual([empty.kpp, empty.finance.notes, empty.registryDates, empty.ekg.note], [null, [], {}, null])
+    const details = normalizeDetails({
+      kpp: '770001001', finance: { notes: ['* сноска', ''] }, ekg: { note: 'нет оценки' }, licenses: [{ note: 'бессрочно' }], sro: [{ note: 'не указан' }],
+      leasing: [{ note: 'бессрочно' }], recordDates: [{ label: 'Адрес', value: 'второй' }], owners: [{ ogrn: '1027739000009', amountRub: 700, note: 'хвост' }],
+    })
+    assert.deepEqual([details.kpp, details.finance.notes, details.ekg.note], ['770001001', ['* сноска'], 'нет оценки'])
+    assert.deepEqual([details.licenses[0].note, details.sro[0].note, details.leasing[0].note, details.recordDates[0].value], ['бессрочно', 'не указан', 'бессрочно', 'второй'])
+    assert.deepEqual([details.owners[0].ogrn, details.owners[0].amountRub, details.owners[0].note], ['1027739000009', 700, 'хвост'])
+  })
+
   it('Госзакупки — только строки с данными; у дела без сторон и текстов раскрывать нечего', () => {
     assert.deepEqual(procurementRows(null), [])
     const rows = procurementRows(normalizeDetails({ procurement: { supplierPurchases: { amountRub: 0 }, customerPurchases: { count: 2 } } }))
@@ -79,9 +108,13 @@ describe('Подвкладки отчёта: что показывается', (
     assert.equal(listNote(details, 'contacts.phones', 3), 'Показано 3 из 5 — остальное в выгрузке не сохранено.')
     assert.equal(listNote(details, 'formerHeads', 1), 'Показано 1 из 9 — остальное в выгрузке не сохранено.')
     assert.equal(listNote(details, 'shares', 1), null)
-    assert.deepEqual(otherTruncationNotes(details), ['Длинные значения сокращены при загрузке: 3.', 'Список «neizvestno» сокращён при загрузке: всего было 7.'])
+    assert.deepEqual(otherTruncationNotes(details), ['Длинные значения сокращены при загрузке: 3.', 'Сокращено при загрузке («neizvestno»): всего было 7.'])
     assert.equal(caseTextsNote(details), 'Тексты инстанций и аннотаций самых старых дел не сохранены (дел: 4).')
     assert.equal(caseTextsNote(normalizeDetails({})), null)
+    assert.deepEqual(otherTruncationNotes(normalizeDetails({ truncated: { 'finance.columns': 300, 'neizvestno.columns': 260 } })), [
+      'Лист «Финансы»: прочитаны не все столбцы, заполненные доходят до 300-го.',
+      'Лист «neizvestno»: прочитаны не все столбцы, заполненные доходят до 260-го.',
+    ])
   })
 })
 

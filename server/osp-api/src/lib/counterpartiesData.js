@@ -14,13 +14,13 @@
 //     клиента их не сдвигает; время загрузки отчёта — ISO 8601 с поясом (UTC), тоже из to_char: драйвер разбирает только ISO-вид;
 //   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
 //     выдаётся, неожиданный тип значения — null. Так же собираются расширенные сведения details (колонка focus_details, lib/focusDetailsReport.js):
-//     исполнительные производства и «Другая информация» берутся из части реестра (focus_details.registry), если отчёт собран по карточке
-//     компании или реестр не старше отчёта (детальная выгрузка этих столбцов не содержит);
+//     исполнительные производства и «Другая информация» берутся из части реестра (focus_details.registry), если её данные не старее тех,
+//     что в focus_data (у отчёта по карточке компании — не раньше source.keptFrom): детальная выгрузка этих столбцов не содержит;
 //     вкладке (не внешнему API) тексты судов у тяжёлого отчёта не отдаются до запроса с ?texts=1 (TAB_REPORT_BYTES_MAX);
 //     и вкладке карточки, и внешнему API (ключи counterparties_focus_read) — решение владельца 2026-12-22. Колонку читаем как to_jsonb(c) -> 'focus_details':
 //     образ службы выкатывают РАНЬШЕ миграции 20270405, и в это окно колонки в базе ещё нет — отчёт читается как прежде, details: null (а не 42703/503).
 import { createHash } from 'node:crypto'
-import { focusDetails, longText } from './focusDetailsReport.js'
+import { focusDetails, longText, registryKeyDate } from './focusDetailsReport.js'
 
 export const LIST_MAX = 100
 export const LIST_DEFAULT = 50
@@ -121,15 +121,26 @@ export function focusReport(row) {
   const finance = obj(data.finance)
   const arbitration = obj(data.arbitration)
   const kind = sourceKind(source.kind)
-  // Исполнительные производства и «Другая информация» — из реестра, если там есть ключ и отчёт по карточке компании (в ней этих столбцов нет)
-  // или реестр не старше отчёта; иначе из focus_data.
+  // Исполнительные производства и «Другая информация» — из реестра, если там есть ключ и его данные не старее тех, что в focus_data:
+  // у реестрового отчёта — не раньше даты отчёта; у отчёта по карточке компании (в ней этих столбцов нет, в focus_data — значения,
+  // перенесённые из реестра даты source.keptFrom) — не раньше keptFrom, без него — любые. Иначе из focus_data. Дата ключа — своя
+  // (registryKeyDate). Служебные source.kept и source.keptFrom наружу не выходят.
   const registry = obj(obj(row.focus_details).registry)
-  const registryDate = day(registry.reportDate)
-  const registryCurrent = kind === 'company' || (registryDate !== null && typeof row.report_date === 'string' && registryDate >= row.report_date)
-  const fromRegistry = (key) => registryCurrent && Object.hasOwn(registry, key)
+  const keptFrom = day(source.keptFrom)
+  const fromRegistry = (key) => {
+    if (!Object.hasOwn(registry, key)) return false
+    const date = registryKeyDate(registry, key)
+    if (kind === 'company') return keptFrom === null || (date !== null && date >= keptFrom)
+    return date !== null && typeof row.report_date === 'string' && date >= row.report_date
+  }
   const details = focusDetails(row.focus_details)
   if (details) {
-    for (const key of ['enforcement', 'otherInfo']) if (fromRegistry(key)) details.sources[key] = 'registry'
+    for (const key of ['enforcement', 'otherInfo']) {
+      if (!fromRegistry(key)) continue
+      details.sources[key] = 'registry'
+      const date = registryKeyDate(registry, key)
+      if (date !== null && date !== details.registryDate) details.registryDates[key] = date
+    }
   }
   return {
     reportDate: row.report_date,

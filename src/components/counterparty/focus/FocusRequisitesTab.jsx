@@ -3,7 +3,7 @@
 import { FieldList } from '../../../shared/ui/field-list'
 import FocusDataTable from './FocusDataTable'
 import { Fields, FocusCard, dated, joined, present } from './FocusFields'
-import { TRUNCATION_KEYS, formatDay, joinNotes, listNote, otherTruncationNotes, truncationNote } from './focusDetailsModel.js'
+import { TRUNCATION_KEYS, formatDay, joinNotes, listNote, otherTruncationNotes, registryDatesNote, truncationNote } from './focusDetailsModel.js'
 import { NO_DATA, formatCalendarDate, formatExactMoney, formatImportedAt, formatNumber, formatStaffCount, sourceKind } from './focusModel.js'
 
 // «Адрес (с 01.02.2020, первая запись 03.04.2018)».
@@ -26,6 +26,7 @@ function Requisites({ company, details }) {
     ...(details?.names.foreign ? [{ label: 'Иностранное наименование', value: details.names.foreign }] : []),
     { label: 'ИНН', value: company.inn },
     { label: 'КПП', value: company.kpp },
+    ...(details?.kpp ? [{ label: 'КПП по выгрузке', value: details.kpp }] : []),
     { label: 'ОГРН/ОГРНИП', value: company.ogrn },
     { label: 'Дата образования', value: formatCalendarDate(company.registeredOn) },
     { label: 'Дата ликвидации', value: formatCalendarDate(company.liquidatedOn) },
@@ -35,9 +36,11 @@ function Requisites({ company, details }) {
     { label: 'Среднесписочная численность', value: formatStaffCount(company.staff) },
     { label: 'Уставный капитал', value: formatExactMoney(company.authorizedCapital) },
   ]
+  const datesNote = details && registryDatesNote(details, [['names.short', 'краткое наименование'], ['kpp', 'КПП по выгрузке']])
   return (
     <FocusCard title="Реквизиты">
       <FieldList fields={fields} emptyText={NO_DATA} />
+      {datesNote && <p className="cpf-note">{datesNote}</p>}
     </FocusCard>
   )
 }
@@ -56,6 +59,10 @@ function Contacts({ details }) {
   ])
   if (main.length === 0 && formerAddresses.length === 0) return null
   const note = joinNotes(
+    registryDatesNote(details, [
+      ['contacts.address', 'адрес'], ['contacts.phones', 'телефоны'], ['contacts.sites', 'сайты'], ['formerAddresses', 'бывшие адреса'],
+      ['taxOffice', 'налоговый орган'],
+    ]),
     listNote(details, 'contacts.phones', contacts.phones.length),
     listNote(details, 'contacts.emails', contacts.emails.length),
     listNote(details, 'contacts.sites', contacts.sites.length),
@@ -82,9 +89,11 @@ function Contacts({ details }) {
 function Codes({ details }) {
   const codes = present(CODES.map(([key, label]) => ({ label, value: details.codes[key] })))
   if (codes.length === 0 && details.okvedExtra.length === 0) return null
+  const datesNote = registryDatesNote(details, CODES.map(([key, label]) => [`codes.${key}`, label]))
   return (
     <FocusCard title="Коды и виды деятельности">
       <Fields fields={codes} />
+      {datesNote && <p className="cpf-note">{datesNote}</p>}
       <FocusDataTable
         caption="Дополнительные виды деятельности (ОКВЭД)"
         rows={details.okvedExtra}
@@ -135,9 +144,11 @@ function RecordDates({ details }) {
       <FocusDataTable
         caption="По полям выгрузки"
         rows={details.recordDates}
+        hideEmpty
         note={truncationNote(details, TRUNCATION_KEYS.recordDates, details.recordDates.length)}
         columns={[
           { key: 'label', label: 'Поле' },
+          { key: 'value', label: 'Ещё одно значение', multiline: true },
           { key: 'since', label: 'Дата внесения сведений', render: (r) => formatDay(r.since) },
           { key: 'firstRecordAt', label: 'Дата первой записи', render: (r) => formatDay(r.firstRecordAt) },
         ]}

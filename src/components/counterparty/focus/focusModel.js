@@ -268,11 +268,17 @@ export function normalizeDetails(raw) {
   for (const [key, value] of Object.entries(obj(raw.sources))) {
     if (value === 'registry' || value === 'company') sources[key] = value
   }
+  const registryDates = {}
+  for (const [key, value] of Object.entries(obj(raw.registryDates))) {
+    if (isoDay(value) !== null) registryDates[key] = value
+  }
   return {
     version: Number.isSafeInteger(raw.version) ? raw.version : null,
     reportDate: isoDay(raw.reportDate),
     registryDate: isoDay(raw.registryDate),
+    registryDates,
     sources,
+    kpp: text(raw.kpp),
     lists: strings(raw.lists),
     names: { short: text(names.short), foreign: text(names.foreign) },
     registration: { authorityCode: text(registration.authorityCode), taxAuthorityCode: text(registration.taxAuthorityCode), taxRegisteredAt: isoDay(registration.taxRegisteredAt) },
@@ -282,37 +288,38 @@ export function normalizeDetails(raw) {
     },
     heads: items(raw.heads, (h) => ({ position: text(h.position), ...linkOf(h) })),
     founders: items(raw.founders, linkOf),
-    owners: items(raw.owners, (o) => ({ name: text(o.name), inn: text(o.inn), sharePercent: finite(o.sharePercent), since: isoDay(o.since), firstRecordAt: isoDay(o.firstRecordAt) })),
+    owners: items(raw.owners, linkOf),
     okvedExtra: items(raw.okvedExtra, (o) => ({ code: text(o.code), name: text(o.name) })),
     codes: Object.fromEntries(['okpo', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs', 'sfr', 'pfr', 'fss', 'foms'].map((k) => [k, text(codes[k])])),
     bankAccounts: items(raw.bankAccounts, (b) => ({ bank: text(b.bank), note: text(b.note) })),
     staff: items(raw.staff, (s) => ({ year: wholeYear(s.year), headcount: finite(s.headcount), avgSalaryRub: finite(s.avgSalaryRub) })),
     statistics: strings(raw.statistics),
     fns: { year: wholeYear(fns.year), incomeThousandRub: finite(fns.incomeThousandRub), expensesThousandRub: finite(fns.expensesThousandRub) },
-    finance: tableOf(raw.finance, { axis: 'years', check: wholeYear, pick: finite, withForm: true }),
+    finance: { ...tableOf(raw.finance, { axis: 'years', check: wholeYear, pick: finite, withForm: true }), notes: strings(obj(raw.finance).notes) },
     taxesPaid: { ...tableOf(raw.taxesPaid, { axis: 'years', check: wholeYear, pick: finite }), notes: strings(obj(raw.taxesPaid).notes) },
     taxDebts: { ...tableOf(raw.taxDebts, { axis: 'periods', check: isoPeriod, pick: finite }), notes: strings(obj(raw.taxDebts).notes) },
     taxBurden: tableOf(raw.taxBurden, { axis: 'years', check: wholeYear, pick: text }),
     arbitration: { plaintiff: items(arbitration.plaintiff, caseOf), defendant: items(arbitration.defendant, caseOf) },
     leasing: items(raw.leasing, (l) => ({
       number: text(l.number), lessor: text(l.lessor), startDate: isoDay(l.startDate), plannedEndDate: isoDay(l.plannedEndDate), subject: text(l.subject),
-      status: text(l.status), endDate: isoDay(l.endDate), endReason: text(l.endReason), lessee: text(l.lessee), sublease: text(l.sublease),
+      status: text(l.status), endDate: isoDay(l.endDate), endReason: text(l.endReason), lessee: text(l.lessee), sublease: text(l.sublease), note: text(l.note),
     })),
     licenses: items(raw.licenses, (l) => ({
       source: text(l.source), number: text(l.number), registeredAt: isoDay(l.registeredAt), startDate: isoDay(l.startDate), endDate: isoDay(l.endDate),
       status: text(l.status), authority: text(l.authority), activity: text(l.activity), territory: text(l.territory), addresses: text(l.addresses), other: text(l.other),
+      note: text(l.note),
     })),
     sro: items(raw.sro, (s) => ({
       regNumber: text(s.regNumber), name: text(s.name), memberStatus: text(s.memberStatus), sroStatus: text(s.sroStatus), registeredAt: isoDay(s.registeredAt),
       endedAt: isoDay(s.endedAt), responsibility: text(s.responsibility), basis: text(s.basis), rightCapital: text(s.rightCapital),
       rightHazardous: text(s.rightHazardous), rightNuclear: text(s.rightNuclear), obligations: text(s.obligations), damageFund: text(s.damageFund),
-      contractFund: text(s.contractFund),
+      contractFund: text(s.contractFund), note: text(s.note),
     })),
     ekg: {
       grade: text(ekg.grade), status: text(ekg.status), score: finite(ekg.score), ecology: finite(ekg.ecology), staff: finite(ekg.staff), state: finite(ekg.state),
-      sourceUrl: httpsUrl(ekg.sourceUrl),
+      sourceUrl: httpsUrl(ekg.sourceUrl), note: text(ekg.note),
     },
-    recordDates: items(raw.recordDates, (r) => ({ label: text(r.label), since: isoDay(r.since), firstRecordAt: isoDay(r.firstRecordAt) })),
+    recordDates: items(raw.recordDates, (r) => ({ label: text(r.label), value: text(r.value), since: isoDay(r.since), firstRecordAt: isoDay(r.firstRecordAt) })),
     formerHeads: items(raw.formerHeads, linkOf),
     shareholders: items(raw.shareholders, linkOf),
     formerFounders: items(raw.formerFounders, linkOf),

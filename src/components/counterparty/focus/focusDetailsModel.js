@@ -1,6 +1,6 @@
 // Модель подвкладок отчёта «Контур.Фокус» — без React: какие подвкладки показать и что под ними написать об источнике, форматы чисел и дат
 // таблиц, подписи о сокращённых при загрузке списках. Сами сведения нормализует normalizeDetails (focusModel.js).
-import { NO_DATA, sourceKind } from './focusModel.js'
+import { NO_DATA, sourceKind, sourceLabel } from './focusModel.js'
 
 const MINUS = '\u2212'
 const NBSP = '\u00a0'
@@ -57,7 +57,7 @@ const PRESENCE = {
     const count = LINK_LISTS.reduce((sum, [key]) => sum + d[key].length, 0)
     return { has: count > 0, count }
   },
-  finance: (d) => ({ has: d.finance.rows.length > 0 || anyValue(d.fns) || d.leasing.length > 0, count: null }),
+  finance: (d) => ({ has: d.finance.rows.length > 0 || d.finance.notes.length > 0 || anyValue(d.fns) || d.leasing.length > 0, count: null }),
   taxes: (d) => ({ has: hasTaxes(d.taxesPaid) || hasTaxes(d.taxDebts) || d.taxBurden.rows.length > 0, count: null }),
   courts: (d) => {
     const count = d.arbitration.plaintiff.length + d.arbitration.defendant.length
@@ -91,11 +91,31 @@ const TAB_SOURCE_KEYS = {
   procurement: ['procurement'],
   licenses: ['licenses', 'sro', 'ekg'],
   requisites: [
-    'names', 'registration', 'contacts', 'formerAddresses', 'codes', 'taxOffice', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'recordDates',
+    'names', 'kpp', 'registration', 'contacts', 'formerAddresses', 'codes', 'taxOffice', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'recordDates',
   ],
 }
 // Подвкладки, где показаны и поля стандартного блока отчёта (статус, реквизиты, показатели).
 const STANDARD_TABS = new Set(['summary', 'requisites'])
+
+/** Дата реестровых данных поля: своя (поле перенесено из прежней выгрузки реестра) или дата части реестра. */
+export const registryDateOf = (details, key) => details.registryDates[key] ?? details.registryDate
+
+/**
+ * Подпись о полях реестра с датой, отличной от даты части: «Реестр от 10.12.2026: адрес, телефоны.». Подписей нет — null.
+ * @param {import('./focusModel.js').FocusDetails} details
+ * @param {[string, string?][]} entries [ключ details.sources, название поля]; без названия — только дата (подпись под одной таблицей)
+ */
+export function registryDatesNote(details, entries) {
+  const byDate = new Map()
+  for (const [key, title] of entries) {
+    const date = details.registryDates[key]
+    if (!date) continue
+    if (!byDate.has(date)) byDate.set(date, [])
+    if (title) byDate.get(date).push(title)
+  }
+  const notes = [...byDate].map(([date, titles]) => `${sourceLabel('registry', date)}${titles.length > 0 ? `: ${titles.join(', ')}` : ''}.`)
+  return notes.join(' ') || null
+}
 
 /**
  * Из каких выгрузок и на какую дату данные подвкладки: [{ kind: 'company' | 'registry', date }] без повторов, сначала карточка компании.
@@ -110,7 +130,7 @@ export function tabSources(tabId, report, details) {
   if (details) {
     const prefixes = TAB_SOURCE_KEYS[tabId] ?? []
     for (const [key, kind] of Object.entries(details.sources)) {
-      if (prefixes.some((p) => key === p || key.startsWith(`${p}.`))) add(kind, kind === 'registry' ? details.registryDate : details.reportDate)
+      if (prefixes.some((p) => key === p || key.startsWith(`${p}.`))) add(kind, kind === 'registry' ? registryDateOf(details, key) : details.reportDate)
     }
   }
   return [...found.values()].sort((a, b) => a.kind.localeCompare(b.kind) || String(a.date).localeCompare(String(b.date)))
@@ -220,6 +240,7 @@ export const TRUNCATION_KEYS = {
   staff: ['staff'],
   statistics: ['statistics'],
   financeRows: ['finance.rows'],
+  financeNotes: ['finance.notes'],
   taxesPaid: ['taxesPaid.rows'],
   taxesPaidNotes: ['taxesPaid.notes'],
   taxDebts: ['taxDebts.rows'],
@@ -252,13 +273,25 @@ const NOTED_KEYS = new Set([
   'caseTexts', ...Object.values(SHARED_LISTS).map((k) => `registry.${k}`), ...REGISTRY_LISTS.map((k) => `registry.${k}`),
 ])
 
-/** Замечания о сокращениях без своего места: длинные значения и списки, для которых нет таблицы. */
+// Листы книги карточки компании по ключам «<лист>.columns» (столбцы за пределом разбора; значение — номер самого правого заполненного).
+const SHEET_TITLE = {
+  summary: 'Сводка и история', finance: 'Финансы', 'arbitration.plaintiff': 'Арбитраж – истец', 'arbitration.defendant': 'Арбитраж – ответчик',
+  leasing: 'Лизингополучатель', taxesPaid: 'Налоги и сборы (уплаченные)', taxDebts: 'Налоги и сборы (задолженности)', taxBurden: 'Налоговая нагрузка',
+  licenses: 'Лицензии', ekg: 'ЭКГ-рейтинг', sro: 'СРО Нострой',
+}
+
+/** Замечания о сокращениях без своего места: длинные значения, непрочитанные столбцы и списки, для которых нет таблицы. */
 export function otherTruncationNotes(details) {
   const notes = []
   const strings = (details.truncated.strings ?? 0) + (details.truncated['registry.strings'] ?? 0)
   if (strings > 0) notes.push(`Длинные значения сокращены при загрузке: ${AMOUNT_FORMAT.format(strings)}.`)
   for (const [key, total] of Object.entries(details.truncated)) {
-    if (!NOTED_KEYS.has(key)) notes.push(`Список «${key}» сокращён при загрузке: всего было ${AMOUNT_FORMAT.format(total)}.`)
+    if (NOTED_KEYS.has(key)) continue
+    const sheet = /^(.+)\.columns$/.exec(key)?.[1]
+    notes.push(sheet
+      ? `Лист «${SHEET_TITLE[sheet] ?? sheet}»: прочитаны не все столбцы, заполненные доходят до ${AMOUNT_FORMAT.format(total)}-го.`
+      // Ключ без своей подписи называется как есть.
+      : `Сокращено при загрузке («${key}»): всего было ${AMOUNT_FORMAT.format(total)}.`)
   }
   return notes
 }
