@@ -223,7 +223,17 @@ export function createCounterpartiesData(db) {
     return { id: row.id, version: row.version, state: 'ready', report: focusReport(row) }
   }
 
-  return { list, get, focus, focusCard }
+  // Карточки, у которых вкладка «Контур.Фокус» показывает отчёт (focusCard → state: 'ready'): те же условия — не удалена, ИНН есть, отчёт есть.
+  // Только ID: число и фильтр «Сверка Контур Фокус» реестра. → [id, …] по порядку id.
+  async function focusReadyIds() {
+    const { rows } = await db.read(null, (tx) => tx.query(
+      `select c.id from public.counterparties c
+        where c.deleted_at is null and c.focus_data is not null and ${norm('c.inn')} is not null
+        order by c.id`))
+    return rows.map((row) => row.id)
+  }
+
+  return { list, get, focus, focusCard, focusReadyIds }
 }
 
 // Отметка версии карточки в запросе: ISO 8601 в UTC с «Z» и 0–6 знаками секунды (так её отдаёт focusCard). Другой вид или несуществующая дата

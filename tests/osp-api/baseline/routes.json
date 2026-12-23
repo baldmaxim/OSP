@@ -462,6 +462,14 @@
   },
   {
     "method": "GET",
+    "url": "/api/counterparty-focus/cards",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/counterparty-focus/cards/:id",
     "kind": "user",
     "require": "employee",

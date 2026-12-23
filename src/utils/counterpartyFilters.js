@@ -1,6 +1,6 @@
 // Реестр контрагентов (/general/counterparties): постоянный номер и все фильтры страницы — одним расчётом, поэтому они
-// работают вместе (05.11.2026). Вкладка, вид работ, подразделение, «С договором», «С регистрацией» и поиск сужают один и тот
-// же список; число на кнопке и в списке подразделений — сколько строк будет, если её нажать, при всех остальных фильтрах.
+// работают вместе (05.11.2026). Вкладка, вид работ, подразделение, «С договором», «С регистрацией», «Сверка Контур Фокус» и
+// поиск сужают один и тот же список; число на кнопке и в списке подразделений — сколько строк будет, если её нажать, при всех остальных фильтрах.
 import { matchesDivisions, splitWorkTypes } from './workTypeDivisions.js'
 
 const collator = new Intl.Collator('ru')
@@ -40,22 +40,28 @@ export function isMissingSiteAccounts(err) {
     || /counterparty_site_accounts/.test(String(err?.message || '')) && /does not exist|schema cache|Could not find/.test(String(err?.message || ''))
 }
 
+// Маршрута списка на сервере нет (портал с входом Supabase, прежний образ API) или база без отчётов «Контур.Фокус»: кнопки
+// «Сверка Контур Фокус» нет. Прочие сбои — кнопка есть, но недоступна.
+export const isMissingFocusList = (err) => err?.status === 404 || err?.code === 'OSP_FOCUS_UNAVAILABLE'
+
 // Фильтры страницы:
 //   tab — 'active' | 'blacklist' | 'inactive' | 'deleted'; workType — вид работ или ''; divisions — коды подразделений (пусто — все),
-//   divisionsById — Map(id → подразделения); onlyContract / contractCounts и onlySite / siteAccounts — кнопка и Map(id → число).
+//   divisionsById — Map(id → подразделения); onlyContract / contractCounts и onlySite / siteAccounts — кнопка и Map(id → число);
+//   onlyFocus / focusReady — кнопка и Set(id карточек с отчётом «Контур.Фокус»).
 // skip — какой фильтр не применять: так считается, что он может предложить при всех остальных.
 export function filterCounterparties(list, filters, skip = null) {
-  const { tab, workType, divisions, divisionsById, onlyContract, contractCounts, onlySite, siteAccounts } = filters
+  const { tab, workType, divisions, divisionsById, onlyContract, contractCounts, onlySite, siteAccounts, onlyFocus, focusReady } = filters
   const byDivision = skip !== 'division' && divisions?.length > 0 && divisionsById
   return list.filter((cp) => counterpartyTab(cp) === tab
     && (skip === 'workType' || !workType || splitWorkTypes(cp.work_type).includes(workType))
     && (!byDivision || matchesDivisions(divisionsById.get(cp.id), divisions))
     && (skip === 'contract' || !onlyContract || !!contractCounts?.get(cp.id))
-    && (skip === 'site' || !onlySite || !!siteAccounts?.get(cp.id)))
+    && (skip === 'site' || !onlySite || !!siteAccounts?.get(cp.id))
+    && (skip === 'focus' || !onlyFocus || !!focusReady?.has(cp.id)))
 }
 
 // Что предлагают фильтры при всех остальных и поиске (search(items) → найденные):
-//   contract / site — число на кнопке, null — данные ещё не загружены; divisionItems — контрагенты для счётчиков
+//   contract / site / focus — число на кнопке, null — данные ещё не загружены; divisionItems — контрагенты для счётчиков
 //   подразделений; workTypes — виды работ, с которыми что-то останется.
 // Кнопка считается отдельным поиском по её выборке: ничего не найдя как набрано, поиск переходит к другой раскладке и
 // опечаткам, поэтому число совпадает с тем, что покажет нажатие.
@@ -68,6 +74,7 @@ export function counterpartyFacets(list, filters, search) {
   return {
     contract: filters.contractCounts ? count({ onlyContract: true }) : null,
     site: filters.siteAccounts ? count({ onlySite: true }) : null,
+    focus: filters.focusReady ? count({ onlyFocus: true }) : null,
     divisionItems: search(filterCounterparties(list, filters, 'division')),
     workTypes: [...workTypes].sort(collator.compare),
   }

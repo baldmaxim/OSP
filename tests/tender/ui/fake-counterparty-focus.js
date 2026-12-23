@@ -9,6 +9,7 @@
 //   focusReady=cp-1,cp-2 — у этих карточек отчёт уже есть (у остальных — «нет отчёта»);
 //   focusCompany=cp-1    — у этих карточек (из focusReady) отчёт — «карточка компании» (source.kind) с расширенными сведениями (details);
 //   focusLatency=N       — задержка ответов, мс (по умолчанию 0; при page.clock — не использовать, ответы удерживает hold);
+//   focusList=missing|error — список карточек с отчётом (GET /cards): прежний образ API (404) | сбой сервера (500);
 //   focusOldPortal=1     — «старый портал» (вход Supabase): counterpartyFocusAvailable() — false, вкладка отчёт не запрашивает.
 // Управление из теста — window.__focusFake:
 //   setReport(id, report | null) — положить/убрать отчёт карточки (version меняется); report(id, patch) — вымышленный отчёт;
@@ -20,7 +21,7 @@
 //                                   не заметил: запрос остаётся и после release получает ответ (запоздалый ответ прежней области);
 //   importApplied()              — событие среза «импорт применён» (вкладка перечитывает отчёт);
 //   jobs, setJob(jobId, patch), user() — ход заданий импорта (для шага C2) и UUID вошедшего.
-// Учёт запросов — window.__focusStats: requests[{ kind: 'card'|'import'|'job'|'find', id, version (запрошенная), answerVersion, status, bytes, unchanged, held, at }],
+// Учёт запросов — window.__focusStats: requests[{ kind: 'card'|'list'|'import'|'job'|'find', id, version (запрошенная), answerVersion, status, bytes, unchanged, held, at }],
 // card(id?) — запросы отчёта (по карточке), reset(). bytes — длина тела ответа в байтах (UTF-8): число синтетическое, без сжатия.
 import { createCounterpartyFocusClient } from '../../../src/api/counterpartyFocusClient'
 // Тот же экземпляр модуля событий, что у вкладки: «импорт применён» отправляется отсюда (диалог импорта — шаг C2).
@@ -188,6 +189,14 @@ function cardAnswer(id, version) {
 function route(request, url) {
   const path = url.pathname.replace(/^\/api\/counterparty-focus/, '')
   const method = String(request.method || 'GET').toUpperCase()
+  if (method === 'GET' && path === '/cards') {
+    return { kind: 'list', id: null, version: null, respond: () => {
+      if (params.get('focusList') === 'missing') return failWith(404, null)
+      if (params.get('focusList') === 'error') return failWith(500, 'OSP_INTERNAL')
+      const rows = window.__fakeDb?.counterparties || []
+      return answer({ ids: rows.filter((row) => !row.deleted_at && String(row.inn ?? '').trim() && cards[row.id]?.report).map((row) => row.id) })
+    } }
+  }
   const cardMatch = /^\/cards\/([^/]+)$/.exec(path)
   if (method === 'GET' && cardMatch) {
     const id = decodeURIComponent(cardMatch[1])

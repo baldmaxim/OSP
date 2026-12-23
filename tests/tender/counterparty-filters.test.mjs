@@ -3,7 +3,9 @@
 //   • фильтр «С регистрацией» — как «С договором»: кнопка с числом и отметка в строке; функции в базе нет — ни кнопки, ни столбца;
 //   • фильтры работают вместе: список сужается всеми сразу, число на кнопке и в списке подразделений — сколько строк будет после
 //     нажатия при всех остальных, в списке видов работ — только те, с которыми что-то останется, ничего не осталось — «Сбросить фильтры»;
-//   • отмеченные строки, скрытые фильтром, не теряются молча: «скрыто фильтрами: N».
+//   • «Сверка Контур Фокус» (23.12.2026) — третья такая же кнопка: карточки, у которых во вкладке «Контур.Фокус» есть отчёт; списка на
+//     сервере нет — кнопки нет, после импорта выгрузки число меняется сразу;
+//   • столбца с флажками нет (23.12.2026), сайт открывается иконкой.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -11,7 +13,8 @@ import { chromium } from 'playwright'
 import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
-  compareByNumber, compareCounterparties, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingSiteAccounts,
+  compareByNumber, compareCounterparties, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingFocusList,
+  isMissingSiteAccounts,
 } from '../../src/utils/counterpartyFilters.js'
 import { counterpartySearchIndex, searchCounterparties } from '../../src/utils/counterpartySearch.js'
 
@@ -29,7 +32,10 @@ const LIST = [
 const contractCounts = new Map(['a', 'b', 'd', 'f', 'g', 'h'].map((id) => [id, 1]))
 const siteAccounts = new Map([['a', 2], ['c', 1], ['d', 1], ['g', 1], ['h', 1]])
 const divisionsById = new Map(LIST.map((c) => [c.id, c.work_type.includes('Монолит') || c.id === 'f' ? ['monolith'] : []]))
-const base = { tab: 'active', workType: '', divisions: [], divisionsById, contractCounts, siteAccounts, onlyContract: false, onlySite: false }
+const focusReady = new Set(['a', 'c', 'e', 'g'])
+const base = {
+  tab: 'active', workType: '', divisions: [], divisionsById, contractCounts, siteAccounts, focusReady, onlyContract: false, onlySite: false, onlyFocus: false,
+}
 const ids = (items) => items.map((c) => c.id).join('')
 const INDEX = new Map(LIST.map((c) => [c.id, counterpartySearchIndex(c, c.counterparty_number)]))
 const noSearch = (items) => items
@@ -72,12 +78,24 @@ describe('Реестр контрагентов: правила номера и 
     assert.ok(!isMissingSiteAccounts(null))
   })
 
+  it('списка сверенных на сервере нет — кнопки нет, прочие сбои — ошибка', () => {
+    assert.ok(isMissingFocusList({ status: 404 }), 'прежний образ API')
+    assert.ok(isMissingFocusList({ status: 503, code: 'OSP_FOCUS_UNAVAILABLE' }))
+    assert.ok(!isMissingFocusList({ status: 503, code: 'OSP_UNAVAILABLE' }))
+    assert.ok(!isMissingFocusList({ status: 0, network: true }))
+    assert.ok(!isMissingFocusList(null))
+  })
+
   it('фильтры сужают один список все вместе, в любом порядке', () => {
     const run = (over) => ids(filterCounterparties(LIST, { ...base, ...over }))
     assert.equal(run({}), 'abcdef')
     assert.equal(run({ onlyContract: true }), 'abdf')
     assert.equal(run({ onlySite: true }), 'acd')
     assert.equal(run({ onlyContract: true, onlySite: true }), 'ad')
+    assert.equal(run({ onlyFocus: true }), 'ace')
+    assert.equal(run({ onlyFocus: true, onlySite: true }), 'ac')
+    assert.equal(run({ onlyFocus: true, onlySite: true, onlyContract: true }), 'a')
+    assert.equal(run({ tab: 'blacklist', onlyFocus: true }), 'g')
     assert.equal(run({ workType: 'Монолит' }), 'abc')
     assert.equal(run({ workType: 'Монолит', onlySite: true }), 'ac')
     assert.equal(run({ workType: 'Монолит', onlySite: true, onlyContract: true }), 'a')
@@ -92,14 +110,16 @@ describe('Реестр контрагентов: правила номера и 
 
   it('кнопки: данные не загрузились — фильтр не прячет список и числа нет', () => {
     assert.equal(ids(filterCounterparties(LIST, { ...base, contractCounts: null, onlyContract: true })), '', 'страница включает onlyContract только при загруженных данных')
-    const facets = counterpartyFacets(LIST, { ...base, contractCounts: null, siteAccounts: null }, noSearch)
+    const facets = counterpartyFacets(LIST, { ...base, contractCounts: null, siteAccounts: null, focusReady: null }, noSearch)
     assert.equal(facets.contract, null)
     assert.equal(facets.site, null)
+    assert.equal(facets.focus, null)
   })
 
   it('число на кнопке — сколько строк будет после нажатия при всех остальных фильтрах и поиске', () => {
     const facets = (over, search = noSearch) => counterpartyFacets(LIST, { ...base, ...over }, search)
-    assert.deepEqual([facets({}).contract, facets({}).site], [4, 3])
+    assert.deepEqual([facets({}).contract, facets({}).site, facets({}).focus], [4, 3, 3])
+    assert.deepEqual([facets({ onlyFocus: true }).contract, facets({ onlyFocus: true }).site, facets({ onlyFocus: true }).focus], [1, 2, 3])
     assert.deepEqual([facets({ onlySite: true }).contract, facets({ onlySite: true }).site], [2, 3], 'включённая кнопка считает сама себя')
     assert.deepEqual([facets({ workType: 'Монолит' }).contract, facets({ workType: 'Монолит' }).site], [2, 2])
     assert.deepEqual([facets({ tab: 'blacklist' }).contract, facets({ tab: 'blacklist' }).site], [1, 1])
@@ -111,6 +131,7 @@ describe('Реестр контрагентов: правила номера и 
         const f = { ...base, ...over }
         assert.equal(facets(over, search).contract, search(filterCounterparties(LIST, { ...f, onlyContract: true })).length)
         assert.equal(facets(over, search).site, search(filterCounterparties(LIST, { ...f, onlySite: true })).length)
+        assert.equal(facets(over, search).focus, search(filterCounterparties(LIST, { ...f, onlyFocus: true })).length)
       }
     }
   })
@@ -177,6 +198,7 @@ describe('Реестр контрагентов: страница', { skip: !lau
   const button = (page, name) => page.getByRole('button', { name })
   const contractBtn = (page) => button(page, /С договором/)
   const siteBtn = (page) => button(page, /С регистрацией/)
+  const focusBtn = (page) => button(page, /Сверка Контур Фокус/)
   const waitLoaded = async (page) => {
     await page.waitForFunction(() => [...document.querySelectorAll('button.cp-contract-filter')].every((b) => !b.disabled))
   }
@@ -406,7 +428,7 @@ describe('Реестр контрагентов: страница', { skip: !lau
     }
   })
 
-  it('поиск по номеру; отмеченные, скрытые фильтром, — на виду', async () => {
+  it('поиск по номеру; столбца с флажками нет; сайт — иконка-ссылка с адресом в подсказке', async () => {
     const { page, errors, close } = await open()
     try {
       await waitLoaded(page)
@@ -414,16 +436,79 @@ describe('Реестр контрагентов: страница', { skip: !lau
       await waitNames(page, p(2))
       await page.getByPlaceholder('Поиск...').fill('')
       await waitNames(page, p(1, 2, 3, 4, 5, 6))
+      assert.equal(await page.locator('table.cp-registry-table input[type=checkbox]').count(), 0)
+      const cols = await page.evaluate(() => [
+        document.querySelectorAll('table.cp-registry-table thead th').length,
+        document.querySelector('table.cp-registry-table tbody tr.table-row').children.length,
+      ])
+      assert.deepEqual(cols, [12, 12], 'в шапке и строке столбцов поровну')
 
-      await rows(page).filter({ hasText: 'Подрядчик 02' }).locator('input[type=checkbox]').check()
-      await rows(page).filter({ hasText: 'Подрядчик 04' }).locator('input[type=checkbox]').check()
-      assert.equal(await page.locator('.cp-selection-hidden').count(), 0)
-      await siteBtn(page).click()
-      await waitNames(page, p(1, 3, 4))
-      assert.match(await page.locator('.toolbar-selection').innerText(), /Выбрано: 2.*скрыто фильтрами: 1/s)
+      const site = rows(page).filter({ hasText: 'Подрядчик 02' }).locator('td.col-website a')
+      assert.equal(await site.getAttribute('href'), 'https://example.invalid/')
+      assert.equal(await site.getAttribute('target'), '_blank')
+      assert.equal(await site.getAttribute('aria-label'), 'Открыть сайт: https://example.invalid/')
+      assert.equal((await site.innerText()).trim(), '', 'слова «ссылка» нет')
+      assert.equal(await site.locator('svg').count(), 1)
+      assert.equal(await page.locator('td.col-website a').count(), 1)
+      const shift = await site.evaluate((el) => {
+        const [link, cell] = [el, el.closest('td')].map((e) => e.getBoundingClientRect())
+        return Math.abs((link.left + link.right) / 2 - (cell.left + cell.right) / 2)
+      })
+      assert.ok(shift <= 1.5, `иконка по центру столбца: сдвиг ${shift}px`)
       assert.deepEqual(errors, [])
     } finally {
       await close()
+    }
+  })
+
+  it('«Сверка Контур Фокус»: справа от «С регистрацией», число карточек с отчётом, фильтр вместе с остальными, после импорта — новое число', async () => {
+    const { page, errors, close } = await open('&focusReady=cp-1,cp-3,cp-5,cp-8')
+    try {
+      await waitLoaded(page)
+      assert.match(await focusBtn(page).innerText(), /^\s*Сверка Контур Фокус\s*3\s*$/, 'удалённая cp-8 не считается')
+      const order = await page.locator('button.cp-contract-filter').allInnerTexts()
+      assert.deepEqual(order.map((t) => t.replace(/\s*\d+\s*$/, '').trim()), ['С договором', 'С регистрацией', 'Сверка Контур Фокус'])
+      await focusBtn(page).click()
+      assert.equal(await focusBtn(page).getAttribute('aria-pressed'), 'true')
+      await waitNames(page, p(1, 3, 5))
+      await siteBtn(page).click()
+      await waitNames(page, p(1, 3))
+      assert.match(await focusBtn(page).innerText(), /\s2\s*$/)
+      await siteBtn(page).click()
+      await waitNames(page, p(1, 3, 5))
+      // Импорт выгрузки применён: число и список меняются без перезагрузки.
+      await page.evaluate(() => { window.__focusFake.setReport('cp-2', window.__focusFake.report('cp-2')); window.__focusFake.importApplied() })
+      await waitNames(page, p(1, 2, 3, 5))
+      assert.match(await focusBtn(page).innerText(), /\s4\s*$/)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('списка сверенных нет (прежний портал или сервер) — кнопки нет; сбой — кнопка недоступна, реестр работает', async () => {
+    for (const query of ['&focusList=missing', '&focusOldPortal=1']) {
+      const { page, errors, close } = await open(query)
+      try {
+        await waitLoaded(page)
+        await page.waitForFunction(() => document.querySelectorAll('button.cp-contract-filter').length === 2)
+        assert.equal(await focusBtn(page).count(), 0, query)
+        assert.deepEqual(await names(page), p(1, 2, 3, 4, 5, 6))
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+    const failed = await open('&focusList=error')
+    try {
+      await failed.page.waitForFunction(() => {
+        const b = [...document.querySelectorAll('button.cp-contract-filter')].find((x) => /Контур Фокус/.test(x.textContent))
+        return b && b.disabled && /не загрузилась/.test(b.title)
+      })
+      assert.deepEqual(await names(failed.page), p(1, 2, 3, 4, 5, 6))
+      assert.deepEqual(failed.errors, [])
+    } finally {
+      await failed.close()
     }
   })
 
@@ -474,19 +559,19 @@ describe('Реестр контрагентов: страница', { skip: !lau
     }
   })
 
-  it('телефон: номер в строке, обе кнопки на экране, таблица не вылезает за край', async () => {
+  it('телефон: номер в строке, все кнопки на экране, таблица не вылезает за край', async () => {
     const { page, errors, close } = await open('', { width: 375, height: 760 })
     try {
       await page.waitForFunction(() => [...document.querySelectorAll('button.cp-contract-filter')].every((b) => !b.disabled))
       assert.match(await page.locator('.cp-mrow', { hasText: 'Подрядчик 03' }).locator('.cp-mrow-no').innerText(), /№ 94/)
       const width = await page.evaluate(() => document.documentElement.scrollWidth)
       assert.ok(width <= 375, `шире экрана: ${width}`)
-      for (const b of [contractBtn(page), siteBtn(page)]) {
+      for (const b of [contractBtn(page), siteBtn(page), focusBtn(page)]) {
         const box = await b.boundingBox()
         assert.ok(box.x >= 0 && box.x + box.width <= 375, `кнопка за краем: ${JSON.stringify(box)}`)
         assert.ok(await b.evaluate((el) => el.scrollWidth <= el.clientWidth), 'подпись кнопки помещается')
       }
-      // Две кнопки не сжимают поля: поиск и вид работ остаются пригодными для ввода.
+      // Кнопки не сжимают поля: поиск и вид работ остаются пригодными для ввода.
       for (const field of [page.locator('.search-container'), page.locator('.wt-filter-wrap')]) {
         const box = await field.boundingBox()
         assert.ok(box.width >= 130, `поле сжато: ${box.width}px`)

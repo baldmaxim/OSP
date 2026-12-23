@@ -49,6 +49,15 @@ describe('Клиент «Контур.Фокус»: запросы', () => {
     assert.deepEqual(await client.getCard(CARD, { version: 'v7' }), { id: CARD, version: 'v7', unchanged: true })
   })
 
+  it('список карточек с отчётом: точный путь, массив ID; не массив — не успех', async () => {
+    const { calls, client } = recorder(() => json({ ids: [CARD] }))
+    assert.deepEqual(await client.listReady(), [CARD])
+    assert.equal(calls[0].url, '/api/counterparty-focus/cards')
+    assert.equal(calls[0].method, 'GET')
+    const broken = recorder(() => json({ ids: null })).client
+    await assert.rejects(broken.listReady(), (err) => err.code === 'invalid_response')
+  })
+
   it('отправляет файл телом, имя — percent-кодировкой, остальное — заголовками', async () => {
     const { calls, client } = recorder(() => json({ jobId: JOB, status: 'queued' }, 202))
     const file = new Blob([new Uint8Array([80, 75, 3, 4])], { type: 'application/octet-stream' })

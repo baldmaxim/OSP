@@ -553,6 +553,43 @@ describe('внутренний API «Контур.Фокус»: маршруты
     })
   })
 
+  // ── Карточки с отчётом: число и фильтр реестра ────────────────────────────────────────────────────────
+  describe('GET /cards', () => {
+    it('ID ровно тех карточек, у которых вкладка показывает отчёт (state: ready); только ID, no-store; параметры не принимаются', async () => {
+      const s = await asUser('viewer')
+      const made = {
+        ready: card({ focus: true, name: 'ООО «Готов»' }), spaced: card({ focus: true, inn: ' 7707 083893 ' }), empty: card(),
+        noInn: card({ focus: true, inn: '\u00a0 ' }), deleted: card({ focus: true, deleted: true }),
+      }
+      const res = await get(s, `${BASE}/cards`)
+      assert.equal(res.status, 200, res.text)
+      assert.equal(res.headers['cache-control'], 'no-store')
+      const body = res.json()
+      assert.deepEqual(Object.keys(body), ['ids'])
+      assert.ok(body.ids.every((id) => typeof id === 'string'))
+      const ids = new Set(body.ids)
+      assert.equal(ids.size, body.ids.length)
+      for (const [name, id] of Object.entries(made)) {
+        const one = await get(s, `${BASE}/cards/${id}`)
+        assert.equal(ids.has(id), one.status === 200 && one.json().state === 'ready', name)
+      }
+      assert.deepEqual(Object.entries(made).filter(([, id]) => ids.has(id)).map(([name]) => name), ['ready', 'spaced'])
+      // Смена ИНН убирает отчёт (триггер 20270330) — карточка уходит из списка.
+      internal(`update public.counterparties set inn = '7707083894' where id = '${made.ready}'`)
+      assert.ok(!(await get(s, `${BASE}/cards`)).json().ids.includes(made.ready))
+      assertError(await get(s, `${BASE}/cards?limit=1`), 400, 'OSP_BAD_REQUEST')
+    })
+
+    it('права: без «Контрагентов» — 403, подрядчик и неодобренный — 403, без сессии — 401; без схемы — 503 OSP_FOCUS_UNAVAILABLE', async () => {
+      assertError(await get(await asUser('tender'), `${BASE}/cards`), 403, 'OSP_FORBIDDEN')
+      for (const key of ['contractor', 'pending']) assert.equal((await get(await asUser(key), `${BASE}/cards`)).status, 403, key)
+      assert.equal((await get(null, `${BASE}/cards`)).status, 401)
+      hooks.fake = (text) => { if (/focus_data/.test(text)) throw Object.assign(new Error('нет столбца'), { code: '42703' }) }
+      const noSchema = await makeApp({ createDb: wrapDb })
+      assertError(await get(await asUser('viewer'), `${BASE}/cards`, { target: noSchema }), 503, 'OSP_FOCUS_UNAVAILABLE')
+    })
+  })
+
   // ── Ход задания и поиск по ключу ──────────────────────────────────────────────────────────────────────
   describe('GET /imports/:jobId и GET /imports?idempotencyKey=', () => {
     it('только своё задание: чужое (другого сотрудника и ключа API), истёкшее и несуществующее — одинаковый 404; нужно право «изменение»; не UUID и лишний параметр — 400', async () => {
