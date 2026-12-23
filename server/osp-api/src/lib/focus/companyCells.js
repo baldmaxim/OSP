@@ -86,15 +86,23 @@ export function createCtx({ limits, date1904 }) {
 }
 
 // ── Значения ячеек ──────────────────────────────────────────────────────────────────────────────────────
-// Подпись для сравнения: регистр, «ё», пробелы, латинские буквы-двойники кириллицы («Статуc» с латинской c), хвостовые «:» и «.».
+// Подпись для сравнения: регистр, «ё», пробелы, латинские буквы-двойники кириллицы («Статуc» с латинской c), хвостовые «:» и пробелы.
+// Подписи полей и заголовки столбцов короткие: сравнивается только начало ячейки, а хвост снимается циклом с конца (выражение
+// «[\s:]+$» на длинной серии двоеточий перебирало бы её квадратично).
 const LATIN_TO_CYR = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у' }
+const LABEL_MAX_CHARS = 300
 export function foldLabel(s) {
-  return normalizeLabel(s)
+  const label = normalizeLabel(String(s ?? '').trim().slice(0, LABEL_MAX_CHARS))
     .replace(/[a-z]/g, (ch) => LATIN_TO_CYR[ch] ?? ch)
-    .replace(/[\s:]+$/g, '')
+  let end = label.length
+  while (end > 0 && (label[end - 1] === ':' || label[end - 1] === ' ')) end--
+  return label.slice(0, end)
 }
 
 export const sliceChars = (s, n) => ([...s].length > n ? [...s].slice(0, n).join('').trim() : s)
+
+// Прочерк в ячейке даты или числа — «нет значения», а не нераспознанный текст.
+export const NO_VALUE = new Set(['-', '—', '–'])
 
 // Текст ячейки без усечения: чистый однострочный/многострочный текст или null (пусто, формула, ошибка, логическое).
 export function rawTextOf(cell) {
@@ -272,20 +280,41 @@ export function jsonbTextBytes(value) {
 
 // Запас под ключ reportDate, который применение дописывает в часть компании (`"reportDate": "ГГГГ-ММ-ДД", `).
 export const REPORT_DATE_SLACK = 40
-// Часть компании больше предела (контракт v2 §4 и правки по судейству §3). Сначала у самых старых дел (без даты — в первую очередь) убираются
-// инстанции и аннотации (details.truncated.caseTexts — число дел без текстов; already — убранные раньше, в прежней части); если и этого мало —
-// убираются сами самые старые дела (truncated['arbitration.<роль>'] = исходное число дел роли). Дела в списке роли идут от новых к старым.
-// details.arbitration и truncated меняются на месте. Применяют разбор (company.js) и слияние с прежней частью (reconcile.js).
-// → итоговый размер в байтах jsonb::text (больше max — не помещается и без дел).
+// ── Укладывание части компании в предел (контракт v2 §4 и правки по судейству) ──────────────────────────
+// Одна функция для разбора (company.js) и слияния с прежней частью (reconcile.js). Пока часть больше max байт jsonb::text, по очереди:
+//   1) у самых старых дел (без даты — в первую очередь) убираются инстанции и аннотации (truncated.caseTexts — число дел без текстов;
+//      already — убранные раньше, в прежней части);
+//   2) самые длинные тексты листов укорачиваются до общей длины, не меньше textFloor знаков (truncated.strings; stringsBase — число
+//      усечённых до этого шага, чтобы повторное слияние того же файла не накапливало счёт);
+//   3) убираются сами самые старые дела (truncated['arbitration.<роль>'] = исходное число дел роли; дела роли идут от новых к старым);
+//   4) только при trimLists — с конца укорачиваются самые объёмные списки (truncated.<ключ> = исходная длина).
+// details меняется на месте. → итоговый размер (без trimLists может остаться больше max — ошибку файла решает разбор).
+// Записи truncated входят в размер заранее (с запасом по числу): уложенная часть не укорачивается повторно, когда к ней подмешивают тот же
+// файл (reconcile.js).
 const CASE_TEXT_KEYS = ['instances', 'annotation']
-const CASE_TEXTS_SLACK = 64 // байт на саму запись truncated.caseTexts
-const CASE_DROP_SLACK = 128 // то же и записи truncated.arbitration.<роль>
-export function dropCaseTexts(details, max, already = 0) {
+const CASE_TEXTS_SLACK = 64
+const CASE_DROP_SLACK = 128
+const UNCUT_KEYS = new Set(['sourceUrl']) // обрезанный адрес ведёт не туда
+const AXIS_KEYS = new Set(['years', 'periods']) // оси таблиц: с конца у них — самые новые значения
+export function fitDetails(details, max, { already = 0, stringsBase = details.truncated?.strings ?? 0, textFloor = 1000, trimLists = false } = {}) {
   let size = jsonbTextBytes(details)
-  if (size <= max || !details.arbitration) return size
+  if (size <= max) return size
+  details.truncated ??= {}
+  if (details.arbitration) size = dropCaseTexts(details, max, size, already)
+  if (size > max) size = shortenTexts(details, max, size, textFloor, stringsBase)
+  if (size > max && details.arbitration) size = dropOldCases(details, max, size)
+  if (size > max && trimLists) size = trimLongestLists(details, max, size)
+  return size
+}
+
+function dropCaseTexts(details, max, size, already) {
   const cases = Object.values(details.arbitration).flat()
     .filter((c) => CASE_TEXT_KEYS.some((k) => typeof c[k] === 'string'))
     .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''))
+  if (!cases.length) return size
+  const before = details.truncated.caseTexts
+  details.truncated.caseTexts = already + cases.length
+  size = jsonbTextBytes(details)
   let dropped = 0
   for (const item of cases) {
     if (size <= max - CASE_TEXTS_SLACK) break
@@ -294,10 +323,55 @@ export function dropCaseTexts(details, max, already = 0) {
       size -= Buffer.byteLength(JSON.stringify(item[key])) - 'null'.length
       item[key] = null
     }
-    details.truncated.caseTexts = already + ++dropped
+    dropped++
   }
+  if (dropped > 0) details.truncated.caseTexts = already + dropped
+  else if (before === undefined) delete details.truncated.caseTexts
+  else details.truncated.caseTexts = before
+  return jsonbTextBytes(details)
+}
+
+// Начало строки не длиннее max единиц UTF-16, пара суррогатов не рвётся.
+function cutText(s, max) {
+  if (s.length <= max) return s
+  const code = s.charCodeAt(max - 1)
+  return s.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max).trimEnd()
+}
+
+function shortenTexts(details, max, size, floor, base) {
+  const slots = [] // { node, key, bytes } строк длиннее floor
+  const walk = (node, key) => {
+    const value = node[key]
+    if (typeof value === 'string') {
+      if (value.length > floor && !UNCUT_KEYS.has(key)) slots.push({ node, key, bytes: Buffer.byteLength(JSON.stringify(value)) })
+    } else if (value && typeof value === 'object') {
+      for (const child of Object.keys(value)) walk(value, child)
+    }
+  }
+  for (const key of Object.keys(details)) if (key !== 'warnings' && key !== 'truncated') walk(details, key)
+  if (!slots.length) return size
+  const before = details.truncated.strings ?? 0
+  details.truncated.strings = Math.max(before, base + slots.length)
   size = jsonbTextBytes(details)
-  return size <= max ? size : dropOldCases(details, max, size)
+  // Наибольшая общая длина, при которой часть помещается (двоичный поиск); не помещается и при floor — берётся floor.
+  const sizeAt = (cap) => slots.reduce((total, { node, key, bytes }) => (node[key].length <= cap
+    ? total
+    : total - bytes + Buffer.byteLength(JSON.stringify(cutText(node[key], cap)))), size)
+  let low = floor
+  let high = slots.reduce((longest, { node, key }) => Math.max(longest, node[key].length), floor)
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (sizeAt(middle) <= max) low = middle
+    else high = middle - 1
+  }
+  let shortened = 0
+  for (const { node, key } of slots) {
+    if (node[key].length <= low) continue
+    node[key] = cutText(node[key], low)
+    shortened++
+  }
+  details.truncated.strings = Math.max(before, base + shortened)
+  return jsonbTextBytes(details)
 }
 
 function dropOldCases(details, max, size) {
@@ -305,6 +379,9 @@ function dropOldCases(details, max, size) {
     .filter(([, list]) => Array.isArray(list) && list.length > 0)
     .map(([role, list]) => ({ role, list: [...list], total: list.length }))
   const tailDate = (r) => r.list[r.list.length - 1].date ?? ''
+  const marks = new Map(roles.map(({ role }) => [`arbitration.${role}`, details.truncated[`arbitration.${role}`]]))
+  for (const { role, total } of roles) details.truncated[`arbitration.${role}`] = Math.max(details.truncated[`arbitration.${role}`] ?? 0, total)
+  size = jsonbTextBytes(details)
   while (size > max - CASE_DROP_SLACK) {
     let oldest = null
     for (const r of roles) if (r.list.length > 0 && (oldest === null || tailDate(r) < tailDate(oldest))) oldest = r
@@ -312,10 +389,10 @@ function dropOldCases(details, max, size) {
     size -= jsonbTextBytes(oldest.list.pop()) + 2
   }
   for (const { role, list, total } of roles) {
-    if (list.length === total) continue
-    details.arbitration[role] = list
     const key = `arbitration.${role}`
-    details.truncated[key] = Math.max(details.truncated[key] ?? 0, total)
+    if (list.length < total) details.arbitration[role] = list
+    else if (marks.get(key) === undefined) delete details.truncated[key]
+    else details.truncated[key] = marks.get(key)
   }
   // Убранные дела в счёте «без текстов» больше не участвуют.
   if (details.truncated.caseTexts !== undefined) {
@@ -327,24 +404,57 @@ function dropOldCases(details, max, size) {
   return jsonbTextBytes(details)
 }
 
-// Столбцы листа-списка по заголовкам строки: specs — [{ key, labels, prefix }]; заголовок сворачивается foldLabel; столбец достаётся
-// первому подходящему ключу. → { cols: { key → столбец }, headerRow: номер строки } или null, если нет ни одного заголовка.
+// Списки части: верхнего уровня и вложенные на один уровень («finance.rows», «contacts.phones»); дела и замечания разбора — не здесь.
+function trimLongestLists(details, max, size) {
+  const lists = []
+  const add = (node, key, name) => {
+    const list = node[key]
+    if (!Array.isArray(list) || AXIS_KEYS.has(key)) return
+    const sizes = list.map((item) => jsonbTextBytes(item) + 2)
+    lists.push({ node, key, name, sizes, total: sizes.reduce((a, b) => a + b, 0), length: list.length })
+  }
+  for (const [key, value] of Object.entries(details)) {
+    if (key === 'warnings' || key === 'truncated' || key === 'arbitration') continue
+    if (Array.isArray(value)) add(details, key, key)
+    else if (value && typeof value === 'object') for (const child of Object.keys(value)) add(value, child, `${key}.${child}`)
+  }
+  for (;;) {
+    let longest = null
+    while (size > max) {
+      longest = lists.reduce((best, l) => (l.total > (best?.total ?? 0) ? l : best), null)
+      if (!longest) break
+      const itemSize = longest.sizes.pop()
+      longest.total -= itemSize
+      size -= itemSize
+      longest.node[longest.key] = longest.node[longest.key].slice(0, -1)
+      if (details.truncated[longest.name] === undefined) size += Buffer.byteLength(`, ${JSON.stringify(longest.name)}: ${longest.length}`)
+      details.truncated[longest.name] = Math.max(details.truncated[longest.name] ?? 0, longest.length)
+    }
+    size = jsonbTextBytes(details) // оценка выше расходится с точным размером на разделители
+    if (size <= max || !lists.some((l) => l.total > 0)) return size
+  }
+}
+
+// Столбцы листа-списка по заголовкам строки: specs — [{ key, labels, prefix }]; заголовок сворачивается foldLabel. Сначала каждому ключу
+// достаётся столбец с точно таким заголовком, затем оставшимся ключам с prefix — по началу (иначе «Дата обновления» левее «Даты» стала бы
+// датой дела); столбец достаётся одному ключу. → { cols: { key → столбец }, headerRow: номер строки } или null, если нет ни одного заголовка.
 export function findColumns(grid, specs, { maxRow = 15 } = {}) {
   for (const row of grid.rows) {
     if (row.n > maxRow) break
+    const labels = [...row.cells] // подпись ячейки считается один раз
+      .filter(([, cell]) => cell.kind === 'text' || cell.kind === 'number')
+      .map(([col, cell]) => [col, foldLabel(cell.text)])
     const cols = {}
     const used = new Set()
-    for (const spec of specs) {
-      for (const [col, cell] of row.cells) {
-        if (used.has(col) || (cell.kind !== 'text' && cell.kind !== 'number')) continue
-        const label = foldLabel(cell.text)
-        if (spec.labels.some((l) => (spec.prefix ? label.startsWith(l) : label === l))) {
-          cols[spec.key] = col
-          used.add(col)
-          break
-        }
-      }
+    const take = (spec, fits) => {
+      if (cols[spec.key] !== undefined) return
+      const found = labels.find(([col, label]) => !used.has(col) && spec.labels.some((l) => fits(label, l)))
+      if (!found) return
+      cols[spec.key] = found[0]
+      used.add(found[0])
     }
+    for (const spec of specs) take(spec, (label, l) => label === l)
+    for (const spec of specs) if (spec.prefix) take(spec, (label, l) => label.startsWith(l))
     if (Object.keys(cols).length >= 2) return { cols, headerRow: row.n }
   }
   return null

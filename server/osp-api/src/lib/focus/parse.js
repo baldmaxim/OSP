@@ -6,8 +6,8 @@
 // нет его, есть «Сводка и история» — детальная выгрузка одной компании (kind: 'company', одна строка, company.js); иначе sheet_missing.
 // Строка реестра: { row, inn, innRaw, kpp, ogrn, name, fullName, values, present, errors, warnings, details }. present — какие поля
 // стандартного блока есть в файле («company.status», «checks», «finance.year», «arbitration.defendant.count», …): у выгрузки без столбца
-// значение из values не означает «пусто». errors — только ИНН, КПП, ОГРН
-// (такая строка пропускается); warnings — нераспознанные значения прочих столбцов (поле пусто, компания сохраняется); details — часть
+// значение из values не означает «пусто»; поле с нечитаемым значением (и его группа) из present строки убирается. errors — только ИНН,
+// КПП, ОГРН (такая строка пропускается); warnings — нераспознанные значения прочих столбцов (поле пусто, компания сохраняется); details — часть
 // «registry» расширенных сведений (без reportDate): ключ есть, только если столбец есть в файле. unknownColumns — заголовки, которых разбор
 // не знает (данные не читаются). unknownColumns и row.warnings есть только у реестра.
 // options: limits, detailsLimits и reportDate (дата отчёта «ГГГГ-ММ-ДД»; нужна детальной выгрузке для окна арбитража).
@@ -39,6 +39,14 @@ const DETAIL_GROUPS = {
   customerContracts: ['amountRub', 'count'],
   customerPurchases: ['amountRub', 'count'],
 }
+// Связанные поля стандартного блока: нечитаемое значение одного делает неизвестной всю группу (остальные пути — по одному).
+const PRESENT_GROUPS = [
+  ['finance.year', 'finance.revenue', 'finance.netProfit', 'finance.balance'],
+  ['arbitration.defendant.count', 'arbitration.defendant.amount'],
+  ['arbitration.plaintiff.count', 'arbitration.plaintiff.amount'],
+  ['enforcement.count', 'enforcement.amount'],
+  ['company.okvedCode', 'company.okvedName'],
+]
 // Виды полей, пустое значение которых — пустой список.
 const LIST_KINDS = new Set(['checks', 'relations', 'lines', 'addresses'])
 const emptyValueOf = (kind) => (LIST_KINDS.has(kind) ? [] : null)
@@ -193,6 +201,7 @@ function buildRow(rowNumber, cells, plan, present, ctx) {
   const out = { row: rowNumber, inn: null, innRaw: null, kpp: null, ogrn: null, name: null, fullName: null, values, present, errors, warnings: notes }
   const text = createCtx({ limits: ctx.detailsLimits, date1904: ctx.date1904 })
   const details = { data: {}, ctx: text }
+  const unread = new Set() // пути стандартного блока с нечитаемым значением
   let blank = true
   for (const { field, col } of plan) {
     const cell = cells.get(col) ?? { kind: 'empty', text: '', style: null }
@@ -223,6 +232,10 @@ function buildRow(rowNumber, cells, plan, present, ctx) {
       }
     }
     const { value } = result
+    if (failed && field.path) {
+      const path = field.path.join('.')
+      for (const member of PRESENT_GROUPS.find((group) => group.includes(path)) ?? [path]) unread.add(member)
+    }
     if (field.detail) setDetail(details, field, value)
     switch (field.id) {
       case 'inn':
@@ -243,6 +256,7 @@ function buildRow(rowNumber, cells, plan, present, ctx) {
     }
   }
   if (blank) return null
+  if (unread.size) out.present = present.filter((path) => !unread.has(path))
   details.data.warnings = text.warnings()
   details.data.truncated = text.truncated
   fitRegistry(details.data, text, ctx.detailsLimits.registryBytes)

@@ -998,10 +998,10 @@
    }
   ],
   "finance": {
-   "year": null,
-   "revenue": null,
-   "netProfit": null,
-   "balance": null
+   "year": 1999,
+   "revenue": "7100013000",
+   "netProfit": "7100014000",
+   "balance": "7100012000"
   },
   "arbitration": {
    "defendant": {

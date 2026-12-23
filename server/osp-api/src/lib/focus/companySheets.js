@@ -3,8 +3,8 @@
 // потоков §3); непонятное пропускает с предупреждением без значений ячеек. Любой лист может отсутствовать — это решает company.js.
 import { INVALID, moneyValue } from './values.js'
 import {
-  dateOf, findColumns, foldLabel, httpsUrl, longTextOf, numberOf, parseCaseParties, periodOf, rawTextOf, rublesOf, sliceChars, sumRubles,
-  textOf, yearBefore, yearOf,
+  NO_VALUE, dateOf, findColumns, foldLabel, httpsUrl, longTextOf, numberOf, parseCaseParties, periodOf, rawTextOf, rublesOf, sliceChars,
+  sumRubles, textOf, yearBefore, yearOf,
 } from './companyCells.js'
 
 const cellsOf = (row, col) => row.cells.get(col) ?? null
@@ -32,7 +32,6 @@ function checkHeader(grid, ctx, specs, found) {
 const FORM_ROW = /^форма\s*№?\s*(\d+)/
 const FNS_ROW = /^(доходы|расходы) по данным фнс за (\d{4}) год/
 const DETAIL_FORMS = new Set([1, 2, 3, 4, 6])
-const NO_VALUE = new Set(['-', '—', '–'])
 // Показатели стандартного блока «Финансы»: форма, код и поле; значение тыс. руб → рубли строкой без чисел с плавающей точкой (moneyValue).
 const STANDARD = [{ form: 1, code: '1600', field: 'balance' }, { form: 2, code: '2110', field: 'revenue' }, { form: 2, code: '2400', field: 'netProfit' }]
 
@@ -240,7 +239,7 @@ export function parseTaxBurden(grid, ctx) {
 // ── Арбитраж ────────────────────────────────────────────────────────────────────────────────────────────
 // Заголовки сумм и дат сверяются по началу («Начальная сумма иска, руб.»).
 const CASE_COLUMNS = [
-  { key: 'date', title: 'Дата', labels: ['дата'], prefix: true },
+  { key: 'date', title: 'Дата', labels: ['дата', 'дата дела'], prefix: true },
   { key: 'number', title: 'Номер', labels: ['номер'] },
   { key: 'category', title: 'Категория', labels: ['категория'] },
   { key: 'amount', title: 'Начальная сумма иска', labels: ['начальная сумма иска'], prefix: true },
@@ -257,9 +256,10 @@ const PARTY_KEYS = ['plaintiffs', 'defendants', 'thirdParties', 'interestedParti
 const TEXT_KEYS = ['instances', 'annotation']
 
 // Дела одной роли (лист «Арбитраж – истец» / «Арбитраж – ответчик»). Стороны — списками участников, инстанции и аннотация — текстом с
-// переносами; ключ стороны или текста есть у дела, только если столбец есть на листе.
-// → { cases: [{ date, number, category, amountRub, status, plaintiffs?, …, annotation?, amountText }] (все дела листа, новые сверху) } или
-// null, если заголовок не распознан.
+// переносами; ключ стороны или текста есть у дела, только если столбец есть на листе. Нераспознанные дата и сумма («в марте 2025») не
+// теряются: они в note дела. Строка пропускается, только если пусты все ячейки распознанных столбцов (и это не сноска «*…»).
+// → { cases: [{ date, number, category, amountRub, status, plaintiffs?, …, annotation?, note?, amountText }] (все дела листа, новые сверху) }
+// или null, если заголовок не распознан.
 export function parseArbitrationSheet(grid, ctx, role) {
   const found = findColumns(grid, CASE_COLUMNS)
   if (!found || found.cols.date === undefined) {
@@ -269,27 +269,17 @@ export function parseArbitrationSheet(grid, ctx, role) {
   checkHeader(grid, ctx, CASE_COLUMNS, found)
   const { cols, headerRow } = found
   const cases = []
+  const money = (cell) => { const v = rublesOf(cell); return v === INVALID ? null : v }
   for (const row of grid.rows) {
-    if (row.n <= headerRow) continue
-    const date = dateOf(cellsOf(row, cols.date), ctx)
-    const number = cols.number === undefined ? null : textOf(cellsOf(row, cols.number), ctx)
-    if (date === null && cellsOf(row, cols.date)) ctx.warn(`Арбитраж (${role}): не распознана дата дела`)
-    if (date === null && number === null) continue
-    let amount = null
-    if (cols.amount !== undefined) {
-      amount = rublesOf(cellsOf(row, cols.amount))
-      if (amount === INVALID) { ctx.warn(`Арбитраж (${role}): сумма иска не распознана`); amount = null }
-    }
-    const item = {
-      date,
-      number,
-      category: cols.category === undefined ? null : textOf(cellsOf(row, cols.category), ctx),
-      amountRub: amount === null ? null : Number(amount),
-      status: cols.status === undefined ? null : textOf(cellsOf(row, cols.status), ctx),
-    }
-    for (const key of PARTY_KEYS) if (cols[key] !== undefined) item[key] = parseCaseParties(cellsOf(row, cols[key]), ctx)
-    for (const key of TEXT_KEYS) if (cols[key] !== undefined) item[key] = longTextOf(cellsOf(row, cols[key]), ctx)
-    item.amountText = amount
+    if (row.n <= headerRow || isEmptyCaseRow(row, cols)) continue
+    const r = rowReader(grid, ctx, found, row)
+    const date = r.date('date')
+    const number = r.t('number')
+    const amount = r.value('amount', money)
+    const item = { date, number, category: r.t('category'), amountRub: amount === null ? null : Number(amount), status: r.t('status') }
+    for (const key of PARTY_KEYS) if (r.has(key)) item[key] = parseCaseParties(cellsOf(row, cols[key]), ctx)
+    for (const key of TEXT_KEYS) if (r.has(key)) item[key] = r.long(key)
+    r.noted(item).amountText = amount
     cases.push(item)
   }
   // Новые сверху; дела без даты — в конце; порядок равных сохраняется.
@@ -300,6 +290,14 @@ export function parseArbitrationSheet(grid, ctx, role) {
     return a.date < b.date ? 1 : -1
   }).map(([c]) => c)
   return { cases: sorted }
+}
+
+// Пусты все ячейки распознанных столбцов (формула и ошибка — не пустота) либо заполнена одна, и это сноска «*…».
+function isEmptyCaseRow(row, cols) {
+  const filled = Object.values(cols)
+    .map((col) => cellsOf(row, col))
+    .filter((cell) => cell && !((cell.kind === 'text' || cell.kind === 'number') && rawTextOf(cell) === null))
+  return filled.length === 0 || (filled.length === 1 && Boolean(rawTextOf(filled[0])?.startsWith('*')))
 }
 
 // Дела за 12 месяцев до даты отчёта: (дата отчёта − 12 месяцев, дата отчёта] по дате дела. Дела без даты и позже даты отчёта не считаются.
@@ -343,11 +341,16 @@ function rowReader(grid, ctx, found, row) {
     long: (key) => longTextOf(cell(key), ctx),
     date: (key) => typed(grid, ctx, found, row, key, (c) => dateOf(c, ctx), notes),
     number: (key) => typed(grid, ctx, found, row, key, numberOf, notes),
+    value: (key, read) => typed(grid, ctx, found, row, key, read, notes),
     has: (key) => found.cols[key] !== undefined,
-    // Элемент листа; без единого значения — null. Ключ note есть, только когда есть нераспознанное.
-    done(item) {
+    // Ключ note есть, только когда есть нераспознанное.
+    noted(item) {
       if (notes.length) item.note = ctx.clip(notes.join('\n'), ctx.limits.longChars)
-      return Object.values(item).every((v) => v === null) ? null : item
+      return item
+    },
+    // Элемент листа; без единого значения — null.
+    done(item) {
+      return Object.values(this.noted(item)).every((v) => v === null) ? null : item
     },
   }
 }
