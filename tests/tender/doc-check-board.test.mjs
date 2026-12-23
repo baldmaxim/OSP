@@ -27,9 +27,9 @@ const day = (n) => {
 }
 
 describe('Заявки на проверку ДП/ДС: правила без браузера', () => {
-  it('колонки: как на прежней доске, без «Сводки по ДП» и «Проверки документов» (10.11.2026)', () => {
+  it('колонки: как на прежней доске, без «Сводки по ДП» и «Проверки документов» (10.11.2026); «Нет визы ИВ» — самая левая (22.12.2026)', () => {
     const labels = [
-      'Новые заявки', 'В работе', 'Выгрузка по ЭДО', 'Загрузка в Signal и Orix', 'Загрузка в 1С', 'Завершено',
+      'Нет визы ИВ', 'Новые заявки', 'В работе', 'Выгрузка по ЭДО', 'Загрузка в Signal и Orix', 'Загрузка в 1С', 'Завершено',
       'Ожидаем скан ДП/ДС, подписанного в бумажном виде',
     ]
     assert.deepEqual(boardColumns(true).map(c => c.label), labels)
@@ -178,7 +178,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.ok(!titles.some((t) => /Проверка документов|налогов/.test(t)), titles.join())
       // Архивная и удалённая — не на доске.
       assert.deepEqual(await counts(page), {
-        new: 1, in_progress: 2, edo: 0, signal: 0, accounting: 0, done: 2, awaiting_scan: 1, legacy: 1,
+        no_iv_visa: 0, new: 1, in_progress: 2, edo: 0, signal: 0, accounting: 0, done: 2, awaiting_scan: 1, legacy: 1,
       })
       assert.equal(await page.locator('.dc-column[data-status="summary"], .dc-column[data-status="tax_clause"], .dc-card-status').count(), 0)
       // В колонку чужого статуса не добавляют и не бросают.
@@ -264,6 +264,60 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
         ['dcr-3', 'status_changed', 'status', 'in_progress'],
         ['dcr-1', 'status_changed', 'status', 'accounting'],
       ])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Нет визы ИВ» — самая левая колонка; «Скрыть «Нет визы ИВ»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
+    const { page, errors, close } = await openPage()
+    try {
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
+      assert.equal(await page.locator('.dc-column-title').first().textContent(), 'Нет визы ИВ')
+      assert.equal(await column(page, 'no_iv_visa').getAttribute('data-droppable'), 'true')
+      assert.equal(await column(page, 'no_iv_visa').locator('.dc-column-add').count(), 1)
+      // Перенос из меню карточки — как в любую колонку; в базу — новый статус.
+      await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
+      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Нет визы ИВ' }).click()
+      await column(page, 'no_iv_visa').locator('.dc-card[data-id="dcr-1"]').waitFor()
+      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-1').status === 'no_iv_visa')
+
+      const toggle = page.locator('.dc-toolbar .dc-hide-col')
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ»')
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ» (1)')
+      assert.equal(await column(page, 'no_iv_visa').count(), 0)
+      assert.equal(await page.locator('.dc-card[data-id="dcr-1"]').count(), 0)
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'new')
+      // Реестр — тоже без её заявок; остальные на месте.
+      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.locator('.dc-table').waitFor()
+      assert.equal(await page.locator('tr[data-dc-open="dcr-1"]').count(), 0)
+      assert.equal(await page.locator('tr[data-dc-open="dcr-2"]').count(), 1)
+      await page.getByRole('tab', { name: 'Доска' }).click()
+      await page.locator('.dc-board').waitFor()
+
+      // После обновления страницы — так же скрыта; «Сбросить» снимает поиск, но не скрытие.
+      await page.reload()
+      await page.locator('.dc-board').waitFor({ timeout: 120000 })
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(await column(page, 'no_iv_visa').count(), 0)
+      await page.locator('.dc-search').fill('Подрядчик')
+      await page.locator('.dc-toolbar .dc-reset').click()
+      assert.equal(await page.locator('.dc-search').inputValue(), '')
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(await column(page, 'no_iv_visa').count(), 0)
+
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
+      // Стенд после обновления страницы засевает базу заново: в колонке — то, что в базе стенда.
+      assert.deepEqual(await cardsIn(page, 'no_iv_visa'),
+        await page.evaluate(() => window.__fakeDb.doc_check_requests.filter((r) => r.status === 'no_iv_visa' && !r.deleted_at && !r.archived_at).map((r) => r.id)))
+      assert.equal(await page.evaluate(() => localStorage.getItem('docCheckHideNoIvVisa')), 'false')
       assert.deepEqual(errors, [])
     } finally {
       await close()

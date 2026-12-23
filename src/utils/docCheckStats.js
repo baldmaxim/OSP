@@ -9,7 +9,8 @@
 //
 // События во времени — журнал заявки (doc_check_request_audit_log, event_type = status_changed, пишет страница при переносе):
 //  • создана — created_at;
-//  • взята в работу — первая смена статуса не на «Новые заявки»;
+//  • взята в работу — первая смена статуса не на «Новые заявки» и не на «Нет визы ИВ» (колонка левее «Новых», 22.12.2026:
+//    заявка ждёт визы, в работу её ещё не взяли);
 //  • завершена — последний перенос в «Завершено» у заявки, которая и сейчас там. Заявка «Завершено» без такой записи
 //    (перенесли до журнала, загрузили с прежней доски) в «завершено за период» не входит, но в «Завершено сейчас» — да.
 //
@@ -17,7 +18,7 @@
 // бывает несколько — в разрезе по исполнителям она у каждого.
 //
 // Периоды и столбцы графика — как в статистике КП и заявок на ДС (utils/kpStats.js).
-import { CLOSED_DOC_CHECK_STATUSES, DOC_CHECK_STATUSES, shownAssigneeIds } from './docCheckHelpers.js'
+import { CLOSED_DOC_CHECK_STATUSES, DOC_CHECK_STATUSES, NO_IV_VISA, shownAssigneeIds } from './docCheckHelpers.js'
 import { KP_PERIODS, bucketStart, makeBuckets, median, periodStarts } from './kpStats.js'
 
 export const DOC_CHECK_STAT_STATUSES = DOC_CHECK_STATUSES.map(s => s.value)
@@ -52,7 +53,7 @@ export function docCheckStatusTimes(statusEvents) {
     const status = jsonText(e.new_value)
     if (t == null || !status) continue
     const cur = out.get(e.request_id) || { taken: null, done: null, last: null }
-    if (status !== 'new' && (cur.taken == null || t < cur.taken)) cur.taken = t
+    if (status !== 'new' && status !== NO_IV_VISA && (cur.taken == null || t < cur.taken)) cur.taken = t
     if (status === 'done' && (cur.done == null || t > cur.done)) cur.done = t
     if (cur.last == null || t > cur.last) cur.last = t
     out.set(e.request_id, cur)

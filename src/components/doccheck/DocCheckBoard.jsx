@@ -56,8 +56,10 @@ const placeOf = (byColumn, status, id) => {
 }
 
 // addOnly — колонка, куда может добавлять тот, у кого нет права правки, а есть право создания (20270102: только «Новые заявки»).
+// hiddenStatuses — колонки, скрытые кнопкой над доской («Скрыть «Нет визы ИВ»», 22.12.2026): ни колонки, ни её заявок (страница
+// их и так не передаёт); перенести заявку туда меню карточки по-прежнему может.
 function DocCheckBoard({
-  requests, employees, canEdit, addOnly = null, hasBoardFields,
+  requests, employees, canEdit, addOnly = null, hasBoardFields, hiddenStatuses = EMPTY,
   onOpen, onMove, onAdd, onToggleDone, onCardAction, onArchiveDone,
 }) {
   // { id, origin: { column, beforeId }, target: { column, beforeId } | null }
@@ -77,9 +79,10 @@ function DocCheckBoard({
 
   // Раскладка считается заново только при новых заявках: перетаскивание меняет лишь подсветку.
   const { byColumn, allColumns } = useMemo(() => {
-    const columns = boardColumns(hasBoardFields)
+    const columns = boardColumns(hasBoardFields).filter(c => !hiddenStatuses.includes(c.value))
     const map = new Map(columns.map(c => [c.value, []]))
     for (const r of requests) {
+      if (hiddenStatuses.includes(r.status)) continue
       // Статус вне справочника (убранная колонка, ручная правка в БД) не должен
       // прятать заявку — заводим для него колонку на лету.
       if (!map.has(r.status)) map.set(r.status, [])
@@ -91,7 +94,7 @@ function DocCheckBoard({
       byColumn: map,
       allColumns: [...columns, ...extra.map(extraColumn)],
     }
-  }, [requests, hasBoardFields, sorts])
+  }, [requests, hasBoardFields, sorts, hiddenStatuses])
 
   // Пока несут карточку, заявки могли перечитаться: бросок решается по свежим данным.
   const latest = useRef(null)

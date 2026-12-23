@@ -218,7 +218,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
 
   it('словари: тип и этап заявки, вид записи — перечни базы (CHECK миграций) и ТЗ; значения схем — enum', () => {
     const type = literals(read('migration', 'yandex', '20270219_doc_check_dp_conclusion.sql'), /doc_type IN \(([^)]*)\)\)/)
-    const status = literals(read('migration', 'yandex', '20270202_doc_check_tax_clause_remove.sql'), /doc_check_requests_status_check\s+CHECK \(status IN \(([^)]*)\)\)/)
+    const status = literals(read('migration', 'yandex', '20270407_doc_check_no_iv_visa.sql'), /doc_check_requests_status_check\s+CHECK \(status IN \(([^)]*)\)\)/)
     const record = literals(read('supabase', 'migrations', '20260906_contract_amendments.sql'), /record_type\s+IN\s+\(([^)]*)\)/i)
     const priority = literals(read('migration', 'yandex', '20261113_doc_check_board.sql'), /priority IS NULL OR priority IN \(([^)]*)\)/)
     assert.deepEqual(REQUEST_TYPES, type, 'перечень в тестах пакетов = CHECK базы')
@@ -230,7 +230,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     }
     assert.deepEqual(sorted(dictionary('Priority')), sorted(priority))
     // Этапы доски и типы — по ТЗ, раздел 2.
-    assert.deepEqual(components.schemas.RequestStatus.enum, ['new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan'])
+    assert.deepEqual(components.schemas.RequestStatus.enum, ['no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan'])
     assert.deepEqual(components.schemas.RequestType.enum, ['dp', 'ds', 'dp_conclusion'])
   })
 

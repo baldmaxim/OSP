@@ -21,11 +21,11 @@ import { FilterChip, Limited, PeriodMatrix, QueueItem, fmtDate, num } from './Re
 
 // Цвета колонок — как полосы колонок доски (DocCheckRequestsPage.css, .dcs-*).
 const STATUS_COLOR = {
-  new: '#64748b', in_progress: '#f59e0b', edo: '#0ea5e9', signal: '#8b5cf6', accounting: '#ec4899', done: '#16a34a', awaiting_scan: '#b45309',
+  no_iv_visa: '#dc2626', new: '#64748b', in_progress: '#f59e0b', edo: '#0ea5e9', signal: '#8b5cf6', accounting: '#ec4899', done: '#16a34a', awaiting_scan: '#b45309',
 }
 // Короткие подписи колонок для таблиц; полные — в подсказке.
 const STATUS_SHORT = {
-  new: 'Новые', in_progress: 'В работе', edo: 'ЭДО', signal: 'Signal и Orix', accounting: '1С', done: 'Завершено', awaiting_scan: 'Скан',
+  no_iv_visa: 'Нет визы ИВ', new: 'Новые', in_progress: 'В работе', edo: 'ЭДО', signal: 'Signal и Orix', accounting: '1С', done: 'Завершено', awaiting_scan: 'Скан',
 }
 // Подписи легенды кольца: полное «Ожидаем скан ДП/ДС, подписанного в бумажном виде» в узкой карточке шло в пять строк.
 const STATUS_LEGEND = { ...STATUS_SHORT, new: 'Новые заявки', awaiting_scan: 'Ожидаем скан' }

@@ -845,8 +845,9 @@ components:
     RequestStatus:
       type: string
       description: Этап доски
-      enum: [new, in_progress, edo, signal, accounting, done, awaiting_scan]
+      enum: [no_iv_visa, new, in_progress, edo, signal, accounting, done, awaiting_scan]
       x-dictionary:
+        - { value: no_iv_visa, title: Нет визы ИВ }
         - { value: new, title: Новые заявки }
         - { value: in_progress, title: В работе }
         - { value: edo, title: Выгрузка по ЭДО }

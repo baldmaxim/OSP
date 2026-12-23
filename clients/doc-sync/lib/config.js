@@ -30,7 +30,7 @@ export const DEFAULT_API_BASE = 'https://tender.su10.ru/api/doc-review/v1'
 export const DEFAULT_ROOT = 'D:\\!Все объекты\\8. Проверка документов'
 export const MAX_DOWNLOADS = 4
 // Этапы доски (ТЗ, раздел 2).
-export const BOARD_STATUSES = ['new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
+export const BOARD_STATUSES = ['no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
 export const AI_TRIGGERS = ['files', 'messages', 'card', 'history']
 
 export const defaultConfig = () => ({
