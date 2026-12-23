@@ -16,6 +16,8 @@ import { ROOT, skipReason, psqlAt } from '../db/lib/stand.mjs'
 import { startFocusBaseStand } from '../db/lib/focus-stand.mjs'
 import { COMPANY_INN, companyFields, fakeInn10, fakeOgrn13, focusBook, focusCompanyBook, num, text } from './lib/focus-xlsx-builder.mjs'
 import { fileRow, parsedBook } from './lib/focus-rows.mjs'
+import { FOCUS_BLOCK_PATHS } from '../../server/osp-api/src/lib/focus/focusData.js'
+import { mergeRegistryPart } from '../../server/osp-api/src/lib/focus/reconcile.js'
 // Имя защиты — текущее (GUARD_CAPABILITY): приём и воркер ищут в границе именно его (при повышении версии тест не отстаёт).
 import { GUARD_CAPABILITY as GUARD } from '../../server/osp-api/src/lib/dbProtectedColumns.js'
 
@@ -2113,11 +2115,69 @@ describe('очередь и воркер «Контур.Фокус» на нас
       assert.deepEqual(await details(card.id), { version: 2, reportDate: null, registry: { ...registryPart(), reportDate: DATE } })
       const { otherInfo, ...less } = registryPart({ sites: ['example.invalid'] })
       await registry(ctx, card.inn, { date: NEWER, details: less })
-      assert.deepEqual((await details(card.id)).registry, { ...registryPart({ sites: ['example.invalid'] }), reportDate: NEWER }, 'слияние неглубокое: прежний ключ остался')
+      assert.deepEqual((await details(card.id)).registry, { ...registryPart({ sites: ['example.invalid'] }), reportDate: NEWER, keptDates: { otherInfo: DATE } },
+        'слияние неглубокое: прежний ключ остался со своей датой')
       // Ключ есть в новом файле с пустой ячейкой — прежнее значение заменяется на «нет данных».
       await registry(ctx, card.inn, { date: '2026-12-12', details: registryPart({ enforcement: { count: null, amount: null }, otherInfo: null }) })
       const last = (await details(card.id)).registry
       assert.deepEqual([last.enforcement, last.otherInfo, last.sites], [{ count: null, amount: null }, null, ['example.invalid']])
+      assert.deepEqual(last.keptDates, { sites: NEWER }, 'пришедший ключ из keptDates выбыл, не пришедший — получил дату прежней части')
+    })
+
+    it('даты и отметки усечения перенесённых ключей реестра: SQL даёт то же, что mergeRegistryPart; подтверждение той же датой записывается', async () => {
+      const ctx = makeFocus()
+      const card = await seedCard()
+      const files = [
+        [OLDER, registryPart({ sites: ['a.invalid'], shares: ['доля'], truncated: { sites: 600, 'sites.x': 3, shares: 120 } })],
+        [DATE, { shares: ['новая'], warnings: [], truncated: {} }],
+        [NEWER, { notes: 'есть', warnings: [], truncated: {} }],
+      ]
+      let expected = null
+      for (const [date, part] of files) {
+        const { job } = await registry(ctx, card.inn, { date, details: part })
+        assert.equal(job.status, 'succeeded')
+        expected = mergeRegistryPart(expected, { ...part, reportDate: date })
+        assert.deepEqual((await details(card.id)).registry, expected, date)
+      }
+      assert.deepEqual(expected.keptDates, { enforcement: OLDER, otherInfo: OLDER, supplierContracts: OLDER, sites: OLDER, shares: DATE })
+      assert.deepEqual(expected.truncated, { sites: 600, 'sites.x': 3 })
+      // Та же дата, значение то же, но ключ был перенесён со старой датой: файл его подтверждает — запись; повтор — без изменений.
+      const confirm = { notes: 'есть', sites: ['a.invalid'], warnings: [], truncated: {} }
+      const first = await registry(ctx, card.inn, { date: NEWER, details: confirm })
+      assert.equal(first.job.result.detailsUpdated, 1)
+      const stored = (await details(card.id)).registry
+      assert.deepEqual(stored, mergeRegistryPart(expected, { ...confirm, reportDate: NEWER }))
+      assert.equal('sites' in stored.keptDates, false)
+      assert.equal('truncated' in stored && 'sites' in stored.truncated, false, 'ключ пришёл из файла — прежняя отметка не нужна')
+      const repeat = await registry(ctx, card.inn, { date: NEWER, details: confirm })
+      assert.deepEqual([repeat.job.result.unchanged, repeat.job.result.detailsUpdated], [1, undefined])
+    })
+
+    it('карточка компании поверх реестра и наоборот: в focus_data остаётся то, чего в файле нет (row.present), с отметками kept и keptFrom', async () => {
+      const companyPaths = FOCUS_BLOCK_PATHS.filter((p) => p !== 'company.otherInfo' && !p.startsWith('enforcement.'))
+      const regOver = { present: [...FOCUS_BLOCK_PATHS], values: { enforcement: { count: 3, amount: '500.25' }, company: { otherInfo: 'Выдуманная другая информация', staff: 12 } } }
+      const compOver = (present = companyPaths, staff = 77) => ({ present, values: { ...companyValues, company: { otherInfo: null, staff } } })
+      for (const date of [NEWER, DATE]) {
+        const ctx = makeFocus()
+        const card = await seedCard()
+        await registry(ctx, card.inn, { over: regOver })
+        const comp = await company(ctx, card.inn, { date, over: compOver() })
+        assert.deepEqual([comp.job.status, comp.job.result.updated], ['succeeded', 1])
+        const { focus_data: data } = await cardRow(card.id)
+        assert.deepEqual([data.enforcement, data.company.otherInfo, data.company.staff], [{ count: 3, amount: '500.25' }, 'Выдуманная другая информация', 77])
+        assert.deepEqual([data.source.kind, data.source.kept, data.source.keptFrom], ['company', ['company.otherInfo', 'enforcement.count', 'enforcement.amount'], DATE])
+        const repeat = await company(ctx, card.inn, { date, over: compOver() })
+        assert.deepEqual([repeat.job.result.unchanged, repeat.job.result.updated], [1, 0])
+      }
+      // Реестр без столбца численности поверх карточки компании.
+      const ctx = makeFocus()
+      const card = await seedCard()
+      await company(ctx, card.inn, { over: compOver() })
+      await registry(ctx, card.inn, {
+        date: NEWER, over: { present: FOCUS_BLOCK_PATHS.filter((p) => p !== 'company.staff'), values: { ...regOver.values, company: { otherInfo: null, staff: null } } },
+      })
+      const { focus_data: data } = await cardRow(card.id)
+      assert.deepEqual([data.source.kind, data.company.staff, data.source.kept, data.source.keptFrom], ['registry', 77, ['company.staff'], undefined])
     })
 
     for (const [relation, second] of [['старше', OLDER], ['той же даты', DATE], ['новее', NEWER]]) {

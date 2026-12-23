@@ -181,7 +181,9 @@ describe('пакетный UPDATE карточек: без расширенны�
 
   it('реестр: пишется только ключ registry неглубоким слиянием; записи не было — версия 2 без даты карточки компании; inn и kpp в SET нет', () => {
     for (const sql of [updateCardsSql('registry'), updateDetailsSql('registry')]) {
-      assert.match(sql, /coalesce\(c\.focus_details, '\{"version": 2, "reportDate": null\}'::jsonb\) \|\| jsonb_build_object\('registry', coalesce\(c\.focus_details -> 'registry', '\{\}'::jsonb\) \|\| u\.focus_details::jsonb\)/)
+      assert.match(sql, /coalesce\(c\.focus_details, '\{"version": 2, "reportDate": null\}'::jsonb\) \|\| jsonb_build_object\('registry', \(select \(p\.prev - 'keptDates'\) \|\| p\.next/)
+      assert.match(sql, /coalesce\(c\.focus_details -> 'registry', '\{\}'::jsonb\) as prev, u\.focus_details::jsonb as next/)
+      assert.match(sql, /array\['reportDate', 'keptDates', 'warnings', 'truncated'\]/)
       assert.match(sql, /case when u\.focus_details is null then c\.focus_details/)
       assert.doesNotMatch(setOf(sql), /\b(inn|kpp)\b|jsonb_strip_nulls/)
     }
