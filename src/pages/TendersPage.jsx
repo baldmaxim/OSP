@@ -112,6 +112,7 @@ import '../components/TendersRegistryPolish.css'
 // Общий рабочий стиль разделов (docs/UI_GUIDELINES.md) — после стилей страницы.
 import '../styles/fonts.css'
 import '../styles/workUi.css'
+import { LoadingState } from '../shared/ui/loading-state'
 
 // Сколько копить события по участникам, прежде чем перечитать счётчики затронутых тендеров.
 const COUNTS_LIVE_DELAY_MS = 1500
@@ -3429,7 +3430,7 @@ ${ATTACHMENT_BLOCK}
   // Ранний выход по загрузке — ПОСЛЕ всех хуков: React требует одинакового
   // порядка вызовов на каждом рендере.
   if (loading) {
-    return <div className="loading">Загрузка...</div>
+    return <LoadingState label="Загружаем записи…" />
   }
 
   // Порядок статусов для сортировки в выгрузке реестра (та же логика, что в таблице).

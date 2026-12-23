@@ -18,6 +18,7 @@ const COMPONENTS = {
   'notice': 'Notice',
   'field-list': 'FieldList',
   'dialog': 'Dialog',
+  'loading-state': 'LoadingState',
 }
 const readLayerFiles = (exts) => {
   const out = []
@@ -183,6 +184,38 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
     return { page, context, errors, close: () => context.close().catch(() => {}) }
   }
   const section = (page, width) => page.locator(`[data-width="${width}"]`)
+
+  it('индикатор загрузки над подписью виден в обеих темах и учитывает настройку движения', async () => {
+    const { page, errors, close } = await open({ viewport: { width: 390, height: 844 } })
+    try {
+      const state = page.locator('[data-stand-block="loading-state"]').getByRole('status')
+      const spinner = state.locator('.sh-loading-state__spinner')
+      const label = state.getByText('Загружаем записи…', { exact: true })
+      assert.ok(await label.isVisible())
+      assert.equal(await spinner.getAttribute('aria-hidden'), 'true')
+
+      const style = () => spinner.evaluate((element) => {
+        const css = getComputedStyle(element)
+        return { accent: css.borderTopColor, track: css.borderRightColor, animation: css.animationName }
+      })
+      const ringBox = await spinner.boundingBox()
+      const labelBox = await label.boundingBox()
+      assert.ok(ringBox.y + ringBox.height < labelBox.y)
+      assert.ok(Math.abs(ringBox.x + ringBox.width / 2 - labelBox.x - labelBox.width / 2) < 1)
+      const light = await style()
+      assert.notEqual(light.accent, light.track)
+      assert.equal(light.animation, 'sh-loading-state-spin')
+
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark' })
+      const dark = await style()
+      assert.notEqual(dark.accent, light.accent)
+      assert.notEqual(dark.accent, dark.track)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      assert.equal((await style()).animation, 'none')
+      assert.ok(await spinner.isVisible())
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 
   it('список: в обёртке 35.9rem чипы под названием, стрелка в первой строке; в 36.1rem — в строке; с 1234 нет обрезки и выхода за край', async () => {
     const { page, errors, close } = await open()

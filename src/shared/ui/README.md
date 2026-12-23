@@ -6,6 +6,7 @@
 Состав: `count-chip/CountChip` (чип «число + подпись»), `link-banner/LinkBanner` (баннер-ссылка),
 `link-list/LinkList` + `LinkListItem` (карточка-список ссылок), `blueprint-decor/BlueprintDecor` (декор «калька»: сетка и встроенный рисунок),
 `notice/Notice` (уведомление), `field-list/FieldList` (список полей), `dialog/Dialog` (модальное окно),
+`loading-state/LoadingState` (состояние загрузки),
 `tokens.css` (токены слоя). Стенд для проверки вида — `tests/tender/ui/shared-ui-stand.jsx` (адрес `/__shared-ui`),
 тест — `tests/tender/shared-ui.test.mjs`. Чип контакта — `contact-chip/ContactChip` (см. ниже).
 
@@ -70,6 +71,12 @@
   `overflow: hidden`) — `-2px`.
 - Наведение — только `@media (hover: hover)`; при `prefers-reduced-motion: reduce` нет сдвигов и переходов; при
   `forced-colors: active` декор скрыт. Цели касания при `(pointer: coarse)`: строка ≥ 3.5rem, «кнопка» баннера ≥ 2.75rem.
+
+## Состояние загрузки `LoadingState`
+
+`import { LoadingState } from '…/shared/ui/loading-state'`. Через `label` передаётся подпись состояния, по умолчанию «Загрузка…».
+Кольцо находится над подписью и использует цвета текущей темы. Текст имеет роль `status`. При настройке
+`prefers-reduced-motion: reduce` кольцо остаётся видимым статично.
 
 ## Чип `CountChip`
 
