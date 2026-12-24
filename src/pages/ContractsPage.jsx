@@ -83,6 +83,7 @@ import '../components/MobileCards.css'
 // docs/UI_GUIDELINES.md. Импортируется после CSS страницы.
 import '../styles/fonts.css'
 import '../styles/workUi.css'
+import { LoadingState } from '../shared/ui/loading-state'
 
 // Ссылки реестра на карточку несут признак «пришли из реестра»: «←» карточки тогда возвращает на запись истории назад (navigate(-1)), а не
 // открывает реестр заново; вид реестра в любом случае восстанавливается из sessionStorage (utils/contractRegistryView.js).
@@ -2077,7 +2078,7 @@ function ContractRegistry() {
       {!loading && totalCount > 0 && renderPagination('top')}
 
       {loading ? (
-        <div className="loading">Загрузка...</div>
+        <LoadingState label="Загружаем записи…" />
       ) : isPhone ? (
         filteredSortedContracts.length === 0 ? (
           <div className="no-data" style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-tertiary)' }}>

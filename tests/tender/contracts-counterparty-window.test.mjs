@@ -198,7 +198,7 @@ describe('Договоры и ДС: имя контрагента открыва
     } finally { await close() }
   })
 
-  it('права: «Открыть в «Контрагентах»», вкладка «Документы» и значки СБ и ДО — только при «Контрагентах»; без них — ни ошибок, ни запросов к закрытым таблицам', async () => {
+  it('права: «Открыть в «Контрагентах»», вкладки «Документы» и «Контур.Фокус», значки СБ и ДО — только при «Контрагентах»; без них — ни ошибок, ни запросов к закрытым таблицам', async () => {
     // Полные права: окно читает аффилированных, контакты и сводку файлов контрагента.
     const all = await openMutated('', () => {
       window.__fakeDb.s3_documents.push({ id: 'cpw-sb', owner_type: 'counterparty', owner_id: 'cp-2', doc_category: 'sb_approval', file_name: 'СБ.pdf', s3_key: 'counterparty/cp-2/sb.pdf', created_at: '2026-11-05T10:00:00Z' })
@@ -209,7 +209,7 @@ describe('Договоры и ДС: имя контрагента открыва
       await modal(page).waitFor()
       assert.equal(await modal(page).locator('a.cpim-open-link').getAttribute('href'), '/general/counterparties?cp=cp-2')
       assert.equal(norm(await modal(page).locator('a.cpim-open-link').innerText()), 'Открыть в «Контрагентах»')
-      assert.deepEqual((await modal(page).locator('[role="tab"]').allInnerTexts()).map(norm), ['Общая информация', 'Документы'])
+      assert.deepEqual((await modal(page).locator('[role="tab"]').allInnerTexts()).map(norm), ['Общая информация', 'Документы', 'Контур.Фокус'])
       await modal(page).locator('.cp-doc-badge').first().waitFor()
       const q = await queries(page)
       assert.ok(q.some((x) => x.table === 'counterparty_relations'), 'аффилированные читаются')
@@ -232,7 +232,7 @@ describe('Договоры и ДС: имя контрагента открыва
       await modal(page).locator('.cpim-note', { hasText: /Загрузка/ }).waitFor({ state: 'detached' })
       await page.waitForTimeout(500)
       assert.equal(await modal(page).locator('a.cpim-open-link').count(), 0, 'кнопки «Открыть в «Контрагентах»» нет')
-      assert.deepEqual((await modal(page).locator('[role="tab"]').allInnerTexts()).map(norm), ['Общая информация'], 'вкладки «Документы» нет')
+      assert.deepEqual((await modal(page).locator('[role="tab"]').allInnerTexts()).map(norm), ['Общая информация'], 'вкладок «Документы» и «Контур.Фокус» нет')
       assert.equal(await modal(page).locator('.cp-doc-badges, .cp-doc-badge').count(), 0, 'значков СБ и ДО нет')
       const q = await queries(page)
       assert.deepEqual(q.filter((x) => CLOSED_TABLES.includes(x.table)), [], 'закрытые таблицы не запрашиваются')

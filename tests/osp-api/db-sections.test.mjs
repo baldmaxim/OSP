@@ -337,6 +337,60 @@ describe('права разделов: шлюз', { skip }, () => {
     assert.equal((await call('GET', '/api/db/tender_bid_rates?select=*&tender_id=eq.t', { who: U.contractor })).statusCode, 200)
   })
 
+  // PostgREST разбирает select без требования конца строки: на непонятном первом элементе список пуст и уходит «SELECT *».
+  it('select с пустым или неразобранным элементом — 400: договоры с ограничением по разделу и разрешение на цены у подрядчика', async () => {
+    const broken = [',id', 'id,,status', 'id,', ',', '.,id', '(,id', '$,id', ':x,id', '...x', '%0Aid', '%C2%A0id', 'contracts(,id)', 'id,contracts()x']
+    for (const value of broken) {
+      for (const [who, table] of [[U.tasks, 'contracts'], [U.tasks, 'tasks'], [U.contractor, 'tender_bid_supply_access'], [U.admin, 'contracts']]) {
+        const url = `/api/db/${table}?select=${value}`
+        const res = await call('GET', url, { who })
+        assert.equal(res.statusCode, 400, `${url} → ${res.body}`)
+        assert.equal(res.json().code, 'PGRST100', url)
+      }
+    }
+    assert.equal(reached(), 0)
+  })
+
+  // Отброшенный PostgREST хвост — это пропавшее условие: на PATCH и DELETE затронуло бы больше строк, чем написано.
+  it('условие, которое PostgREST прочитал бы не целиком или выбросил, — 400 на изменении и удалении; «?» в значении не обрезает адрес', async () => {
+    for (const query of [
+      'and=(status.eq.x),id.eq.1', 'or=(id.eq.1)x', 'tenders.or=(id.eq.1),id.eq.2', 'and=id.eq.1', 'id=not.in.(1)x,2)', 'status=eq.x&id.eq.1',
+      'status=eq.x&id', 'id)x=eq.1', 'columns=status)x', 'on_conflict=id)x,name', '?id=eq.1',
+    ]) {
+      for (const method of ['PATCH', 'DELETE']) {
+        const res = await call(method, `/api/db/tenders?${query}`, { who: U.admin, ...(method === 'PATCH' ? { body: { status: 'x' } } : {}) })
+        assert.equal(res.statusCode, 400, `${method} ${query} → ${res.body}`)
+      }
+    }
+    assert.equal(reached(), 0)
+    assert.equal((await call('DELETE', '/api/db/tenders?work_description=eq.why?&id=eq.1', { who: U.admin })).statusCode, 200)
+    assert.match(seen.at(-1).url, /why\?&id=eq\.1$/, 'в PostgREST уходят оба условия')
+  })
+
+  // Проверки колонок сопоставляют каждую связь с параметрами, а процесс один: число тех и других ограничено.
+  it('больше 200 параметров или 100 связей в select — 400, на самом пределе запрос проходит', async () => {
+    const params = (count) => `/api/db/tenders?select=id&${Array(count - 1).fill('id=neq.1').join('&')}`
+    const relations = (count) => `/api/db/tenders?select=${'o:objects(id),'.repeat(count)}id`
+    for (const url of [params(200), relations(100)]) {
+      const res = await call('GET', url, { who: U.admin })
+      assert.equal(res.statusCode, 200, res.body)
+    }
+    const passed = reached()
+    for (const [url, message] of [
+      [params(201), /Слишком много параметров запроса \(больше 200\)/],
+      [relations(101), /Слишком много связей в select \(больше 100\)/],
+      [`${relations(60)}&select=${'b:objects(id),'.repeat(41)}id`, /Слишком много связей/],
+    ]) {
+      for (const who of [U.admin, U.contractor]) {
+        const res = await call('GET', url, { who })
+        assert.equal(res.statusCode, 400, res.body)
+        assert.equal(res.json().code, 'PGRST100')
+        assert.match(res.json().message, message)
+      }
+    }
+    assert.equal(reached(), passed)
+  })
+
   it('bid_tender_result: подрядчику по его списку; сотрудник — только администратор (просмотр «как подрядчик»); остальным — 403', async () => {
     const rpc = (who) => call('POST', '/api/db/rpc/bid_tender_result', { who, body: { p_tender: 't' } })
     assert.equal((await rpc(U.contractor)).statusCode, 200)
@@ -434,6 +488,43 @@ describe('права разделов: настоящая карта и спис
     const cols = /\.from\('tender_bid_supply_access'\)\s*\.select\('([^']+)'\)/.exec(read1)[1].split(',').map((c) => c.trim())
     for (const c of cols) assert.ok(open.includes(c), `кабинет читает ${c}`)
     for (const c of ['tender_id', 'counterparty_id']) assert.ok(open.includes(c), `условие по ${c}`)
+  })
+
+  // PostgREST читает путь связи в условии и order по псевдониму ИЛИ по имени отношения, без пробелов и кавычек: «только эти колонки»
+  // действует при любом написании.
+  it('«только эти колонки» связи: условие и порядок по имени отношения, в кавычках, order=связь(колонка) и путь мимо select — отказ', async () => {
+    const { decideSections, loadSectionMap } = await lib('dbSections.js')
+    const { rightsFromRow } = await lib('sectionRights.js')
+    const rights = rightsFromRow({ role: 'engineer', is_approved: true, perms: { tenders: [true, false] } })
+    const decide = (address) => {
+      const [name, query] = address.split('?')
+      const params = new URLSearchParams(query)
+      return decideSections(loadSectionMap(), rights, { kind: 'table', name, method: 'GET', actions: ['select'], select: params.get('select'), params,
+        modes: { write: 'enforce', readReference: 'enforce' } }).denied.map((d) => d.what)
+    }
+    // «Тендерам» без раздела «Объекты» у документов открыты только перечисленные колонки: file_url среди них нет.
+    for (const address of [
+      'objects?select=id,d:object_documents!inner(id)&d.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%22object_documents%22.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%22d%22.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&%20object_documents%20.file_url=like.*',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.or=(file_url.like.*)',
+      'objects?select=id,d:object_documents!inner(id)&object_documents.order=file_url',
+      'objects?select=id,d:object_documents(id)&order=object_documents(file_url).desc',
+      'objects?select=id,d:object_documents(id)&order=d(file_url)',
+      'objects?select=id,d:object_documents(id)&nosuch.file_url=like.*',
+      'objects?select=id,d:object_documents(id)&order=nosuch(file_url)',
+    ]) {
+      assert.ok(decide(address).some((w) => w.startsWith('object_documents.select')), `${address} → ${decide(address)}`)
+    }
+    // Разрешённые колонки тем же написанием и запросы без ограничения колонками проходят.
+    for (const address of [
+      'objects?select=id,d:object_documents!inner(id)&object_documents.name=ilike.*x*&object_documents.order=name',
+      'objects?select=id,d:object_documents(id,name)&order=object_documents(name).desc&d.document_type=eq.x',
+      'objects?select=id,d:object_documents(id)&order=name&name=ilike.*x*',
+      'tenders?select=id,objects!inner(id,name)&objects.name=ilike.*x*&order=objects(name)',
+    ]) assert.deepEqual(decide(address), [], address)
   })
 
   it('решения, принятые явно: роли и права — администратор; журналы и строки файлов через шлюз не меняются', () => {

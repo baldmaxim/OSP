@@ -10,12 +10,13 @@ import { useCounterpartyFocus } from './useCounterpartyFocus.js'
  */
 export default function CounterpartyFocusTab({ counterpartyId, inn, kpp, canEdit = false }) {
   const requisitesKey = `${inn ?? ''}\u0000${kpp ?? ''}`
-  const { status, report, retry } = useCounterpartyFocus({ counterpartyId, requisitesKey })
+  const { status, report, retry, texts } = useCounterpartyFocus({ counterpartyId, requisitesKey })
   return (
     <CounterpartyFocusView
       status={status}
       report={report}
       onRetry={retry}
+      texts={texts}
       actions={canEdit && inn ? <FocusCompanyUpdate inn={inn} /> : null}
     />
   )

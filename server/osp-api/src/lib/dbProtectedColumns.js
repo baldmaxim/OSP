@@ -13,6 +13,10 @@
 //   • колонка в фильтре — прямом, вложенном («связь.колонка»), внутри or / and / not.or / not.and на любой вложенности;
 //   • колонка в order (и «связь(колонка)», и вложенный «связь.order»), в columns и on_conflict;
 //   • ключ тела записи (объект или любой элемент массива); тело не JSON — тоже отказ.
+// Кроме того, у защищённой таблицы имя поля в select, фильтрах, or / and, order, columns, on_conflict и теле записи обязано быть из перечня
+// columns. Запрета защищённых имён мало: неизвестное имя PostgREST передаёт в базу как "таблица"."имя", а PostgreSQL читает это как вызов
+// функции от строки — «to_jsonb», «row_to_json», «to_json», «record_out», приведение «text» отдают всю строку вместе с защищёнными колонками.
+// Имена разбираются так же, как их читает PostgREST (src/lib/postgrestSyntax.js).
 // Путь связи в условии, order, or и and PostgREST читает по имени ИЛИ псевдониму связи, без пробелов по краям и без двойных кавычек
 // вокруг имени: такие сегменты приводятся к одному виду, связь ищется и по псевдониму, и по имени отношения. Сегмент, который в select не
 // нашёлся, при защищённой таблице в запросе — отказ, а не откат к верхней таблице и не пропуск.
@@ -33,11 +37,17 @@
 // История имён: `counterparty-focus-guard` — первый выпуск (22.12.2026, пять колонок отчёта); `counterparty-focus-guard-2` — колонка
 // `focus_details` (расширенные сведения детальной выгрузки, миграция 20270405): прежний образ не знает её в protected и при существующей колонке
 // отдал бы её через select=focus_details (и принял бы запись в неё), поэтому образ с `-2` обязан быть выложен и закреплён ДО этой миграции.
+// `counterparty-focus-guard-3` (23.12.2026) — закрыт обход защиты через запрос, который шлюз и PostgREST читали по-разному: «#» (всё дальше
+// отрезалось, например select, и уходили все колонки), «\» в именах колонок, байт NUL (PostgREST обрезает на нём имя), имя колонки в or / and,
+// спрятанное кавычками, скобками или пробелом, неизвестное имя колонки, которое база читает как функцию от строки, и пустой элемент select
+// («select=,id»: PostgREST читает пустой список, отбрасывает остаток и делает SELECT *). Миграции нет. Исправление — в src/routes/dbGateway.js
+// (addressProblem, logicColumnProblem, nulProblem), src/lib/postgrestSyntax.js (разбор целиком) и в этом файле (только имена из перечня columns).
 // Проверка `migrate` в scripts/deploy-server.sh знает пары «миграция → имя»: 20270330 → первое имя (GUARDED_CAPABILITY), 20270405 → `-2`
 // (GUARDED_CAPABILITY_2); граница копит имена, метка образа сохраняет прежние. Связь значения с меткой, с этой проверкой и с поведением шлюза:
 // tests/deploy/deploy-capability-floor.test.mjs.
-export const GUARD_CAPABILITY = 'counterparty-focus-guard-2'
+export const GUARD_CAPABILITY = 'counterparty-focus-guard-3'
 import fs from 'node:fs'
+import { columnNames, logicFields, logicPath, normName, orderTerms, treePath } from './postgrestSyntax.js'
 
 const IDENT = /^[a-z_][a-z0-9_]*$/
 // Вложенность связей и условий: настоящие запросы — до 5 уровней; глубже — отказ (разбор рекурсивный, а адрес до 16 КБ позволяет тысячи скобок).
@@ -89,13 +99,6 @@ const protectedIn = (cfg, text) => {
   const tokens = tokensOf(text)
   for (const t of cfg.tables.values()) { const hit = tokens.find((x) => t.protected.has(x)); if (hit) return hit }
   return null
-}
-
-// Имя в пути связи как его читает PostgREST: без пробелов по краям и без двойных кавычек вокруг; регистр не различаем (лишнее совпадение — отказ).
-function normName(seg) {
-  let name = String(seg).trim()
-  if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1').trim()
-  return name.toLowerCase()
 }
 
 // Разделение по запятым верхнего уровня: скобки и двойные кавычки (со слешем-экранированием) вложены.
@@ -291,6 +294,73 @@ function paramsProblem(cfg, tree, rootTable, pairs, guarded) {
   return null
 }
 
+// ── Только известные колонки ─────────────────────────────────────────────────
+// Начало записи колонки в select: «псевдоним:имя», дальше — json-путь, приведение или агрегат. Имени в кавычках или с лишними знаками здесь нет.
+const SELECT_ITEM = /^(?:[\p{L}\p{N}_$-]+:(?!:))?([A-Za-z_][A-Za-z0-9_]*)(?=$|->|::|\.)/u
+// Пробелы в select убираются перед разбором; пробел между буквами имени PostgREST оставляет — такое имя проверка прочитала бы иначе.
+const SPLIT_NAME = /[\p{L}\p{N}_$]\s+[\p{L}\p{N}_$]/u
+const EMBED_NULL = /^(?:not\.)?is\.[Nn][Uu][Ll][Ll]/
+
+// → текст отказа | null. Бросает ошибку разбора (шлюз отвечает 400). Для узлов без списка колонок не проверяется ничего.
+function unknownProblem(tree, rootTable, pairs) {
+  let problem = null
+  // Имя из запроса в текст отказа не попадает: он идёт в ответ и журнал.
+  const unknown = (node, what) => reason(node, `${what}: колонка не из перечня`)
+  const check = (node, what, name) => {
+    if (node.table && !node.table.columns.includes(name)) problem ||= unknown(node, what)
+  }
+  // Условие по имени вложенной связи с is.null — проверка «есть ли связанные строки», а не колонка (так читает PostgREST).
+  const condition = (node, f, isNull) => {
+    if (isNull && !f.json && node.items.some((i) => i.child && i.key === f.name)) return
+    check(node, 'условие', f.name)
+  }
+  eachNode(tree, (n) => {
+    if (!n.table) return
+    for (const item of n.items) {
+      if (item.child || item.raw === '*') continue
+      const name = SELECT_ITEM.exec(item.raw)?.[1]
+      if (name === undefined) problem ||= reason(n, 'select: непонятная запись колонки')
+      else check(n, 'select', name)
+    }
+  })
+  // Узлы по пути связи (по имени или псевдониму). Пути, которого в select нет, не угадываем.
+  const reach = (path) => {
+    let nodes = [tree]
+    for (const seg of path) nodes = nodes.flatMap((n) => n.byName.get(normName(seg)) || [])
+    if (nodes.length === 0) problem ||= `${tree.tableName || 'запрос'} (связь не найдена в select)`
+    return nodes
+  }
+  for (const [key, value] of pairs) {
+    if (key === 'select') continue
+    if (key === 'columns' || key === 'on_conflict') {
+      if (rootTable) for (const name of columnNames(value)) check(tree, key, name)
+      continue
+    }
+    const last = key.split('.').pop()
+    if (last === 'limit' || last === 'offset') continue
+    if (last === 'and' || last === 'or') {
+      const { path, op } = logicPath(key)
+      const fields = logicFields(`${op}${value}`)
+      for (const node of reach(path)) for (const f of fields) condition(node, f, f.isNull)
+    } else if (last === 'order') {
+      const { path } = treePath(key)
+      const terms = orderTerms(value)
+      for (const node of reach(path)) {
+        for (const term of terms) {
+          if (term.relation === null) { check(node, 'order', term.name); continue }
+          const children = node.byName.get(normName(term.relation)) || []
+          if (children.length === 0 && node.table) problem ||= reason(node, 'order: связь не найдена в select')
+          for (const child of children) check(child, 'order', term.name)
+        }
+      }
+    } else {
+      const f = treePath(key)
+      for (const node of reach(f.path)) condition(node, f, EMBED_NULL.test(value))
+    }
+  }
+  return problem
+}
+
 // Решение по запросу к шлюзу. → { rawQuery } (можно; адрес — возможно, переписанный), { denied } (отказ 403/401) или
 // { error } (запрос не разобрался — 400). relations — имена таблиц и представлений шлюза (allow.json): связь с другим именем
 // (в том числе имя колонки-ключа) — отказ; не задано — имена связей не проверяются (разбор без шлюза).
@@ -339,6 +409,15 @@ export function guardQuery(cfg, { kind, name, method, rawQuery = '', prefer = ''
     return { error: `условие: ${err.message}` }
   }
   if (problem) return { denied: problem }
+  if (guarded) {
+    if (selects.some((s) => SPLIT_NAME.test(s))) return { error: 'select: пробел внутри имени' }
+    try {
+      problem = unknownProblem(tree, rootTable, pairs)
+    } catch (err) {
+      return { error: `условие: ${err.message}` }
+    }
+    if (problem) return { denied: problem }
+  }
 
   // Что вернётся. «*» защищённой таблицы — в явный перечень; у верхней без select ответ со строками (чтение, return=representation) — тот же.
   const wantsRows = method === 'GET' || method === 'HEAD' || /return\s*=\s*representation/i.test(prefer)
@@ -376,7 +455,7 @@ function withSelect(rawQuery, text) {
 }
 
 // ── Тело записи ──────────────────────────────────────────────────────────────
-// Ключи тела (объект или массив объектов) у защищённой таблицы — только не защищённые. → текст отказа | null.
+// Ключи тела (объект или массив объектов) у защищённой таблицы — только из перечня columns. → текст отказа | null.
 export function guardBody(cfg, { kind, name, method, body, contentType = '' }) {
   if (kind !== 'table' || method === 'GET' || method === 'HEAD') return null
   const table = cfg?.tables?.get(String(name).toLowerCase())
@@ -394,6 +473,7 @@ export function guardBody(cfg, { kind, name, method, body, contentType = '' }) {
     for (const key of Object.keys(row)) {
       const hit = hitIn(table, key)
       if (hit) return `колонка ${hit}`
+      if (!table.columns.includes(key)) return 'колонка не из перечня'
     }
   }
   return null

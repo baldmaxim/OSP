@@ -40,6 +40,7 @@
 // пользователя одновременно — отказ. Вызов пишется в журнал ключа.
 //
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { Readable } from 'node:stream'
@@ -51,6 +52,7 @@ import { csrfProblem, clearSessionCookies } from '../lib/principal.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSections.js'
 import { guardBody, guardQuery, loadProtectedColumns } from '../lib/dbProtectedColumns.js'
+import { columnNames, listValue, logicFields, logicPath, selectSyntax, treePath } from '../lib/postgrestSyntax.js'
 import { hasKeyHeader, TEXT as TENDERS_TEXT } from '../lib/tendersApi.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
@@ -152,6 +154,116 @@ export function contractorReadColumnsProblem(allow, table, params) {
   }
   const closed = used.find((c) => !open.has(c))
   return closed ? `permission denied for column ${closed} of table ${table}` : null
+}
+
+// Адрес шлюз и PostgREST должны читать одинаково — иначе проверки прав и колонок видят не тот запрос, что уйдёт в базу. → текст отказа | null.
+//   «;» — для PostgREST тоже разделитель параметров, для URLSearchParams — нет;
+//   «#» — построитель адреса к PostgREST (new URL) считает всё дальше якорем и отрезает: пропал бы, например, select, и ушли бы все колонки;
+//   «\» — PostgREST читает «"og\rn"» как имя ogrn, проверки по словам его не находят. Запрещена там, где стоят имена: в названии параметра,
+//   order, columns и on_conflict. В значениях условий это обычный символ;
+//   байт NUL — PostgREST обрезает на нём любое имя (trimNullChars: «ogrn%00zz» уходит в базу как ogrn). Запрещён в любом имени и значении;
+//   неразобранный хвост — PostgREST разбирает параметр без требования конца строки: «select=,id» он читает пустым списком и делает «SELECT *»,
+//   у or / and и ключа фильтра отбрасывает остаток (на PATCH и DELETE это больше строк). select, columns, on_conflict, ключи всех параметров,
+//   or / and и «not.in.(…)» обязаны разбираться целиком (src/lib/postgrestSyntax.js);
+//   параметр без «=» — PostgREST его выбрасывает («?id.eq.1» на DELETE — это все строки); «?» в начале строки параметров он читает частью имени.
+// Построитель запросов портала кодирует «;», «#» и «?» как %3B, %23 и %3F и всегда ставит «=».
+// Число параметров и связей ограничено: проверки колонок сопоставляют каждую связь с параметрами, а процесс один. Пределы — на порядок
+// выше запросов портала (до 9 связей и полутора десятков параметров).
+export const MAX_QUERY_PARAMS = 200
+export const MAX_SELECT_RELATIONS = 100
+const NAME_VALUES = new Set(['order', 'columns', 'on_conflict'])
+export function addressProblem(rawQuery) {
+  for (const ch of [';', '#']) if (rawQuery.includes(ch)) return `Недопустимый символ «${ch}» в параметрах запроса`
+  if (rawQuery.startsWith('?')) return 'Лишний символ «?» перед параметрами запроса'
+  if (rawQuery.split('&').some((part) => part !== '' && !part.includes('='))) return 'Параметр запроса без «=»'
+  const pairs = [...new URLSearchParams(rawQuery)]
+  if (pairs.length > MAX_QUERY_PARAMS) return `Слишком много параметров запроса (больше ${MAX_QUERY_PARAMS})`
+  // Скобка в select — связь (или count()); считаются все параметры select.
+  const relations = pairs.reduce((sum, [key, value]) => (key === 'select' ? sum + value.split('(').length - 1 : sum), 0)
+  if (relations > MAX_SELECT_RELATIONS) return `Слишком много связей в select (больше ${MAX_SELECT_RELATIONS})`
+  for (const [key, value] of pairs) {
+    if (key.includes('\0') || value.includes('\0')) return 'Недопустимый байт NUL в параметрах запроса'
+    if (key.includes('\\') || (NAME_VALUES.has(key.split('.').pop()) && value.includes('\\'))) return 'Недопустимый символ «\\» в именах параметров запроса'
+    const part = unparsedParam(key, value)
+    if (part) return `Параметр ${part} не разбирается целиком`
+  }
+  return null
+}
+
+// Что PostgREST прочитал бы не целиком. → «select» | «columns» | … | null. Имена из запроса в текст отказа не попадают.
+function unparsedParam(key, value) {
+  let part = 'select'
+  try {
+    if (key === 'select') { selectSyntax(value); return null }
+    if (key === 'columns' || key === 'on_conflict') { part = key; columnNames(value); return null }
+    const last = key.split('.').pop()
+    if (last === 'and' || last === 'or') {
+      part = 'or / and'
+      const { op } = logicPath(key)
+      if (!/^[ \t]*\(/.test(value)) return part
+      logicFields(`${op}${value}`)
+      return null
+    }
+    part = 'запроса (имя)'
+    treePath(key)
+    if (last !== 'order' && last !== 'limit' && last !== 'offset' && value.startsWith('not.in.')) { part = 'not.in'; listValue(value) }
+    return null
+  } catch {
+    return part
+  }
+}
+
+// Ключ где-нибудь в JSON-тексте (на любой глубине, и повторный) содержит \u0000? Разбор идёт по строковым литералам самого текста:
+// JSON.parse из повторных ключей оставил бы последний и не показал остальное.
+function jsonKeyHasNul(text) {
+  for (let i = text.indexOf('"'); i !== -1; i = text.indexOf('"', i + 1)) {
+    let nul = false
+    let j = i + 1
+    for (; j < text.length && text[j] !== '"'; j += 1) {
+      if (text[j] !== '\\') continue
+      if (text.startsWith('u0000', j + 1)) nul = true
+      j += 1
+    }
+    if (nul) {
+      let k = j + 1
+      while (/\s/.test(text[k] || '')) k += 1
+      if (text[k] === ':') return true
+    }
+    i = j
+  }
+  return false
+}
+
+// Тело записи или аргументов функции: имя колонки или параметра с NUL PostgREST обрезал бы на нём («ogrn\u0000» записался бы в ogrn).
+// Ключ с \u0000 в JSON, байт 0x00 в любом виде тела, «%00» в форме. → текст отказа | null.
+export function nulProblem(body, contentType = '') {
+  if (!body || body.length === 0) return null
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body))
+  const form = String(contentType).split(';')[0].trim().toLowerCase() === 'application/x-www-form-urlencoded'
+  if (buf.includes(0) || (form && buf.includes('%00')) || (buf.includes('\\u0000') && jsonKeyHasNul(buf.toString('utf8')))) {
+    return 'Недопустимый байт NUL в теле запроса'
+  }
+  return null
+}
+
+// Защищённая колонка как поле условия or / and. Поле PostgREST читает после «(» или «,» и перед «.» или «->» — как бы ни стояли вокруг
+// кавычки, фигурные скобки и пробелы. guardQuery делит условие по кавычкам и скобкам иначе, чем PostgREST («a",ogrn.eq.1,b"», «and (…)»),
+// поэтому здесь — независимый поиск по всем таким местам; лишнее совпадение внутри значения — отказ. Условие без пути — о верхней таблице,
+// с путём связи — о любой защищённой из select. → «таблица (условие по колонке имя)» | null.
+export function logicColumnProblem(protectedColumns, { kind, name, params }) {
+  const root = kind === 'table' ? name : null
+  let related // связи из select — разбираются один раз, а не на каждое условие
+  for (const [key, value] of params) {
+    const path = key.split('.')
+    if (!['or', 'and'].includes(path.pop())) continue
+    const targets = path.some((s) => s !== 'not') ? (related ??= embeddedRelations(params.get('select'))) : root ? [root] : []
+    const fields = [...value.replace(/\\(.)/gs, '$1').matchAll(/[(,]\s*"?([A-Za-z_][A-Za-z0-9_]*)"?\s*(?=\.|->)/g)].map((m) => m[1].toLowerCase())
+    for (const target of targets) {
+      const hit = fields.find((f) => protectedColumns.tables.get(target.toLowerCase())?.protected.has(f))
+      if (hit) return `${target} (условие по колонке ${hit})`
+    }
+  }
+  return null
 }
 
 // Решение по списку: null — можно; иначе { status, body } отказа в виде PostgREST.
@@ -288,14 +400,24 @@ export function registerDbGateway(app, ctx) {
     return send(reply, who.role === 'anon' ? 401 : 403, pgError('42501', `permission denied: ${what}`))
   }
 
+  // Клиент закрыл соединение раньше, чем запрос ушёл в базу: занятое место отдаётся сразу («close» уже был и не повторится), запрос не
+  // выполняется (так же — src/lib/counterpartiesGuard.js). Обрыв после начала fetch это не покрывает: место освобождается по «close», а
+  // запрос в базе продолжается, поэтому запросов к базе может быть больше предела одновременных.
+  const clientGone = (reply, release) => {
+    release()
+    return send(reply, 499, pgError('OSP_CLIENT_CLOSED', 'Клиент закрыл соединение до ответа'))
+  }
+
   // Всё, что решается без тела, — до его чтения: запрос, которому нельзя, не занимает память службы (тело до 50 МБ).
   const admit = async (request, reply) => {
     // Шлюз не настроен (данные ещё в Supabase): маршрут есть, но закрыт.
     if (!ctx.gatewayOn) return send(reply, 503, pgError('OSP_GATEWAY_OFF', 'Шлюз данных не настроен'))
-    const [rawPath, rawQuery = ''] = request.raw.url.split('?', 2)
-    // Адрес шлюз и PostgREST должны читать одинаково: для PostgREST «;» — тоже разделитель параметров, для
-    // URLSearchParams — нет. Построитель запросов портала кодирует его как %3B.
-    if (rawQuery.includes(';')) return send(reply, 400, pgError('PGRST100', 'Недопустимый символ «;» в параметрах запроса'))
+    // Всё после первого «?» — строка параметров: split('?', 2) отбросил бы хвост после второго «?», а с ним, например, фильтр у DELETE.
+    const mark = request.raw.url.indexOf('?')
+    const rawPath = mark === -1 ? request.raw.url : request.raw.url.slice(0, mark)
+    const rawQuery = mark === -1 ? '' : request.raw.url.slice(mark + 1)
+    const unreadable = addressProblem(rawQuery)
+    if (unreadable) return send(reply, 400, pgError('PGRST100', unreadable))
     const parts = rawPath.slice('/api/db/'.length).split('/')
     const kind = parts.length === 2 && parts[0] === 'rpc' ? 'rpc' : parts.length === 1 ? 'table' : null
     const name = kind === 'rpc' ? parts[1] : parts[0]
@@ -319,6 +441,8 @@ export function registerDbGateway(app, ctx) {
       }
       reply.raw.once('close', r.release)
       request.tendersCall.release = r.release
+      // Клиент мог уйти, пока проверялся ключ: «close» уже был, второго не будет.
+      if (reply.raw.destroyed) return clientGone(reply, r.release)
       who = { role: 'service_role', apiKey: r.key }
     } else if (ctx.principal) {
       const p = await ctx.principal.resolve(request)
@@ -365,6 +489,8 @@ export function registerDbGateway(app, ctx) {
     const guard = guardQuery(protectedColumns, { kind, name, method, rawQuery, prefer, relations })
     if (guard.error) return send(reply, 400, pgError('PGRST100', guard.error))
     if (guard.denied) return denyProtected(request, reply, who, guard.denied)
+    const hidden = logicColumnProblem(protectedColumns, { kind, name, params })
+    if (hidden) return denyProtected(request, reply, who, hidden)
     if (who.role === 'authenticated') {
       const stop = await sectionsCheck(request, who, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
@@ -432,7 +558,11 @@ export function registerDbGateway(app, ctx) {
         releases.push(bytes)
       }
     }
-    if (releases.length) reply.raw.once('close', releaseAll)
+    if (releases.length) {
+      reply.raw.once('close', releaseAll)
+      // Клиент мог уйти во время проверки входа и прав (await выше): тогда «close» уже был. Подписка и эта проверка — без await между ними.
+      if (reply.raw.destroyed) return clientGone(reply, releaseAll)
+    }
     request.dbCall = { kind, name, rawQuery: guard.rawQuery, who, bodyColumns: request.sectionBody || null, release: releases.length ? releaseAll : null }
   }
 
@@ -440,7 +570,11 @@ export function registerDbGateway(app, ctx) {
     const { kind, name, rawQuery, who } = request.dbCall
     const method = request.method
 
-    // Ключи тела у защищённой таблицы (объект или любой элемент массива) — не защищённые колонки; для любой роли.
+    // Имена с NUL — для любой таблицы и функции, до всех проверок ключей тела.
+    const nul = nulProblem(request.body, request.headers['content-type'] || '')
+    if (nul) return send(reply, 400, pgError('PGRST102', nul))
+
+    // Ключи тела у защищённой таблицы (объект или любой элемент массива) — только колонки из перечня; для любой роли.
     const bodyProblem = guardBody(protectedColumns, { kind, name, method, body: request.body, contentType: request.headers['content-type'] || '' })
     if (bodyProblem) return denyProtected(request, reply, who, `${name} (${bodyProblem})`)
 

@@ -155,9 +155,9 @@ const validCursorTime=s=>{
 }
 // Курсор непрозрачен для EstiMat. v:2 хранит вместо текста поиска его отпечаток: длина не зависит
 // от q (худший случай — 296 знаков), а прод EstiMat до хотфикса курсора принимает не больше 500.
-// v:1 (весь q внутри, до 1066 знаков) принимаем на переходный период: курсор, выданный до выкладки.
+// Прежний v:1 (весь q внутри) не принимается: это неверный курсор, клиент начинает обход заново.
 const cursorQ=q=>createHash('sha256').update(q,'utf8').digest('base64url').slice(0,22)
-const CURSOR_KEYS=new Map([[1,'at,id,objectId,projectId,q,v'],[2,'at,id,objectId,projectId,qh,v']])
+const CURSOR_KEYS='at,id,objectId,projectId,qh,v'
 const cursorOf=(raw,{projectId,q})=>{
   if (raw==null) return {at:null,id:null,objectId:null}
   if (typeof raw!=='string'||raw.length<1||raw.length>4096||!/^[A-Za-z0-9_-]+$/.test(raw)) throw fail('invalid_request')
@@ -167,8 +167,8 @@ const cursorOf=(raw,{projectId,q})=>{
     if (buf.toString('base64url')!==raw) throw Error()
     v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf))
   } catch { throw fail('invalid_request') }
-  if (!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==CURSOR_KEYS.get(v.v)
-      ||v.projectId!==projectId||(v.v===1?v.q!==q:v.qh!==cursorQ(q))||typeof v.id!=='string'||typeof v.objectId!=='string'
+  if (!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).sort().join(',')!==CURSOR_KEYS||v.v!==2
+      ||v.projectId!==projectId||v.qh!==cursorQ(q)||typeof v.id!=='string'||typeof v.objectId!=='string'
       ||!validCursorTime(v.at)) throw fail('invalid_request')
   const id=uuidOf(v.id), objectId=uuidOf(v.objectId)
   if (id!==v.id||objectId!==v.objectId) throw fail('invalid_request')

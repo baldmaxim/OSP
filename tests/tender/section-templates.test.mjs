@@ -31,7 +31,9 @@ describe('Шаблоны разделов: миграции и сервер', ()
     }
     assert.match(read('supabase/migrations/20261107_section_templates.sql'), /GRANT SELECT ON TABLE public\.section_templates TO authenticated;/)
     const presign = read('server/osp-api/src/routes/s3Presign.js')
-    assert.match(presign, /general: \['psdc', 'vor_requests', 'section_templates'\]/)
+    // Владельцы 'general' перечислены целиком: ручные расценки реестра КП (20261122) и «Обмен справочников» (20270316)
+    // добавились рядом, шаблон раздела остаётся среди них.
+    assert.match(presign, /general: \['psdc', 'vor_requests', 'section_templates', 'kp_manual_rates', 'ref_exchange_imports'\]/)
     assert.match(presign, /section_templates: \[\['admin', 'edit'\]\]/)
     const allow = JSON.parse(read('server/osp-api/src/data/allow.json'))
     assert.deepEqual(allow.tables.section_templates, { authenticated: ['select'] })

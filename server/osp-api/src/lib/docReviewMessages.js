@@ -97,6 +97,7 @@ const fileView = (row) => ({
   uploadedAt: row.uploaded_at,
   uploadedBy: { id: null, name: plain(row.uploaded_by_name) },
   note: row.notes ?? null,
+  md: null,
 })
 // Файл загружен этим ключом: сотрудника нет, имя загрузившего — автор-ключ.
 // Каталог файлов ключа в хранилище: по нему файл узнаётся как загруженный этим ключом — по ID ключа, а не по названию (название можно сменить

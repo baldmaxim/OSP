@@ -601,7 +601,7 @@ describe('сообщение в обсуждение заявки ДП/ДС от
       assert.deepEqual(body, {
         schema: 1, created: true,
         file: { id, category: 'doc_check_chat', name: 'Ведомость № 1 (итог).pdf', size: bytes.length, mime: 'application/pdf', sha256: sha(bytes),
-          uploadedAt: body.file.uploadedAt, uploadedBy: { id: null, name: 'ПК юриста ОСП, к. 305' }, note: null },
+          uploadedAt: body.file.uploadedAt, uploadedBy: { id: null, name: 'ПК юриста ОСП, к. 305' }, note: null, md: null },
       })
       const row = docRow(id)
       // Объект — в каталоге ключа (по нему файл узнаётся как свой), в имени — начало sha256 содержимого.

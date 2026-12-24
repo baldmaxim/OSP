@@ -1,7 +1,9 @@
 // Окно контрагента реестра договоров (src/components/counterparty/CounterpartyInfoModal.jsx) и прямая ссылка /general/counterparties?cp=<id>:
 //   • окно — карточка контрагента только для чтения: шапка (название, ИНН, статус, значки СБ и ДО с датами), вкладки «Общая
-//     информация» и «Документы», кнопка «Открыть в «Контрагентах»» — только при праве просмотра «Контрагентов»; «Истории участия»,
-//     «Изменений» и «Контур.Фокус» в нём нет;
+//     информация», «Документы» и «Контур.Фокус», кнопка «Открыть в «Контрагентах»» — только при праве просмотра «Контрагентов»; «Истории
+//     участия» и «Изменений» в нём нет;
+//   • «Контур.Фокус» — только чтение: без загрузки файла и кнопки обновления; отчёт читается при открытии вкладки, при смене контрагента
+//     и закрытии окна забывается; без права на «Контрагентов» нет ни вкладки, ни запроса;
 //   • права не расширяются: роль только с «Договорами» не получает ни кнопки, ни вкладки «Документы», ни значков СБ и ДО (строки
 //     файлов контрагента база отдаёт только при «Контрагентах» — без них значки соврали бы «нет документа»), ни контактов, ни
 //     аффилированных, ни ручных привязок договоров, и окно не запрашивает таблицы, которых шлюз ей не отдаёт (запросы окна
@@ -75,6 +77,8 @@ describe('Окно контрагента: права окна совпадаю�
         assert.ok(READ_RULES.counterparties.some(([s, k]) => rightsOf(views).can(s, k)), `выдача ссылки на файл не пустила бы роль ${label}`)
       }
       assert.equal(access.openInCounterparties, views.has('counterparties'), `кнопка ${label}`)
+      // Отчёт Фокуса сервер отдаёт по праву просмотра «Контрагентов» (server/osp-api/src/routes/counterpartyFocus.js).
+      assert.equal(access.focus, views.has('counterparties'), `вкладка «Контур.Фокус» ${label}`)
       // Запись контрагента читает каждый, кому открыты «Договоры».
       if (views.has('contracts')) assert.equal(open('counterparties'), true, `запись контрагента ${label}`)
     }
@@ -174,7 +178,7 @@ describe('Окно контрагента: реестр договоров', { s
   const tableOf = (q) => q.table
   const treeLoaded = (page) => page.locator('.cpg-contracts-table, .cpg-object-cards, .cpg-contracts .cpg-muted').first().waitFor({ timeout: 60000 })
 
-  it('роль с «Контрагентами»: шапка, обе вкладки, контакты, аффилированные, дерево договоров и привязанный вручную договор; без правки', async () => {
+  it('роль с «Контрагентами»: шапка, вкладки, контакты, аффилированные, дерево договоров и привязанный вручную договор; без правки', async () => {
     const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}`)
     try {
       await openWindow(page)
@@ -193,7 +197,8 @@ describe('Окно контрагента: реестр договоров', { s
       assert.equal(await page.locator('.cpim-meta .cp-doc-badge.is-on').count(), 2)
       assert.deepEqual(await page.locator('.cpim-meta .cp-doc-badge-text').allInnerTexts(), ['05.11.2026', '02.12.2026'], 'даты СБ и ДО')
 
-      assert.deepEqual(await tabsOf(page), ['Общая информация', 'Документы'], 'без «Истории участия», «Изменений» и «Контур.Фокус»')
+      assert.deepEqual(await tabsOf(page), ['Общая информация', 'Документы', 'Контур.Фокус'], 'без «Истории участия» и «Изменений»')
+      assert.equal(await page.evaluate(() => window.__focusStats.requests.length), 0, 'до открытия вкладки отчёт не читается')
       assert.equal(await page.locator('.cpim-tab.is-active').innerText(), 'Общая информация')
 
       // «Общая информация»: реквизиты, контакты, аффилированные — только чтение.
@@ -254,7 +259,7 @@ describe('Окно контрагента: реестр договоров', { s
       await openWindow(page)
       await treeLoaded(page)
       assert.equal(await page.locator('a.cpim-open-link').count(), 0, 'кнопки «Открыть в «Контрагентах»» нет')
-      assert.deepEqual(await tabsOf(page), ['Общая информация'], 'вкладки «Документы» нет')
+      assert.deepEqual(await tabsOf(page), ['Общая информация'], 'вкладок «Документы» и «Контур.Фокус» нет')
       assert.equal(await page.locator('.cpim-title').innerText(), 'Подрядчик 01')
       assert.equal(await page.locator('.cpg-field-value', { hasText: '123456789012' }).count(), 1, 'реквизиты на месте')
       assert.equal(await page.locator('.cpg-contacts, .cpg-contact').count(), 0, 'контактных лиц нет, хотя у записи они есть')
@@ -266,6 +271,8 @@ describe('Окно контрагента: реестр договоров', { s
       // Значков СБ и ДО нет вовсе: строки файлов контрагента база отдаёт только при «Контрагентах», пустая сводка показала бы
       // ложное «нет документа» (стенд документы у «Подрядчика 01» держит — у роли без права их всё равно не показываем).
       assert.equal(await page.locator('.cpim-meta .cp-doc-badge, .cpim-meta .cp-doc-badges').count(), 0, 'значков СБ и ДО нет, в том числе серых')
+      assert.equal(await page.locator('.cpf').count(), 0)
+      assert.equal(await page.evaluate(() => window.__focusStats.requests.length), 0, 'отчёт Фокуса роль без «Контрагентов» не запрашивает')
 
       const queries = await queriesOf(page)
       const tables = [...new Set(queries.map(tableOf))].sort()
@@ -314,6 +321,71 @@ describe('Окно контрагента: реестр договоров', { s
     } finally { await second.close() }
   })
 
+  it('«Контур.Фокус»: только чтение; отчёт читается при открытии вкладки и забывается при смене контрагента и закрытии окна', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&focusReady=cp-1,cp-2&focusCompany=cp-1`)
+    const requests = () => page.evaluate(() => window.__focusStats.card().map((r) => ({ id: r.id, version: r.version })))
+    const openFocus = async () => {
+      await page.locator('.cpim-tab', { hasText: 'Контур.Фокус' }).click()
+      await page.locator('.cpim-body .cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
+    }
+    try {
+      await openWindow(page)
+      assert.deepEqual(await requests(), [])
+      await openFocus()
+      assert.equal(await page.locator('.cpim-tab.is-active').innerText(), 'Контур.Фокус')
+      assert.deepEqual(await requests(), [{ id: 'cp-1', version: null }])
+      // Ни загрузки файла, ни кнопки обновления — даже у роли с правом правки.
+      assert.equal(await page.locator('.cpim-modal [data-action="company-update"], .cpim-modal input[type="file"]').count(), 0)
+      assert.equal(await page.locator('.cpim-modal').getByText('Обновить из файла Фокуса').count(), 0)
+      assert.match(await page.locator('.cpf-status').innerText(), /вымышленный отчёт cp-1/)
+      await page.locator('.cpf-tabs [role="tab"]', { hasText: 'Связи' }).click()
+      assert.match(await page.locator('.cpf-panel').innerText(), /Иванов Иван Иванович/)
+
+      // Другой контрагент в том же окне: прежний отчёт забыт, после «Назад» читается заново — без версии.
+      await page.locator('.cpim-tab', { hasText: 'Общая информация' }).click()
+      await page.locator('.cpg-affiliate-name', { hasText: 'Подрядчик 02' }).click()
+      await page.locator('.cpim-title', { hasText: 'Подрядчик 02' }).waitFor()
+      await openFocus()
+      assert.match(await page.locator('.cpf-status').innerText(), /вымышленный отчёт cp-2/)
+      await page.locator('.cpim-back').click()
+      await page.locator('.cpim-body .cpf[data-focus-state="ready"]').filter({ hasText: 'вымышленный отчёт cp-1' }).waitFor({ timeout: 60000 })
+      assert.deepEqual(await requests(), [{ id: 'cp-1', version: null }, { id: 'cp-2', version: null }, { id: 'cp-1', version: null }])
+
+      // Закрыли и открыли окно: отчёт прежнего открытия не переживает.
+      await page.locator('.cpim-x').click()
+      await page.locator('.cpim-modal').waitFor({ state: 'detached' })
+      await openWindow(page)
+      await openFocus()
+      assert.deepEqual((await requests()).at(-1), { id: 'cp-1', version: null })
+      assert.equal((await requests()).length, 4)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон 360: «Контур.Фокус» в окне — все подвкладки без прокрутки окна вбок', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&focusReady=cp-1&focusCompany=cp-1`, { viewport: { width: 360, height: 780 } })
+    try {
+      await openWindow(page)
+      await page.locator('.cpim-tab', { hasText: 'Контур.Фокус' }).click()
+      await page.locator('.cpim-body .cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
+      const titles = await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.firstChild.textContent.trim()))
+      assert.ok(titles.length >= 6, titles.join(', '))
+      for (const title of titles) {
+        await page.locator('.cpf-tabs [role="tab"]', { hasText: title }).click()
+        const fit = await page.evaluate(() => {
+          const body = document.querySelector('.cpim-body')
+          const wide = [...document.querySelectorAll('.cpim-body .cpf, .cpim-body .cpf *')]
+            .filter((el) => ['cpf-tabs', 'cpf-table-wrap'].every((name) => !el.closest(`.${name}`) || el.classList.contains(name)))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > 360.5 || r.left < -0.5) })
+            .map((el) => `${el.tagName}.${String(el.className).slice(0, 40)}`)
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, body: body.scrollWidth - body.clientWidth, wide }
+        })
+        assert.deepEqual(fit, { doc: 0, body: 0, wide: [] }, title)
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('аффилированная компания открывается в том же окне, «Назад» возвращает; статус, «в корзине» и несуществующий контрагент', async () => {
     const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cpInfoStatus=blacklist`)
     try {
@@ -354,7 +426,7 @@ describe('Окно контрагента: реестр договоров', { s
     try {
       await gone.page.locator('.cpim-modal').waitFor({ timeout: 60000 })
       await gone.page.getByText('Контрагент не найден').waitFor({ timeout: 60000 })
-      assert.deepEqual(await tabsOf(gone.page), ['Общая информация', 'Документы'])
+      assert.deepEqual(await tabsOf(gone.page), ['Общая информация', 'Документы', 'Контур.Фокус'])
       assert.deepEqual(gone.errors, [])
     } finally { await gone.close() }
   })
@@ -623,15 +695,16 @@ describe('Окно контрагента: реестр договоров', { s
   })
 
   it('светлая и тёмная тема: текст шапки не слабее 4,5:1, остальной — не слабее 3:1', async () => {
-    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cpInfoStatus=inactive`)
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&cpInfoStatus=inactive&focusReady=cp-1&focusCompany=cp-1`)
     try {
       await openWindow(page)
       await treeLoaded(page)
       for (const theme of ['light', 'dark']) {
         await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
-        for (const tab of ['Общая информация', 'Документы']) {
+        for (const tab of ['Общая информация', 'Документы', 'Контур.Фокус']) {
           await page.locator('.cpim-tab', { hasText: tab }).click()
           if (tab === 'Документы') await page.locator('.cpim-doc-section .s3-doc-table').first().waitFor({ timeout: 60000 })
+          if (tab === 'Контур.Фокус') await page.locator('.cpim-body .cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
           const rows = await page.evaluate(`(${CONTRAST.toString()})()(document.querySelector('.cpim-modal'))`)
           assert.ok(rows.length > 8, `${theme}/${tab}: найдено текстов ${rows.length}`)
           const weak = rows.filter((r) => r.ratio < (r.own ? 4.5 : 3))

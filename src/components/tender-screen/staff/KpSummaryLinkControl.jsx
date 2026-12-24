@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import TenderPopover from '../TenderPopover'
+import { showToast } from '../../CopyToast'
 import { IconLink, IconPencil } from '../../icons/ActionIcons'
 import { parseSummaryLinkInput, safeHttpUrl } from '../../../utils/tenderScreenModel'
 
@@ -79,6 +80,7 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     onBusyChange?.(false) // до close(): занятое окошко родитель не закрывает
     setSaving(false)
     if (result?.ok) {
+      if (parsed.value) showToast('Ссылка на сводную КП сохранена') // удалили ссылку — «сохранена» не говорим
       close()
       // Кнопка-якорь после записи меняется (нет ссылки ↔ ссылка с ✎): фокус — на ту, что появилась.
       requestAnimationFrame(() => anchorRef.current?.focus())

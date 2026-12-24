@@ -29,9 +29,10 @@ import { DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from './db.js'
 import { REFUSALS, DOC_REVIEW_SCOPE } from './apiKeys.js'
 
 // processing_put, processing_get, processing_list — запись и чтение журнала обработки ИИ (lib/docReviewProcessing.js).
-// message_put и file_put — сообщение в обсуждение карточки заявки и черновик его вложения (lib/docReviewMessages.js).
+// message_put и file_put — сообщение в обсуждение карточки заявки и черновик его вложения (lib/docReviewMessages.js); md_put —
+// «.md» к PDF заявки (lib/docCheckMd.js).
 export const DOC_REVIEW_CALLS = Object.freeze(['me', 'index', 'request', 'contract', 'file', 'processing_put', 'processing_get', 'processing_list',
-  'message_put', 'file_put'])
+  'message_put', 'file_put', 'md_put'])
 export const callResource = (call) => `doc_review:${call}`
 // Сколько секунд просить подождать при отказе «слишком часто» и «недоступно»: окно предела — минута.
 export const RETRY_AFTER_SECONDS = 60

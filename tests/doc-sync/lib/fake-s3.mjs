@@ -46,6 +46,13 @@ export function fakeS3() {
       const name = command.constructor.name
       const input = { ...command.input }
       calls.push({ name, input })
+      // Запись — только загрузка «.md» (pair-e2e.test.mjs).
+      if (name === 'PutObjectCommand') {
+        const buf = Buffer.from(input.Body)
+        const etag = md5(buf)
+        objects.set(input.Key, { buf, etag, size: buf.length })
+        return { ETag: etag }
+      }
       const object = objects.get(input.Key)
       if (name === 'HeadObjectCommand') {
         if (!object) throw notFound()

@@ -43,6 +43,8 @@
 //                                    когда повторить (раз в сутки, на шаге 0)
 //     replacePending                 замена байтов отложена (файл занят), готовый .part ждёт в .sync/parts
 //     etagCheckAt                    когда в последний раз сверяли ETag объекта у файла в состоянии 'hash-mismatch'
+//     pairOf                         это «.md» к PDF с этим ID (files[].md пакета). У него name — имя от фактического имени PDF
+//                                    на диске, а не от имени на портале; место считается после того, как встал PDF
 //     reg, unlinked                  файл записи реестра (id записи); запись больше не связана с заявкой — папка переносится
 //                                    в «9. Редакции\\Прежние связи с реестром», запись файла остаётся (путь в архиве связей):
 //                                    файл служит источником копии по SHA-256 и возвращается на место при повторной связи
@@ -51,6 +53,8 @@
 // устаревают.
 //
 // Правила, которые держит apply (и шаг 0):
+//   • «.md» лежит рядом со своим PDF и называется «<имя PDF на диске>.md», поэтому идёт вторым проходом: сначала переносятся и
+//     скачиваются обычные файлы, потом пары (planPairs). Ушедший с портала вместе с PDF — в «9. Редакции» под его именем.
 //   • Из-за изменений на портале ничего локального не удаляется. Исчезнувший с портала файл переносится в «9. Редакции» под
 //     именем `<имя> (до <дата>).<расширение>`. Удаляются только свои .part и пустые папки, которые программа освободила сама.
 //   • НИКОГДА не писать поверх файла. Новые байты ложатся на свободное имя (freeRel); замена файла, байты которого не менялись
@@ -71,7 +75,7 @@ import { ApiAuthError, ApiError } from './api.js'
 import { BUSY_CODES, createDownloader, hashFile } from './download.js'
 import {
   CARD_FILE, CORRESPONDENCE_FILE, DISCUSSION_DIR, HISTORY_DIR, HISTORY_FILE, OLD_LINKS_DIR, REGISTRY_DIR, REGISTRY_RECORD_FILE, SECTIONS, SKELETON_DIRS,
-  baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, planNames, registryRecordFolderName, requestFolderSegments, revisionName,
+  baseOfRel, dirOfRel, foldKey, joinRel, nameBudget, pairFiles, planNames, registryRecordFolderName, requestFolderSegments, revisionName,
   sanitizeName, sectionOf, splitExt, suffixedName, withSuffix,
 } from './layout.js'
 import { markFromInternet } from './motw.js'
@@ -411,11 +415,15 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       const seen = rec.modifiedOnPc ? rec.pc : rec
       files.push({ id, path: rec.path, size: seen?.size ?? null, mtimeMs: seen?.mtimeMs ?? null })
     }
-    const fileIds = new Set([...Object.keys(layout.files), ...(record.package?.files ?? []).map((f) => f.id)])
+    const pairIds = pairFiles(record.package?.files).map((f) => f.id)
+    const fileIds = new Set([...Object.keys(layout.files), ...(record.package?.files ?? []).map((f) => f.id), ...pairIds])
     return {
       id: record.id, hash: record.hash, acceptedAt: record.acceptedAt ?? null, missingSince: record.marks?.missingSince ?? null,
       folder: layout.folder, contractId: req.contractId ?? null, shown: Object.keys(layout.registry), request: { object: req.object ?? null, counterparty: req.counterparty ?? null, type: req.type, number: req.number },
       files, items: entityItems(layout), fileIds,
+      // «.md» принятого пакета без записи в раскладке (пакет принят программой 1.0.0) или в «9. Редакции» (после возврата с 1.0.0):
+      // для 1.1.0 заявка «не изменилась», поэтому пару докачивает шаг 0.
+      pairMissing: pairIds.some((id) => !layout.files[id] || Boolean(layout.files[id].goneAt)),
     }
   }
 
@@ -520,15 +528,51 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       return { id: f.id, dir: dirFor(f, layout), base: sanitizeName(f.name), current: rec?.path ?? null, placedBase: rec?.base ?? null, pinned: pinned.has(f.id) }
     })
     for (const [id, rec] of Object.entries(layout.files).sort(([a], [b]) => (a < b ? -1 : 1))) {
-      if (inPackage.has(id) || !rec.goneAt || !rec.path) continue
+      if (inPackage.has(id) || !rec.goneAt || !rec.path || followsPdf(rec, layout)) continue
       items.push({ id, dir: joinRel(layout.folder, ...SECTIONS.revisions), base: revisionName(rec.name, rec.goneAt), current: rec.path, placedBase: rec.base ?? null, pinned: pinned.has(id) })
     }
     return items
   }
   const planFileMoves = (files, layout, pinned = new Set()) => planNames(planItems(files, layout, pinned), { rootLength })
 
-  // Файл, изменённый на ПК, остаётся под своим именем; «ожидает переноса» он, пока на портале у него другое имя или раздел.
-  const stands = (rec, f, layout) => foldKey(dirOfRel(rec.path)) === foldKey(dirFor(f, layout)) && rec.base === sanitizeName(f.name)
+  // ── Пары «PDF → .md» ──────────────────────────────────────────────────────────────────────────────────────────────
+  // Где паре положено лежать: в папке своего PDF под его фактическим именем + «.md»; у PDF без байтов (ещё не скачан, 409, 410)
+  // — рядом с местом, которое ему назначил план. Одна функция на план переносов, отметку «ожидает переноса» и скачивание.
+  function pairSpot(pdfId, layout, plan) {
+    const rel = layout.files[pdfId]?.path ?? plan.get(pdfId)?.rel
+    return rel ? { dir: dirOfRel(rel), base: `${baseOfRel(rel)}.md` } : null
+  }
+  const spotOf = (f, layout, plan) => (f.pairOf && pairSpot(f.pairOf, layout, plan)) || { dir: dirFor(f, layout), base: sanitizeName(f.name) }
+
+  // «.md», ушедший с портала тем же пакетом, что и его PDF: имя в «9. Редакции» берётся от PDF, иначе при одноимённых PDF
+  // приписки разошлись бы и текст лёг рядом с чужим файлом. Заменённый или удалённый раньше — сам по себе.
+  function followsPdf(rec, layout) {
+    const pdf = rec.pairOf ? layout.files[rec.pairOf] : null
+    return Boolean(rec.goneAt && pdf?.path && pdf.goneAt === rec.goneAt)
+  }
+
+  // Желаемые положения только пар (и ушедших вместе с PDF) по фактическим местам остальных файлов. Второй проход после plan.
+  function planPairs(pairs, layout, plan, pinned) {
+    const followers = Object.entries(layout.files).filter(([, rec]) => rec.path && followsPdf(rec, layout)).sort(([a], [b]) => (a < b ? -1 : 1))
+    if (!pairs.length && !followers.length) return new Map()
+    const moving = new Set([...pairs.map((f) => f.id), ...followers.map(([id]) => id)])
+    const item = (id, spot, rec) => ({ id, ...spot, current: rec?.path ?? null, placedBase: rec?.base ?? null, pinned: pinned.has(id) })
+    const held = Object.entries(layout.files).filter(([id, rec]) => rec.path && !moving.has(id))
+      .map(([id, rec]) => ({ id, dir: dirOfRel(rec.path), base: rec.base ?? baseOfRel(rec.path), current: rec.path, placedBase: rec.base ?? null, pinned: true }))
+    const items = [
+      ...held,
+      ...pairs.map((f) => item(f.id, spotOf(f, layout, plan), layout.files[f.id])),
+      ...followers.map(([id, rec]) => item(id, pairSpot(rec.pairOf, layout, plan), rec)),
+    ]
+    return new Map([...planNames(items, { rootLength })].filter(([id]) => moving.has(id)))
+  }
+
+  // Файл, изменённый на ПК, остаётся под своим именем; «ожидает переноса» он, пока на портале у него другое имя или раздел
+  // (у пары — пока она не рядом со своим PDF под его именем).
+  const stands = (rec, f, layout, plan) => {
+    const spot = spotOf(f, layout, plan)
+    return foldKey(dirOfRel(rec.path)) === foldKey(spot.dir) && rec.base === spot.base
+  }
 
   // Нашёлся ли пропавший файл на ожидаемом месте или под приписками ID (процесс умер между rename и контрольной точкой).
   // Кандидаты строятся как для нового файла: желаемое место и прежнее, имена — простое, с первыми 8 знаками ID и с полным ID.
@@ -548,8 +592,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // Свести положение файлов к желаемому (переименование на портале, уход в «9. Редакции», незавершённые переносы).
   // Изменённый на ПК файл не переименовывается и не переносится (кроме переезда папки, relocateTree); занятый остаётся с
   // отметкой pendingMove (его переносит шаг 0). Контрольная точка — после каждого переноса.
-  async function convergeMoves({ files, layout, pinned, stats, persist, signal }) {
-    const plan = planFileMoves(files, layout, pinned)
+  async function convergeMoves({ files, layout, pinned, stats, persist, signal, plan = planFileMoves(files, layout, pinned) }) {
     const byId = new Map(files.map((f) => [f.id, f]))
     let changed = false
     for (const [id, rec] of Object.entries(layout.files)) {
@@ -623,7 +666,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       rec.path = destination
       rec.base = target.base
       const f = byId.get(id)
-      if (f) rec.name = f.name
+      if (f) rec.name = f.pairOf ? target.base : f.name
       delete rec.pendingMove
       stats.moved++
       changed = true
@@ -635,8 +678,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
   // ── Принятие байтов ───────────────────────────────────────────────────────────────────────────────────────────────
   // Запись для файла с байтами (общие поля).
   const fileFields = (f, planned, extra = {}) => ({
-    name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: planned.base, declared: f.sha256 ?? null,
-    ...(f.reg ? { reg: f.reg } : {}), ...extra,
+    name: f.pairOf ? planned.base : f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), base: planned.base, declared: f.sha256 ?? null,
+    ...(f.reg ? { reg: f.reg } : {}), ...(f.pairOf ? { pairOf: f.pairOf } : {}), ...extra,
   })
 
   // «Отпечаток не совпал» или «ок» по результату загрузки.
@@ -685,8 +728,11 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     // 2. Записи реестра в разделе 5 и файлы пакета: категории, возврат в пакет, исчезновение.
     const shown = await planRegistry({ id, req, layout, getContract })
     const files = [...(pkg.files ?? []), ...shown.files].sort(byUpload)
-    const inPackage = new Set(files.map((f) => f.id))
-    for (const f of files) {
+    // «.md» к PDF заявки — тоже файлы пакета, но их место зависит от того, где встал PDF: везде ниже они идут вторым проходом.
+    const pairs = pairFiles(pkg.files).sort(byUpload)
+    const all = [...files, ...pairs]
+    const inPackage = new Set(all.map((f) => f.id))
+    for (const f of all) {
       const rec = layout.files[f.id]
       if (!rec) continue
       rec.category = f.category
@@ -733,6 +779,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     // файл сначала ищется там, где ему быть (процесс мог умереть между rename и записью раскладки), иначе будет восстановлен.
     const pinned = new Set()
     const plan0 = planFileMoves(files, layout, pinned)
+    for (const [fileId, target] of planPairs(pairs, layout, plan0, pinned)) plan0.set(fileId, target)
     for (const [fileId, rec] of Object.entries(layout.files)) {
       if (!rec.path) continue
       throwIfAborted(signal)
@@ -766,14 +813,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
     if (await convergeMoves({ files, layout, pinned, stats, persist, signal })) await persist()
 
     // 6. Файлы, которые нужно получить: новые, без байтов (если пора), повторы, замены.
-    const byId = new Map(files.map((f) => [f.id, f]))
+    const byId = new Map(all.map((f) => [f.id, f]))
     const plan = planFileMoves(files, layout, pinned)
-    const jobs = []
-    for (const f of files) {
-      const rec = layout.files[f.id]
-      const job = await jobFor(f, rec, { nowIso, reconciling })
-      if (job) jobs.push(job)
-    }
 
     const failure = (f, rec, state, info = {}) => {
       const wait = GONE_RETRY_MS[state]
@@ -783,7 +824,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
         rec.nextTryAt = nextTryAt
       } else {
         layout.files[f.id] = {
-          name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), ...(f.reg ? { reg: f.reg } : {}), base: null, path: null,
+          name: f.name, category: f.category, section: f.dirRel ? 'registry' : sectionOf(f), ...(f.reg ? { reg: f.reg } : {}), ...(f.pairOf ? { pairOf: f.pairOf } : {}), base: null, path: null,
           size: f.size ?? null, mtimeMs: null, sha256: null, declared: f.sha256 ?? null, etag: null, state, goneAt: null, nextTryAt,
         }
       }
@@ -792,7 +833,8 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
 
     // Новые байты есть (.part или копия): положить на место, ничего не перезаписывая.
     const settleBytes = async (f, rec, got) => {
-      const planned = plan.get(f.id) ?? { rel: joinRel(dirFor(f, layout), sanitizeName(f.name)), base: sanitizeName(f.name) }
+      const spot = spotOf(f, layout, plan)
+      const planned = plan.get(f.id) ?? { rel: joinRel(spot.dir, spot.base), base: spot.base }
       const candidates = candidateRels(planned.rel, f.id, planned.base)
       if (rec?.path) return replaceBytes(f, rec, got, planned)
       // Файл мог уже лежать на месте (буфер восстановлен, или процесс умер после rename): тот же SHA-256 — не плодим дубль.
@@ -973,8 +1015,21 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       ...fileFields(f, planned), path: planned.rel, size: f.size ?? null, mtimeMs: null, sha256: f.sha256, etag: null, goneAt: null, nextTryAt: null,
       state: 'ok', modifiedOnPc: true, pc: { size: st.size, mtimeMs: st.mtimeMs },
     })
-    try {
+    const fetchAll = async (list) => {
+      const jobs = []
+      for (const f of list) {
+        const job = await jobFor(f, layout.files[f.id], { nowIso, reconciling })
+        if (job) jobs.push(job)
+      }
       await runPool(jobs, config.downloads ?? 4, worker)
+    }
+    try {
+      await fetchAll(files)
+      // Обычные файлы встали на места — теперь пары: лежащие переезжают к своим PDF, затем скачиваются недостающие.
+      const pairPlan = planPairs(pairs, layout, plan, pinned)
+      for (const [fileId, target] of pairPlan) plan.set(fileId, target)
+      if (await convergeMoves({ files: pairs, layout, pinned, stats, persist, signal, plan: pairPlan })) await persist()
+      await fetchAll(pairs)
     } finally {
       // Что успели — зафиксировано после каждого файла; здесь только страховка.
       await persist().catch(() => {})
@@ -990,7 +1045,7 @@ export function createEngine({ api, log, config }, { fsp = fs.promises, platform
       if (!rec.path) continue
       const f = byId.get(fileId)
       if (rec.modifiedOnPc && f) {
-        if (stands(rec, f, layout)) delete rec.pendingMove
+        if (stands(rec, f, layout, plan)) delete rec.pendingMove
         else rec.pendingMove = true
       }
     }

@@ -1044,6 +1044,50 @@
     "no_user_roles": 403,
     "blocked": 403
   },
+  "GET /api/doc-check-md/requests/:requestId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 503,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "GET /api/doc-check-md/files/:sourceId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 503,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "PUT /api/doc-check-md/files/:sourceId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 503,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
+  "DELETE /api/doc-check-md/files/:sourceId": {
+    "без токена": 401,
+    "неверный токен": 401,
+    "employee": 503,
+    "admin": 503,
+    "unapproved": 403,
+    "contractor": 403,
+    "contractor_noorg": 403,
+    "no_user_roles": 403,
+    "blocked": 403
+  },
   "POST /api/counterparty-focus/imports": {
     "без токена": 401,
     "неверный токен": 401,
@@ -1138,6 +1182,14 @@
     "включена: неизвестный ключ": 401
   },
   "HEAD /api/doc-review/v1/files/:id": {
+    "выгрузка выключена: без ключа": 503,
+    "выгрузка выключена: ключ в заголовке": 503,
+    "включена: без ключа": 401,
+    "включена: ключ только в ?key=": 401,
+    "включена: токен пользователя вместо ключа": 401,
+    "включена: неизвестный ключ": 401
+  },
+  "PUT /api/doc-review/v1/files/:id/md": {
     "выгрузка выключена: без ключа": 503,
     "выгрузка выключена: ключ в заголовке": 503,
     "включена: без ключа": 401,

@@ -245,15 +245,15 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
         },
         files: [
           { id: fid(0x102), category: 'doc_check_concept_agreement', name: 'Понятийное соглашение.pdf', size: 4821, mime: 'application/pdf', sha256: fakeSha('c'),
-            uploadedAt: '2026-12-10T07:10:00.000Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null },
+            uploadedAt: '2026-12-10T07:10:00.000Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null, md: null },
           { id: fid(0x100), category: 'general', name: 'Ведомость.docx', size: 4822,
             mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: null,
-            uploadedAt: '2026-12-10T07:15:02.004Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null },
+            uploadedAt: '2026-12-10T07:15:02.004Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null, md: null },
           { id: fid(0x101), category: 'general', name: 'Ведомость.docx', size: 4821,
             mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: fakeSha('a'),
-            uploadedAt: '2026-12-10T07:15:02.004Z', uploadedBy: { id: S.author, name: 'Сотрудник ОСП' }, note: 'Первая редакция' },
+            uploadedAt: '2026-12-10T07:15:02.004Z', uploadedBy: { id: S.author, name: 'Сотрудник ОСП' }, note: 'Первая редакция', md: null },
           { id: fid(0x103), category: 'doc_check_chat', name: 'Скриншот.png', size: 4821, mime: 'image/png', sha256: null,
-            uploadedAt: '2026-12-11T07:59:00.000Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null },
+            uploadedAt: '2026-12-11T07:59:00.000Z', uploadedBy: { id: null, name: 'Сотрудник ОСП' }, note: null, md: null },
         ],
         messages: [
           { id: mid(0x200), at: '2026-12-11T08:00:00.000Z', author: { id: null, name: 'Прежний автор' }, text: 'Раньше по id', fileIds: [] },
@@ -834,8 +834,9 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
       await sdb.read(null, (tx) => buildRequestPackage({ query: (text, values) => { texts.push(text); return tx.query(text, values) } }, S.R1), { repeatableRead: true })
       assert.equal(texts.filter((t) => /WITH RECURSIVE chain/.test(t)).length, 1)
       assert.equal(texts.filter((t) => /s\.owner_id = ANY\(\$1::uuid\[\]\)/.test(t)).length, 1)
-      // Было 7: jit, заявки, сотрудники, шаги, сообщения, история, файлы.
-      assert.equal(texts.length, 9, texts.join('\n---\n'))
+      // Было 7: jit, заявки, сотрудники, шаги, сообщения, история, файлы; с корпусом — 9; .md — ещё один (есть ли таблица; в этом стенде её нет,
+      // с таблицей добавляется чтение её строк — tests/osp-api/doc-check-md.test.mjs).
+      assert.equal(texts.length, 10, texts.join('\n---\n'))
       const index = []
       await sdb.read(null, (tx) => buildIndex({ query: (text, values) => { index.push(text); return tx.query(text, values) } }), { repeatableRead: true })
       assert.ok(index.every((t) => !/WITH RECURSIVE/.test(t)), 'индекс не читает цепочки отдельными запросами')
@@ -1033,7 +1034,7 @@ describe('Выгрузка заявок ДП/ДС: пакеты и индекс 
         SELECT 'doc_check_request', ('e5000000-0000-4000-8000-' || lpad(to_hex(g), 12, '0'))::uuid, 'k/' || g, 'f' || g || '.docx', 10 FROM generate_series(1, 200) g`)
       const large = await count()
       assert.equal(large.length, small.length)
-      assert.ok(small.length <= 12, `запросов на индекс: ${small.length}`)
+      assert.ok(small.length <= 13, `запросов на индекс: ${small.length}`)
       // Отметки о прочтении не читаются и не вызываются ни в индексе, ни в пакетах.
       const all = [...small, ...large].join('\n')
       assert.ok(!/doc_check_talk/.test(all))

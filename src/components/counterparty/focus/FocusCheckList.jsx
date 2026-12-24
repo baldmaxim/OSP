@@ -10,7 +10,7 @@ const CHECK_STYLE = {
   neutral: { tone: 'neutral', Icon: IconChecklist },
 }
 
-export default function FocusCheckList({ checks }) {
+export default function FocusCheckList({ checks, note = null }) {
   const [expanded, setExpanded] = useState(false)
   const listId = useId()
   const { visible, extraCount } = getVisibleChecks(checks, expanded)
@@ -31,6 +31,7 @@ export default function FocusCheckList({ checks }) {
           </button>
         )}
       </div>
+      {note && <p className="cpf-caption">{note}</p>}
       {visible.length > 0 ? (
         <ul className="cpf-checks" id={listId} role="list">
           {visible.map(({ text, tone }, index) => {

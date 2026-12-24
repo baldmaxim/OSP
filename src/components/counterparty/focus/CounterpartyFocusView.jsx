@@ -1,23 +1,56 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Notice } from '../../../shared/ui/notice'
 import { IconFile, IconLink } from '../../icons/ActionIcons'
-import FocusCheckList from './FocusCheckList'
-import FocusDetails from './FocusDetails'
-import FocusFinances from './FocusFinances'
-import FocusLegal from './FocusLegal'
-import FocusReportDetails from './FocusReportDetails'
-import FocusSummary from './FocusSummary'
-import { FOCUS_STATE_TEXT, getFocusState, sourceKind, sourceNote } from './focusModel.js'
+import FocusCourtsTab from './FocusCourtsTab'
+import FocusFinanceTab from './FocusFinanceTab'
+import FocusLicensesTab from './FocusLicensesTab'
+import FocusLinksTab from './FocusLinksTab'
+import FocusProcurementTab from './FocusProcurementTab'
+import FocusRequisitesTab from './FocusRequisitesTab'
+import FocusSummaryTab from './FocusSummaryTab'
+import FocusTabBar from './FocusTabBar'
+import FocusTaxesTab from './FocusTaxesTab'
+import { tabSources, visibleTabs } from './focusDetailsModel.js'
+import { FOCUS_STATE_TEXT, getFocusState, normalizeDetails, sourceLabel } from './focusModel.js'
 import './CounterpartyFocusTab.css'
 
 const STATE_TONE = { unavailable: 'warning', forbidden: 'warning', error: 'danger' }
+const PANEL = {
+  summary: FocusSummaryTab, links: FocusLinksTab, finance: FocusFinanceTab, taxes: FocusTaxesTab, courts: FocusCourtsTab,
+  procurement: FocusProcurementTab, licenses: FocusLicensesTab, requisites: FocusRequisitesTab,
+}
+
+// Отчёт с подвкладками по темам; под подвкладкой — из какой выгрузки и на какую дату её данные.
+function Report({ report, texts }) {
+  const id = useId()
+  const [tab, setTab] = useState('summary')
+  const details = useMemo(() => normalizeDetails(report.details), [report.details])
+  const tabs = useMemo(() => visibleTabs(details), [details])
+  // Отчёт мог измениться и лишиться выбранной подвкладки: тогда показывается «Сводка».
+  const active = tabs.some((t) => t.id === tab) ? tab : 'summary'
+  const Body = PANEL[active]
+  const sources = tabSources(active, report, details)
+  return (
+    <>
+      <FocusTabBar tabs={tabs} active={active} onSelect={setTab} idBase={id} />
+      <div className="cpf-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${active}`} data-tab={active}>
+        <Body report={report} details={details} texts={texts} />
+        <footer className="cpf-source" data-source-kind={[...new Set(sources.map((s) => s.kind))].join(' ')}>
+          {sources.map((s) => <span key={`${s.kind} ${s.date}`} className="cpf-inline cpf-source-date"><IconFile /> {sourceLabel(s.kind, s.date)}</span>)}
+          <span className="cpf-inline"><IconLink /> Совпадение по ИНН</span>
+        </footer>
+      </div>
+    </>
+  )
+}
 
 /**
  * Представление отчёта: чистый компонент, данные приходят пропами (читает их CounterpartyFocusTab через useCounterpartyFocus).
  * @param {{status?: import('./focusModel.js').FocusState, report?: import('./focusModel.js').FocusReport | null, onRetry?: () => void,
- *   actions?: import('react').ReactNode}} props actions — кнопки вкладки (обновление из файла); показываются при готовом отчёте и пустой вкладке «отчёта ещё нет».
+ *   actions?: import('react').ReactNode, texts?: {state: 'idle' | 'loading' | 'error', load: () => void}}} props actions — кнопки вкладки
+ *   (обновление из файла); показываются при готовом отчёте и пустой вкладке «отчёта ещё нет». texts — тексты судов тяжёлого отчёта.
  */
-export default function CounterpartyFocusView({ status, report, onRetry, actions = null }) {
+export default function CounterpartyFocusView({ status, report, onRetry, actions = null, texts }) {
   const state = getFocusState({ status, report })
   const loading = state === 'loading'
   const rootRef = useRef(null)
@@ -42,18 +75,7 @@ export default function CounterpartyFocusView({ status, report, onRetry, actions
     <div className="cpf" ref={rootRef} tabIndex={-1} role="region" aria-label="Отчёт Контур.Фокуса" data-focus-state={state}>
       {actions && (state === 'ready' || state === 'empty') && actions}
       {state === 'ready' ? (
-        <>
-          <FocusSummary company={report.company} reportDate={report.reportDate} refreshWarning={report.refreshWarning} />
-          <FocusCheckList checks={report.checks} />
-          <FocusFinances finance={report.finance} />
-          <FocusLegal arbitration={report.arbitration} enforcement={report.enforcement} />
-          <FocusReportDetails company={report.company} source={report.source} />
-          <FocusDetails details={report.details} reportDate={report.reportDate} />
-          <footer className="cpf-source" data-source-kind={sourceKind(report.source)}>
-            <span className="cpf-inline"><IconFile /> {sourceNote(report)}</span>
-            <span className="cpf-inline"><IconLink /> Совпадение по ИНН</span>
-          </footer>
-        </>
+        <Report report={report} texts={texts} />
       ) : (
         <div className="cpf-state" ref={stateRef} tabIndex={-1}>
           <Notice tone={STATE_TONE[state]} role="status" busy={loading}>

@@ -12,6 +12,7 @@
 //     5xx — через 15 минут; файлы «отпечаток не совпал» — только при смене sha256 в пакете или ETag объекта (HEAD раз в час);
 //   • пересчитывает желаемое положение (planFileMoves) по пакету и настройкам: сменился objectFolders — папка заявки
 //     переезжает по файлам; записи раскладки не устаревают, потому что в них нет «задач с путями»;
+//   • докачивает «.md» к PDF, которых нет рядом (пакет принят программой 1.0.0 — она про пары не знает);
 //   • ведёт указатель `.sync/pending.json` (pending.js): где есть незавершённая работа и с какого времени; повреждённый или
 //     потерянный файл восстанавливается из записей буфера;
 //   • чистит осиротевшие `.part` (ID файла нет ни в одном принятом пакете) — это свои временные файлы программы.
@@ -103,6 +104,7 @@ export function createReconciler(engine, { log, config, fsp = fs.promises }) {
       else if (entry.items.some((i) => itemDue(i, nowIso))) dirty.set(entry.id, 'due')
       else if (entry.folder && foldKey(entry.folder) !== foldKey(requestFolderSegments(entry.request, config.objectFolders).join('/'))) dirty.set(entry.id, 'folder')
       else if (!sameSet(engine.wantedRecords(entry), entry.shown)) dirty.set(entry.id, 'registry')
+      else if (entry.pairMissing) dirty.set(entry.id, 'pair-missing')
       else candidates.push(entry)
     }
     await statScan(ctx.signal, candidates, dirty)

@@ -32,7 +32,8 @@
   `protected`, в `columns` — только после миграции на базе шлюза. Тесты — `tests/osp-api/db-protected-columns.test.mjs` и сверка на настоящем
   PostgREST `tests/db/protected-columns-postgrest.test.mjs` (двойники с разрешённой колонкой и матрица написаний пути связи; Docker, под `flock` тяжёлых
   прогонов), а также проверка представлений и функций `allow.json` по каталогу базы `tests/db/gateway-relations-audit.test.mjs`. Имя возможности образа —
-  `GUARD_CAPABILITY` (`dbProtectedColumns.js`, сейчас `counterparty-focus-guard-2`): при исправлении обхода защиты оно меняется (`-3`, …), прежние имена остаются в метке
+  `GUARD_CAPABILITY` (`dbProtectedColumns.js`, сейчас `counterparty-focus-guard-3`: шлюз и PostgREST читают адрес одинаково — `#` и `\` в именах отклоняются,
+  `addressProblem` в `dbGateway.js`): при исправлении обхода защиты оно меняется (`-4`, …), прежние имена остаются в метке
   образа, владелец закрепляет новое (`deploy.sh require-capability`; `deploy/docker/README.md`). Колонка `focus_details` (20270405) прежнему образу неизвестна — образ с `-2`
   выкладывают и закрепляют до миграции, `migrate` без него откажет.
 - **Охват по объектам** — одно правило `osp_object_scope()` (20270120): `object_ids`, иначе прежний `object_id`, иначе роль

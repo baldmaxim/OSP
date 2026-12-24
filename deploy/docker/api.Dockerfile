@@ -23,10 +23,12 @@ COPY server/osp-api/src ./src
 #   (focus_data, focus_report_date, focus_imported_at, ogrn, full_name); прежний образ отдал бы их через select=*.
 #   counterparty-focus-guard-2 — то же и для focus_details (расширенные сведения детальной выгрузки, миграция 20270405): образ с одним
 #   первым именем этой колонки в protected не знает и отдал бы её через select=focus_details и принял бы запись в неё.
+#   counterparty-focus-guard-3 — закрыт обход защиты через адрес запроса («#», «\» в именах колонок, or / and с кавычками и скобками):
+#   прежний образ отдаёт так все колонки, включая защищённые.
 # Добавлять возможность сюда можно только вместе с кодом, который её обеспечивает.
 # Имя защиты — GUARD_CAPABILITY в server/osp-api/src/lib/dbProtectedColumns.js; при исправлении обхода защиты оно меняется (…-3, …-4), а прежние
 # имена остаются в метке (правило — deploy/docker/README.md, «Нижняя граница возможностей выпуска»).
-LABEL ru.su10.osp.capabilities="counterparty-focus-guard,counterparty-focus-guard-2"
+LABEL ru.su10.osp.capabilities="counterparty-focus-guard,counterparty-focus-guard-2,counterparty-focus-guard-3"
 USER node
 EXPOSE 8787
 # Жив ли процесс. Готовность зависимостей (/api/ready) проверяет выкладка — deploy/docker/deploy.sh.

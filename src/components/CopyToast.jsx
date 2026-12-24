@@ -7,8 +7,10 @@ import './CopyToast.css'
 // (30.10.2026, по просьбе пользователя — телефоны и почта контактов участников тендера).
 //
 // copyWithToast(text, message) копирует и на пару секунд показывает плашку; повторное нажатие показывает её
-// заново. Не скопировалось (браузер не дал) — плашка «Не удалось скопировать». Плашка рисуется в своём корне
-// в <body>, как подсказка FolderOpen: зовут из ячеек таблиц, провайдер на страницу не нужен.
+// заново. Не скопировалось (браузер не дал) — плашка «Не удалось скопировать». showToast(message) — та же плашка
+// с галочкой после удавшегося действия (без буфера обмена). Плашка рисуется в своём корне в <body>, как подсказка
+// FolderOpen: зовут из ячеек таблиц, провайдер на страницу не нужен. Корень создаётся сразу при загрузке модуля:
+// область для диктора должна стоять в странице раньше первого текста, иначе первую плашку он не прочтёт.
 
 const TOAST_MS = 1800
 
@@ -38,6 +40,11 @@ export async function copyWithToast(text, message = 'Скопировано') {
   return ok
 }
 
+export function showToast(message) {
+  ensureHost()
+  setState({ toast: { ok: true, text: message, id: Date.now() } })
+}
+
 const IconCheck = () => (
   <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -57,7 +64,7 @@ function CopyToastHost() {
   // Область role="status" стоит всегда — экранный диктор читает плашку, появившуюся внутри неё.
   // key — каждое нажатие заново проигрывает появление.
   return (
-    <div role="status">
+    <div role="status" aria-live="polite">
       {toast && (
         <div key={toast.id} className={`copy-toast${toast.ok ? '' : ' is-error'}`}>
           {toast.ok && <span className="copy-toast-ic"><IconCheck /></span>}
@@ -67,3 +74,5 @@ function CopyToastHost() {
     </div>
   )
 }
+
+if (typeof document !== 'undefined' && document.body) ensureHost()

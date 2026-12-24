@@ -11,10 +11,17 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
   // При отказе охвата имена ранее обработанных слотов больше не доступны;
   // убираем их синхронно из рендера, затем сбрасываем и прерываем попытку.
   useEffect(()=>{if(scopeDenied){controller.current?.abort();batch.current=null;setResult([]);setReadError(false);setBusy(false)}},[scopeDenied])
+  // Пока идёт фоновый опрос сводки, вызывающий передаёт allowed=false без ошибки, а прежняя сводка остаётся на экране. Право на действие
+  // за жизнь компонента не меняется (смена прав меняет accessKey), поэтому подтверждённое право держим до ошибки чтения: кнопку
+  // блокирует только своё действие (busy, blocked). Устаревшее основание отсекает сервер по expectedContentToken.
+  const confirmedKey=useRef(null)
+  if(allowed)confirmedKey.current=accessKey
+  else if(summaryError)confirmedKey.current=null
+  const granted=allowed||!summaryError&&confirmedKey.current===accessKey
   const slots=summary?.slots||[]
   const targets=slots.filter(s=>!s.archivedAt&&freshLiveLink(currentLinkOf(s),summary?.intervalSec))
     .map(s=>({name:s.name,slotId:s.slotId,link:currentLinkOf(s),token:currentLinkOf(s).source.contentToken}))
-  const canBatchBase=!scopeDenied&&allowed&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
+  const canBatchBase=!scopeDenied&&granted&&summary?.enabled&&summary.canEdit&&!summary.readOnly&&!summary.deletedAt&&
     ['Заявка на тендер','Подготовка ВОР','Идет тендерная процедура','Подведение итогов'].includes(summary.status)&&targets.length>0
   // Выпуск — книга EstiMat: без операции книги пакет послал бы N запросов, и каждый получил бы отказ.
   const canBatch=!!canBatchBase&&releaseBookReady(summary)
@@ -56,7 +63,9 @@ export default function LiveVorBatch({summary,summaryError,allowed,reload,blocke
         }
       }
       if(ac.signal.aborted)return
-      const actual=await reload()
+      // null — не прочиталось или это чтение вытеснил начавшийся позже фоновый опрос (ответ старого запроса хук отбрасывает,
+      // поэтому результат действия он не затрёт). Различить их нечем — читаем ещё раз.
+      const actual=await reload()||(ac.signal.aborted?null:await reload())
       if(ac.signal.aborted)return
       if(!actual){allSucceeded=false;if(mounted.current)setReadError(true)}
       else for(const row of outcomes){

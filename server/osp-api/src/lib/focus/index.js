@@ -4,6 +4,9 @@
 // результата); parseFocusWorkbook — тот же разбор в текущем процессе (для тестов и дочернего процесса).
 //   parseFocusWorkbook(buffer, { limits, reportDate }) → { ok: true, kind, sheet, columns, warnings, missingOptional, stats, rows } | { ok: false, code, detail };
 //                                            kind — 'registry' (лист «Список организаций») или 'company' (детальная выгрузка, «Сводка и история», company.js)
+//                                            строка: values (стандартный блок) и details (расширенные сведения focus_details без reportDate: у
+//                                            реестра — часть «registry»); errors — пропуск строки, warnings (только реестр) — замечания; unknownColumns —
+//                                            нераспознанные заголовки реестра; present строки — поля стандартного блока, что есть в файле
 //   runFocusParseChild(buffer, { limits, timeoutMs, signal, reportDate }) → тот же результат + parse_timeout | parse_memory | parse_crashed |
 //                                                                parse_aborted | result_too_large; промис — после close процесса
 //   buildFocusData(row, { fileName, sheet, kind }) → focus_data без source.jobId;  comparableFocusData(focusData, { ogrn, fullName }) → строка для сравнения

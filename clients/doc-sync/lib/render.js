@@ -12,7 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { formatCalendarDate, formatDate, formatDateTime } from './util.js'
-import { baseOfRel, contractLabel, requestTypeLabel } from './layout.js'
+import { baseOfRel, contractLabel, pairFiles, requestTypeLabel } from './layout.js'
 
 export const PORTAL_URL = 'https://tender.su10.ru'
 export const requestLink = (id) => `${PORTAL_URL}/doc-check-requests?request=${id}`
@@ -23,7 +23,7 @@ const STATUS_LABELS = {
   new: 'Новые заявки',
   in_progress: 'В работе',
   edo: 'Выгрузка по ЭДО',
-  signal: 'Загрузка в Signal',
+  signal: 'Загрузка в Signal и Larix',
   accounting: 'Загрузка в 1С',
   done: 'Завершено',
   awaiting_scan: 'Ожидаем скан ДП/ДС, подписанного в бумажном виде',
@@ -62,15 +62,17 @@ export const quote = (text) => String(text).replace(/\r\n?/g, '\n').split('\n').
 export const bytes = (n) => (Number.isFinite(n) ? `${n} Б` : '—')
 
 // ── Строки перечня файлов ─────────────────────────────────────────────────────────────────────────────────────────
-// Перечень строится из пакета и раскладки: сначала файлы пакета в порядке пакета, затем исчезнувшие — по дате ухода
-// и ID. Чистая функция: тот же вход — тот же результат.
+// Перечень строится из пакета и раскладки: сначала файлы пакета в порядке пакета («.md» — строкой под своим PDF), затем
+// исчезнувшие — по дате ухода и ID. Чистая функция: тот же вход — тот же результат.
 export function fileRows(pkg, layout) {
   const files = layout?.files ?? {}
   const inPackage = new Set()
   const rows = []
   for (const f of pkg?.files ?? []) {
-    inPackage.add(f.id)
-    rows.push({ id: f.id, name: f.name, size: f.size, declared: f.sha256 ?? null, rec: files[f.id] ?? null, gone: null })
+    for (const x of [f, ...pairFiles([f])]) {
+      inPackage.add(x.id)
+      rows.push({ id: x.id, name: x.name, size: x.size, declared: x.sha256 ?? null, rec: files[x.id] ?? null, gone: null })
+    }
   }
   const gone = Object.entries(files).filter(([id, rec]) => !inPackage.has(id) && rec.goneAt && !rec.reg && !rec.unlinked)
     .sort(([ai, a], [bi, b]) => (a.goneAt < b.goneAt ? -1 : a.goneAt > b.goneAt ? 1 : ai < bi ? -1 : 1))

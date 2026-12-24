@@ -154,7 +154,9 @@ describe('osp-api: права объявлены на маршруте, закр
     assert.ok(focusRoutes.every((x) => x.kind === 'user' && x.require === 'employee'), 'только вошедший сотрудник')
     assert.deepEqual(focusRoutes.filter((x) => x.preBody).map((x) => `${x.method} ${x.url}`), ['POST /api/counterparty-focus/imports'])
     assert.equal(focusRoutes.find((x) => x.method === 'POST').body, null, 'схемы тела у приёма файла нет: тело бинарное')
-    assert.ok(table.filter((x) => !x.url.startsWith('/api/counterparty-focus/')).every((x) => !('preBody' in x)), 'режим preBody — только у приёма файла')
+    // Второй приём байтов сотрудника — «.md» к PDF заявки (routes/docCheckMd.js).
+    assert.deepEqual(table.filter((x) => !x.url.startsWith('/api/counterparty-focus/') && 'preBody' in x).map((x) => `${x.method} ${x.url}`),
+      ['PUT /api/doc-check-md/files/:sourceId'], 'режим preBody — только у приёма файла')
   })
 
   it('замер «кто → маршрут → код ответа»: каждый класс пользователей на каждом маршруте, включая запрос без входа', async () => {
@@ -287,6 +289,12 @@ describe('osp-api: права объявлены на маршруте, закр
     Object.assign(requests, {
       'GET /api/counterparty-focus/cards': { method: 'GET', url: '/api/counterparty-focus/cards' },
       'GET /api/counterparty-focus/cards/:id': { method: 'GET', url: `/api/counterparty-focus/cards/${FOCUS_ID}` },
+      // «.md» к PDF заявки ДП/ДС (routes/docCheckMd.js): только вошедший сотрудник; здесь своей базы нет — пропущенный правами получает 503.
+      // Права на настоящей базе — tests/osp-api/doc-check-md.test.mjs и tests/db/doc-check-file-md-db.test.mjs.
+      'GET /api/doc-check-md/requests/:requestId': { method: 'GET', url: '/api/doc-check-md/requests/0f0e0d0c-0b0a-4908-8706-050403020100' },
+      'GET /api/doc-check-md/files/:sourceId': { method: 'GET', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100' },
+      'PUT /api/doc-check-md/files/:sourceId': { method: 'PUT', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100', headers: { 'content-type': 'text/markdown' }, payload: '# synthetic' },
+      'DELETE /api/doc-check-md/files/:sourceId': { method: 'DELETE', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
       'POST /api/counterparty-focus/imports': { method: 'POST', url: '/api/counterparty-focus/imports', payload: Buffer.from('PK-synthetic'),
         headers: { 'content-type': 'application/octet-stream', 'x-osp-expected-user': FOCUS_ID, 'x-focus-file-name': encodeURIComponent('Мои_контрагенты-2026-12-10.xlsx') } },
       'GET /api/counterparty-focus/imports/:jobId': { method: 'GET', url: `/api/counterparty-focus/imports/${FOCUS_ID}` },
@@ -346,6 +354,8 @@ describe('osp-api: права объявлены на маршруте, закр
       ['GET /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
       ['HEAD /api/doc-review/v1/files/:id', `/api/doc-review/v1/files/${REQ_ID}`],
       // Журнал обработки ИИ (п. 4.10): запись — PUT с телом; ключ проверяется в onRequest, до тела, — отказы те же.
+      // «.md» к PDF: тоже PUT без тела в замере — ключ проверяется в onRequest, отказ тот же.
+      ['PUT /api/doc-review/v1/files/:id/md', `/api/doc-review/v1/files/${REQ_ID}/md`],
       ['PUT /api/doc-review/v1/requests/:id/processing/:corpusHash', `/api/doc-review/v1/requests/${REQ_ID}/processing/${'c'.repeat(64)}`],
       ['GET /api/doc-review/v1/requests/:id/processing', `/api/doc-review/v1/requests/${REQ_ID}/processing`],
       ['GET /api/doc-review/v1/processing', '/api/doc-review/v1/processing'],
@@ -455,6 +465,18 @@ describe('osp-api: права объявлены на маршруте, закр
     const focusTitles = Object.keys(measured).filter((t) => t.includes(' /api/counterparty-focus/'))
     assert.equal(focusTitles.length, 5)
     for (const title of focusTitles) {
+      const row = measured[title]
+      assert.equal(row['без токена'], 401, title)
+      assert.equal(row['неверный токен'], 401, title)
+      for (const denied of ['unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
+      assert.equal(row.employee, 503, `${title}: сотрудник`)
+      assert.equal(row.admin, 503, `${title}: администратор`)
+    }
+    // «.md» к PDF: без входа и с чужим токеном — 401; подрядчик, неодобренный, заблокированный, без роли — 403; сотрудник и администратор
+    // прошли права (503: своей базы нет).
+    const mdTitles = Object.keys(measured).filter((t) => t.includes(' /api/doc-check-md/'))
+    assert.equal(mdTitles.length, 4)
+    for (const title of mdTitles) {
       const row = measured[title]
       assert.equal(row['без токена'], 401, title)
       assert.equal(row['неверный токен'], 401, title)

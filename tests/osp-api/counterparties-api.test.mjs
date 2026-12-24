@@ -481,7 +481,7 @@ describe('внешний API «Контрагенты»: чтение на на�
         refreshWarning: null,
         source: { fileName: 'выгрузка-тест.xlsx', sheet: 'Список организаций', row: 7, kind: 'registry', importedAt: '2026-12-17T23:30:00.000Z' },
         company: {
-          name: 'ООО «Отчёт готов»', inn: INN.ready, kpp: '770601001', ogrn: ogrn13('102770000002'),
+          name: 'ООО «Отчёт готов»', fullName: null, inn: INN.ready, kpp: '770601001', ogrn: ogrn13('102770000002'),
           status: 'Действующая организация', registeredOn: '2015-03-02', liquidatedOn: null, okvedCode: '41.20',
           okvedName: 'Строительство жилых и нежилых зданий', smeCategory: 'Малое предприятие', staff: 120, authorizedCapital: '10000.00',
           otherInfo: 'Первая строка\nВторая строка',
@@ -491,6 +491,7 @@ describe('внешний API «Контрагенты»: чтение на на�
         arbitration: { defendant: { count: 2, amount: '150000.00' }, plaintiff: { count: 0, amount: null } },
         enforcement: { count: 1, amount: '20000.00' },
         details: null,
+        keptFields: {},
       },
     })
     assert.ok(!JSON.stringify(body).includes(REPORT.source.jobId), 'идентификатор задания наружу не выходит')
@@ -519,7 +520,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.deepEqual(broken.source, { fileName: '', sheet: '', row: null, kind: 'registry', importedAt: '2026-12-18T00:00:00.000Z' })
     assert.equal(broken.details, null)
     assert.deepEqual(broken.company, {
-      name: 'ООО «Отчёт повреждён»', inn: inn10('770000009'), kpp: null, ogrn: ogrn13('102770000003'), status: null, registeredOn: null, liquidatedOn: null,
+      name: 'ООО «Отчёт повреждён»', fullName: null, inn: inn10('770000009'), kpp: null, ogrn: ogrn13('102770000003'), status: null, registeredOn: null, liquidatedOn: null,
       okvedCode: null, okvedName: null, smeCategory: null, staff: null, authorizedCapital: null, otherInfo: null,
     })
     assert.deepEqual(broken.checks, [{ text: 'Одна отметка', tone: 'neutral' }])
@@ -539,12 +540,16 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.equal(d.version, 1)
     assert.equal(d.reportDate, '2026-12-22')
     assert.equal(d.heads[0].name, 'Иванов Иван Иванович')
-    assert.deepEqual(Object.keys(d.heads[0]), ['position', 'name', 'inn', 'since'])
-    assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', values: { 2025: 123 } }] }, 'значения — только по перечисленным годам')
-    assert.deepEqual(d.arbitration.plaintiff, [{ date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено' }])
+    assert.deepEqual(Object.keys(d.heads[0]), ['position', 'name', 'inn', 'ogrn', 'sharePercent', 'amountRub', 'since', 'firstRecordAt', 'group', 'note'])
+    assert.deepEqual(d.finance, { years: [2025], rows: [{ form: 1, code: '1600', name: 'Баланс', group: null, values: { 2025: 123 }, startValues: {} }], notes: [] }, 'значения — только по перечисленным годам')
+    assert.deepEqual(d.arbitration.plaintiff, [{
+      date: '2026-01-15', number: 'А40-1/2026', category: 'Взыскание', amountRub: 1000, status: 'Рассмотрено',
+      plaintiffs: [], defendants: [], thirdParties: [], interestedParties: [], instances: null, annotation: null, note: null,
+    }])
+    assert.deepEqual([d.registryDate, d.sources.heads, d.sources.finance], [null, 'company', 'company'])
     assert.deepEqual(d.arbitration.defendant, [])
     assert.deepEqual(d.truncated, { 'arbitration.plaintiff': 340 })
-    assert.deepEqual(d.names, { foreign: null })
+    assert.deepEqual(d.names, { short: null, foreign: null })
     assert.ok(!JSON.stringify(body).includes(LEAK), 'лишних ключей focus_details нет в ответе')
     assert.ok(!('jobId' in d) && !('hidden' in d.registration) && !('fax' in d.contacts))
 

@@ -972,6 +972,25 @@
 .dc-file-meta { color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); font-variant-numeric: tabular-nums; }
 .dc-file-btn { width: 1.75rem; height: 1.75rem; }
 .dc-file-del:hover { color: var(--danger-color); }
+.dc-file-actions { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 0.375rem; }
+/* «.md» (распознанный текст) к PDF: пунктир — файла нет, зелёная заливка — есть (различаются не только цветом). */
+.dc-file-md { border: 1px dashed var(--border-color-dark); font-family: inherit; font-size: var(--ui-hint); line-height: 1; font-weight: var(--ui-semibold); }
+span.dc-file-md { cursor: progress; }
+.dc-file-md.is-on, .dc-file-md.is-on:hover { border-style: solid; border-color: currentColor; background: color-mix(in srgb, #16a34a 12%, var(--bg-secondary)); color: #15803d; }
+[data-theme='dark'] .dc-file-md.is-on, [data-theme='dark'] .dc-file-md.is-on:hover { color: #86efac; }
+.dc-file-md:focus-visible { outline: 2px solid var(--ui-link, #2563eb); outline-offset: 1px; }
+/* Меню «.md» — в body: окно заявки на телефоне стоит слоем 1260, поэтому выше него. */
+.doc-md-menu.dc-md-menu { z-index: 1300; }
+@media (pointer: coarse) { .dc-md-menu button { min-height: 2.5rem; } }
+/* Узкий телефон: кнопок до четырёх — у строки с «.md» они уходят второй строкой под имя. */
+@media (max-width: 480px) {
+  .dc-file.has-md { flex-wrap: wrap; }
+  .dc-file.has-md .dc-file-actions { flex-basis: 100%; justify-content: flex-end; }
+}
+/* Окно «Посмотреть»: текст .md как есть. */
+.dc-md-note { margin: 0; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.dc-md-state { margin: 0; color: var(--text-secondary); }
+.dc-md-text { margin: 0; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 0.5rem; background: var(--bg-primary); color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--ui-th); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Статус — столбцом: длинные названия колонок читаются целиком, текущий виден сразу. */
 .dc-status-list { display: flex; flex-direction: column; padding: 0.25rem; }

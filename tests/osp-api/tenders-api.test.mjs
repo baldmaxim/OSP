@@ -6,8 +6,11 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { BAD_FUNCTIONS, BAD_WIRE } from './lib/protected-columns-cases.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
@@ -282,5 +285,163 @@ describe('API «Тендеры»: защищённые колонки counterpar
     assert.equal((await get('/api/db/counterparties?select=id,ogrn,full_name,focus_data')).statusCode, 403)
     assert.equal((await get('/api/db/tenders?select=id,counterparties(id,ogrn)')).statusCode, 403)
     assert.equal(upstream.length, 0)
+  })
+})
+
+// Адрес запроса проверка колонок и PostgREST обязаны читать одинаково. Здесь — настоящий сокет и подделка PostgREST за HTTP: то, что
+// служба перешлёт в базу, проходит тот же разбор адреса (new URL), что на сервере, а app.inject отрезает «#…» ещё до службы.
+describe('API «Тендеры»: защищённые колонки и формы адреса, которые читаются по-разному', { skip }, () => {
+  const HIDDEN = ['focus_data', 'focus_report_date', 'focus_imported_at', 'ogrn', 'full_name', 'focus_details']
+  let app
+  let upstreamServer
+  const seen = []
+  before(async () => {
+    const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
+    const { registerDbGateway, createInternalTokens, SECTION_MAP } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
+    const { createTendersApi } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    upstreamServer = http.createServer((req, res) => {
+      seen.push(req.url)
+      req.resume()
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('[]')
+    })
+    await new Promise((r) => upstreamServer.listen(0, '127.0.0.1', r))
+    app = Fastify({ logger: false })
+    registerDbGateway(app, {
+      config: { dbGateway: { upstream: `http://127.0.0.1:${upstreamServer.address().port}` }, auth: {} },
+      gatewayOn: true,
+      // Настоящий список шлюза и настоящая карта разделов: отказ не должен держаться на урезанном списке теста.
+      allow: JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', 'allow.json'), 'utf8')),
+      sectionMap: SECTION_MAP,
+      mint: createInternalTokens({ secret: SECRET, dbRole: 'api_login' }),
+      tendersApi: createTendersApi({ apiKeys: { resolveTenders: async () => ({ ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот' } }), logCall: () => {} }, limiters: {} }),
+    })
+    await app.listen({ port: 0, host: '127.0.0.1' })
+  })
+  after(async () => {
+    app?.server.closeAllConnections()
+    await app?.close()
+    await new Promise((r) => (upstreamServer ? upstreamServer.close(r) : r()))
+  })
+
+  // Адрес уходит в службу байт в байт (клиент не чинит и не отрезает его). → { status, body }
+  const get = (target) => new Promise((resolve, reject) => {
+    const socket = net.connect(app.server.address().port, '127.0.0.1', () => {
+      socket.write(`GET ${target} HTTP/1.1\r\nhost: x\r\nx-api-key: tn-good\r\nconnection: close\r\n\r\n`)
+    })
+    let data = ''
+    socket.setEncoding('utf8')
+    socket.on('data', (c) => { data += c })
+    socket.on('error', reject)
+    socket.on('close', () => resolve({ status: Number(data.split(' ')[1]), body: data.slice(data.indexOf('\r\n\r\n') + 4) }))
+  })
+  const refused = async (target, status) => {
+    seen.length = 0
+    const res = await get(target)
+    assert.equal(res.status, status, `${target} → ${res.status} ${res.body}; в базу ушло: ${seen.join(' ')}`)
+    assert.equal(seen.length, 0, `${target}: до PostgREST не дошло`)
+  }
+  const q = (text) => encodeURIComponent(text)
+
+  it('обычные запросы ключа по настоящим спискам проходят: колонки, связи, or с текстом в кавычках, пример из «Доступа к API»', async () => {
+    const { API_RESOURCES } = await import(path.join(SERVER, 'src', 'lib', 'apiKeys.js'))
+    const example = API_RESOURCES.find((r) => r.code === 'tenders').examplePath
+    assert.match(example, /work_description/, 'колонки description у тендеров нет')
+    for (const target of [
+      example,
+      '/api/db/counterparties?select=id,name,inn&order=name.asc',
+      `/api/db/counterparties?select=id,name&or=${q('(name.ilike."*а (б), в*",inn.ilike.*77*)')}`,
+      `/api/db/tenders?select=id,counterparties(name)&work_description=ilike.${q('*№\\1 #2*')}`,
+      '/api/db/tenders?select=id,cp:counterparties!winner_counterparty_id(id,name)&order=cp(name).asc',
+    ]) {
+      seen.length = 0
+      const res = await get(target)
+      assert.equal(res.status, 200, `${target} → ${res.body}`)
+      assert.equal(seen.length, 1, target)
+    }
+  })
+
+  it('связь по имени колонки-ключа, разворот и json-путь — отказ по настоящим спискам', async () => {
+    for (const col of HIDDEN) {
+      await refused(`/api/db/tenders?select=id,w:winner_counterparty_id(id,${col})`, 403)
+      await refused(`/api/db/tender_counterparties?select=id,...counterparties(${col})`, 403)
+      await refused(`/api/db/tenders?select=id,tender_winners(counterparties(x:${col}->>a))`, 403)
+      await refused(`/api/db/counterparties?select=id&${col}->>a=eq.1`, 403)
+    }
+  })
+
+  it('«#» в параметрах — отказ: PostgREST получил бы только часть адреса, и «select» после «#» пропал бы', async () => {
+    await refused('/api/db/counterparties?order=name#&select=id', 400)
+    await refused('/api/db/counterparties?id=neq.00000000-0000-4000-8000-000000000000#&select=id', 400)
+    await refused('/api/db/tenders?select=id#,counterparties(ogrn)', 400)
+  })
+
+  it('обратная косая черта в имени колонки — отказ: PostgREST читает «"og\\rn"» как ogrn', async () => {
+    await refused(`/api/db/counterparties?select=id&order=${q('"og\\rn".desc')}`, 400)
+    await refused(`/api/db/tenders?select=id,cp:counterparties(id)&order=${q('cp("og\\rn").desc')}`, 400)
+    await refused(`/api/db/counterparties?select=id&${q('"focus\\_data"->>company')}=like.*`, 400)
+    await refused(`/api/db/tenders?select=id,counterparties(id)&${q('counterparties."og\\rn"->x')}=eq.1`, 400)
+  })
+
+  it('or / and: защищённая колонка видна при любой расстановке кавычек, скобок и пробелов', async () => {
+    for (const value of [
+      '(name.eq.a",ogrn.eq.1,name.eq.b")',
+      '(and (name.eq.x,ogrn.eq.1))',
+      '(name.eq.x,not.or\t(name.eq.y,full_name.like.A*))',
+      '(name.cs.{(},ogrn.eq.1,name.cs.{)})',
+      '(name.eq.a",focus_data->company->>name.like.A*,name.eq.b")',
+      '(name.eq.a","og\\rn".eq.1,name.eq.b")',
+    ]) {
+      await refused(`/api/db/counterparties?select=id&or=${q(value)}`, 403)
+      await refused(`/api/db/tenders?select=id,cp:counterparties(id)&cp.or=${q(value)}`, 403)
+    }
+  })
+
+  // PostgREST обрезает любое имя на первом NUL (trimNullChars): «ogrn%00zz» уходит в базу как ogrn, а проверка по словам видит другое имя.
+  it('байт NUL в любом имени или значении параметра — отказ 400 до PostgREST', async () => {
+    for (const target of [
+      `/api/db/counterparties?select=id&or=${q('(name.eq.a","ogrn\u0000".eq.222,name.eq.b")')}`,
+      '/api/db/counterparties?select=id&%22ogrn%00zz%22=like.1*',
+      '/api/db/counterparties?select=id&%22focus_data%00%22->>x=eq.7',
+      '/api/db/counterparties?select=id&ogrn%00=eq.1',
+      '/api/db/counterparties?select=id,%22ogrn%00%22',
+      '/api/db/counterparties?select=id&order=%22ogrn%00%22.desc',
+      '/api/db/counterparties?select=id&name=eq.a%00',
+      `/api/db/tenders?select=id,counterparties(id)&counterparties.or=${q('("ogrn\u0000".eq.222)')}`,
+      '/api/db/tenders?select=id,counterparties(id)&counterparties.%22full_name%00%22=eq.1',
+    ]) await refused(target, 400)
+  })
+
+  it('NUL в имени колонки тела записи и аргумента функции — отказ 400: на любой глубине, в повторном ключе и в форме', async () => {
+    const post = async (target, body, type = 'application/json') => {
+      seen.length = 0
+      const res = await app.inject({ method: 'POST', url: target, headers: { 'x-api-key': 'tn-good', 'content-type': type }, payload: body })
+      assert.equal(res.statusCode, 400, `${target} ${body} → ${res.statusCode} ${res.body}`)
+      assert.equal(seen.length, 0, `${target} ${body}: до PostgREST не дошло`)
+    }
+    for (const body of [
+      '{"work_description":"x","work\\u0000":"y"}',
+      '[{"work_description":"x"},{"work_description\\u0000zz":"y"}]',
+      '{"work_description":"x","a":{"b":[{"c\\u0000":1}]}}',
+      '{"work\\u0000":"x","work\\u0000":"y"}',
+    ]) await post('/api/db/tenders', body)
+    await post('/api/db/rpc/supply_autofill', '{"p_tender\\u0000":"x"}')
+    await post('/api/db/tenders', 'work_description%00=x', 'application/x-www-form-urlencoded')
+    // Экранированный обратный слеш перед «u0000» — это не NUL: такой ключ проверка не путает.
+    seen.length = 0
+    const plain = await app.inject({ method: 'POST', url: '/api/db/tenders', headers: { 'x-api-key': 'tn-good', 'content-type': 'application/json' }, payload: '{"work_description":"a\\u0000b"}' })
+    assert.equal(plain.statusCode, 200, `значение с \\u0000 не имя: ${plain.body}`)
+    assert.equal(seen.length, 1)
+  })
+
+  // Неизвестное имя колонки PostgREST передаёт в базу как "таблица"."имя", а PostgreSQL читает это как функцию от строки.
+  it('функция от строки («to_jsonb», «row_to_json», «record_out» …) у защищённой таблицы — отказ до PostgREST', async () => {
+    // projects ключу неизвестна (404 до проверки колонок) — эти формы проверяет tests/db/protected-columns-postgrest.test.mjs.
+    for (const [table, query] of [...BAD_FUNCTIONS, ...BAD_WIRE].filter(([t]) => t !== 'projects')) {
+      seen.length = 0
+      const res = await get(`/api/db/${table}?${query}`)
+      assert.ok(res.status === 400 || res.status === 403, `${table}?${query} → ${res.status} ${res.body}; в базу ушло: ${seen.join(' ')}`)
+      assert.equal(seen.length, 0, `${table}?${query}: до PostgREST не дошло`)
+    }
   })
 })

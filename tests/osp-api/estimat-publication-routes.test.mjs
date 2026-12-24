@@ -116,15 +116,21 @@ describe('Э8b: защищённое действие и сопоставлен�
     const missing=await f.request('GET',MAPPING);assert.equal(missing.statusCode,503);assert.deepEqual(missing.json(),{error:'mapping_schema_missing'})
   })
   it('лимит команд отдельный от GET и передаётся отмена истёкшего запроса',async t=>{
-    const f=await harness(t,{limit:1,operationMs:20});// Таймер срока маршрута снят с учёта цикла событий (unref): ждущий обработчик сам держит цикл живым, иначе процесс теста завершается
+    const g=await harness(t,{limit:1})
+    assert.equal((await g.request('POST',PUBLISH,pubBody)).statusCode,200)
+    assert.equal((await g.request('POST',LOAD,loadBody)).statusCode,429)
+    assert.equal((await g.request('GET',MAPPING)).statusCode,200)
+    // Короткий срок — только у запросов, чей исход от скорости машины не зависит (503 и 429): обычный запрос под
+    // нагрузкой в 20 мс не укладывается и получает 503 вместо своего ответа.
+    const f=await harness(t,{limit:1,operationMs:20})
+    // Таймер срока маршрута снят с учёта цикла событий (unref): ждущий обработчик сам держит цикл живым, иначе процесс теста завершается
     // раньше срока и отменяет остальные тесты файла («Promise resolution is still pending…»).
     f.state.wait=signal=>new Promise((_,reject)=>{
       const keep=setInterval(()=>{},50)
       signal.addEventListener('abort',()=>{clearInterval(keep);reject(refuse('integration_disabled'))},{once:true})
     })
     assert.equal((await f.request('POST',PUBLISH,pubBody)).statusCode,503)
-    assert.equal((await f.request('POST',LOAD,loadBody)).statusCode,429)
-    assert.equal((await f.request('GET',MAPPING)).statusCode,200)
+    assert.equal((await f.request('POST',LOAD,loadBody)).statusCode,429,'не уложившийся в срок запрос тоже расходует лимит')
   })
   it('buildApp с настоящим gatewayOn, но без direct DB не выдаёт legacy fallback',async()=>{
     const queries=[]

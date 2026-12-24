@@ -23,8 +23,9 @@
 // карточки не тронуты. Временный сбой (СУ-10 не ответил, блокировка занята) — штатный отложенный повтор, задание не закрывается. Выход из
 // системы и конец сессии на уже принятое задание не влияют: решают права и допуск учётки.
 // Коды итога задания сотрудника (errorCode): actor_forbidden (права или допуск не действуют), apply_unavailable / apply_busy (лимит отложений
-// исчерпан: СУ-10 или база недоступны / блокировки заняты), apply_failed, details_unavailable (детальная выгрузка до миграции 20270405 — колонки
-// focus_details нет; ставит воркер), а также общие для всех владельцев — file_corrupted, attempts_exhausted, коды разбора файла. api_key_invalid — только у заданий ключей API.
+// исчерпан: СУ-10 или база недоступны / блокировки заняты), apply_failed, details_unavailable (расширенные сведения база ещё не принимает: нет
+// колонки focus_details — образ раньше миграции 20270405 — или стоит прежний предел размера — раньше 20270410; apply бросает этот код, ставит
+// воркер), а также общие для всех владельцев — file_corrupted, attempts_exhausted, коды разбора файла. api_key_invalid — только у заданий ключей API.
 // Даты и время из базы читаются только через to_char (ISO): вид date::text и timestamptz зависит от DateStyle сеанса (German, SQL, DMY…), а
 // актуальность отчёта решается сравнением строк «ГГГГ-ММ-ДД», и драйвер разбирает лишь ISO-вид времени.
 // Журнал сервера: без ключа, байтов файла, значений ячеек и ИНН — только id задания, коды и счётчики.
@@ -34,6 +35,7 @@ import { moscowToday } from './apiKeys.js'
 import { readGrantTx, CHECK_TIMEOUT_MS } from './auth/accessGrants.js'
 import { rightsFromRow } from './sectionRights.js'
 import { FOCUS_PARSE_LIMITS, reconcileRows, prepareRows, safeFileName } from './focus/index.js'
+import { REGISTRY_SERVICE_KEYS } from './focus/reconcile.js'
 
 export const FOCUS_IMPORT_ERRORS = Object.freeze({
   disabled: 'Импорт выключен: флаг не включён или граница выпуска не закрепляет защиту колонок (err.reason)',
@@ -47,6 +49,7 @@ export const FOCUS_IMPORT_ERRORS = Object.freeze({
   user_invalid: 'Учётная запись сотрудника не найдена',
   access_unavailable: 'Допуск сотрудника в СУ-10 проверить сейчас нельзя (служебный канал недоступен или срок вышел): применение отложено',
   lease_lost: 'Захват задания потерян: статус, токен или срок уже не те',
+  details_unavailable: 'База ещё не принимает расширенные сведения (образ выложен раньше migrate): пакет откатился',
   commit_uncertain: 'Результат записи неизвестен (потеряно подтверждение COMMIT)',
 })
 
@@ -84,20 +87,62 @@ export const FOCUS_IMPORT_DEFAULTS = Object.freeze({
 // Нет таблицы, столбца или схемы: образ выложен до migrate (или после отката).
 const SCHEMA_CODES = new Set(['42P01', '42703', '3F000'])
 
-// Пакетный UPDATE карточек. Параметры: $1 id[], $2 ogrn[], $3 full_name[], $4 focus_data[] (JSON), $5 дата отчёта, $6 время записи; у детальной
-// выгрузки (withDetails) ещё $7 focus_details[] (JSON или null: null колонку не меняет). Реестровый вариант не упоминает focus_details вовсе.
-export const updateCardsSql = (withDetails) => `update public.counterparties c
-                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb,${withDetails ? ' focus_details = coalesce(u.focus_details::jsonb, c.focus_details),' : ''} focus_report_date = $5::date, focus_imported_at = $6::timestamptz
-               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]${withDetails ? ', $7::text[]' : ''}) as u(id, ogrn, full_name, focus_data${withDetails ? ', focus_details' : ''})
+// Новое значение focus_details в пакетном UPDATE — по виду выгрузки (u.focus_details — часть этой выгрузки текстом JSON; null — колонку не
+// менять). Карточка компании: значение заменяется целиком (листы, которых нет в файле, уже перенёс reconcile), ключ registry остаётся прежним.
+// Реестр: пишется только ключ registry — неглубоким слиянием с прежней частью, остальное не трогается; записи не было — {version: 2,
+// reportDate: null}. Ключи прежней части, которых нет в новой, получают дату в keptDates (прежнюю keptDates, иначе прежнюю reportDate;
+// равную дате новой части не пишем) и сохраняют отметки усечения — то же, что mergeRegistryPart в reconcile.js. Слияние — в самом UPDATE:
+// полные сведения карточек воркер в память не читает.
+const REGISTRY_SERVICE = `array[${REGISTRY_SERVICE_KEYS.map((key) => `'${key}'`).join(', ')}]`
+const REGISTRY_MERGED = `(select (p.prev - 'keptDates') || p.next
+    || case when k.dates is null then '{}'::jsonb else jsonb_build_object('keptDates', k.dates) end
+    || case when k.marks is null then '{}'::jsonb else jsonb_build_object('truncated', coalesce(p.next -> 'truncated', '{}'::jsonb) || k.marks) end
+  from (select coalesce(c.focus_details -> 'registry', '{}'::jsonb) as prev, u.focus_details::jsonb as next) p
+  cross join lateral (select
+    (select jsonb_object_agg(e.key, coalesce(p.prev -> 'keptDates' -> e.key, p.prev -> 'reportDate'))
+       from jsonb_object_keys(p.prev) as e(key)
+      where not p.next ? e.key and e.key <> all (${REGISTRY_SERVICE})
+        and coalesce(p.prev -> 'keptDates' -> e.key, p.prev -> 'reportDate') is distinct from p.next -> 'reportDate') as dates,
+    (select jsonb_object_agg(t.key, t.value)
+       from jsonb_each(coalesce(p.prev -> 'truncated', '{}'::jsonb)) as t
+      where p.prev ? split_part(t.key, '.', 1) and not p.next ? split_part(t.key, '.', 1) and split_part(t.key, '.', 1) <> all (${REGISTRY_SERVICE})) as marks
+  ) k)`
+const DETAILS_VALUE = Object.freeze({
+  company: `coalesce(u.focus_details::jsonb || case when c.focus_details -> 'registry' is not null then jsonb_build_object('registry', c.focus_details -> 'registry') else '{}'::jsonb end, c.focus_details)`,
+  registry: `case when u.focus_details is null then c.focus_details else coalesce(c.focus_details, '{"version": 2, "reportDate": null}'::jsonb) || jsonb_build_object('registry', ${REGISTRY_MERGED}) end`,
+})
+const detailsValue = (kind) => {
+  if (!Object.hasOwn(DETAILS_VALUE, kind)) throw new TypeError(`focusImport: неизвестный вид расширенных сведений: ${kind}`)
+  return DETAILS_VALUE[kind]
+}
+// Пакетный UPDATE карточек. Параметры: $1 id[], $2 ogrn[], $3 full_name[], $4 focus_data[] (JSON), $5 дата отчёта, $6 время записи; с расширенными
+// сведениями (details — вид выгрузки) ещё $7 focus_details[] (JSON или null: null колонку не меняет). Без них (details не задан — реестровый
+// пакет, где ни у одной карточки новых сведений нет) focus_details не упоминается вовсе.
+export const updateCardsSql = (details = null) => `update public.counterparties c
+                set ogrn = u.ogrn, full_name = u.full_name, focus_data = u.focus_data::jsonb,${details ? ` focus_details = ${detailsValue(details)},` : ''} focus_report_date = $5::date, focus_imported_at = $6::timestamptz
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]${details ? ', $7::text[]' : ''}) as u(id, ogrn, full_name, focus_data${details ? ', focus_details' : ''})
               where c.id = u.id and c.deleted_at is null
              returning c.id, (c.focus_imported_at is not null) as ok`
-// Пакетный UPDATE ТОЛЬКО расширенных сведений (детальная выгрузка, отчёт карточки новее файла или совпал с ним): $1 id[], $2 focus_details[] (JSON).
+// Пакетный UPDATE ТОЛЬКО расширенных сведений (отчёт карточки новее файла или совпал с ним): $1 id[], $2 focus_details[] (JSON).
 // Ни ogrn, ни full_name, ни focus_data, ни дат отчёта в SET нет — стандартный блок остаётся как был.
-export const updateDetailsSql = () => `update public.counterparties c
-                set focus_details = u.focus_details::jsonb
+export const updateDetailsSql = (details) => `update public.counterparties c
+                set focus_details = ${detailsValue(details)}
                from unnest($1::uuid[], $2::text[]) as u(id, focus_details)
               where c.id = u.id and c.deleted_at is null
              returning c.id, (c.focus_details is not null) as ok`
+// Пакетный UPDATE того, что дописывает выгрузка, не попавшая в стандартный блок (reconcile.js, gaps): $1 id[], $2 ogrn[], $3 full_name[] (null —
+// значение не менять), $4 focus_data[] (JSON). Даты отчёта и времени загрузки в SET нет: отчёт карточки остаётся прежним.
+export const updateGapsSql = () => `update public.counterparties c
+                set focus_data = u.focus_data::jsonb, ogrn = coalesce(u.ogrn, c.ogrn), full_name = coalesce(u.full_name, c.full_name)
+               from unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) as u(id, ogrn, full_name, focus_data)
+              where c.id = u.id and c.deleted_at is null
+             returning c.id, (c.focus_data is not null) as ok`
+// Ограничение размера расширенных сведений; прежний предел (20270405) — до миграции 20270410.
+const DETAILS_CONSTRAINT = 'counterparties_focus_details_shape'
+const DETAILS_OLD_LIMIT = 262144
+// Заголовки неизвестных столбцов реестра в итоге задания (контракт §3, §5): только названия, с пределами разбора.
+const unknownColumnsOf = (parsed) => (Array.isArray(parsed.unknownColumns) ? parsed.unknownColumns : [])
+  .filter((v) => typeof v === 'string').slice(0, 50).map((v) => Array.from(v).slice(0, 100).join(''))
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA256 = /^[0-9a-f]{64}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -467,23 +512,36 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // ── Применение ────────────────────────────────────────────────────────────────────────────────────────
   // Кандидаты — неудалённые карточки по ИНН файла: точное совпадение (без пробельных знаков) или историческая форма записи
   // (все цифры равны ИНН либо ИНН стоит отдельным числом, как SAME_INN в lib/auth/signup.js). Статус карточки не важен.
-  // Блок отчёта читается только у карточек той же даты: для остальных решает дата. Сохранённые расширенные сведения (focus_details со своей датой)
-  // читаются только у детальной выгрузки (withDetails) и безопасно до миграции 20270405: to_jsonb(c) -> 'focus_details' без колонки даёт NULL, а не
-  // 42703 (к колонке по имени обращается лишь запись сведений). Запрос реестровой выгрузки остаётся прежним дословно.
-  async function fetchCandidates(tx, inns, reportDate, { withDetails = false } = {}) {
+  // Блок отчёта (небольшой) читается у всех: из него берутся поля, которых в файле нет, и по нему сравнивается содержание той же даты. Из
+  // расширенных сведений (details — вид выгрузки; не задан — в файле их нет, запрос их не упоминает) читается только своя часть:
+  //   company — прежняя часть карточки компании без ключа registry (для слияния листов и сравнения; в файле одна компания);
+  //   registry — дата части реестра и сама часть лишь при той же дате: полные сведения всех карточек в память не читаются.
+  // Безопасно до миграции 20270405: to_jsonb(c) -> 'focus_details' без колонки даёт NULL, а не 42703 (по имени к колонке обращается только
+  // запись). nullif: у строки с пустой колонкой to_jsonb даёт JSON null, а вычесть ключ из скаляра jsonb нельзя.
+  async function fetchCandidates(tx, inns, reportDate, { details = null } = {}) {
     const found = new Map()
+    const extra = details === 'company'
+      ? { column: `nullif(to_jsonb(c) -> 'focus_details', 'null'::jsonb) - 'registry' as "focusDetails"`, join: '', values: [] }
+      : details === 'registry'
+        ? {
+          column: `case when r.part is not null then jsonb_build_object('registry',
+             case when r.part ->> 'reportDate' = $3 then r.part else jsonb_build_object('reportDate', r.part -> 'reportDate') end) end as "focusDetails"`,
+          join: `\n         cross join lateral (select to_jsonb(c) -> 'focus_details' -> 'registry' as part offset 0) r`,
+          values: [reportDate],
+        }
+        : null
     for (const part of chunks(inns, o.candidateChunk)) {
       const trimmed = part.map((inn) => inn.replace(/^0+/, ''))
       const rows = (await tx.query(
         `select c.id, c.inn, c.kpp, c.ogrn, c.full_name as "fullName", ${ISO_DATE('c.focus_report_date')} as "focusReportDate",
-           case when c.focus_report_date = $3::date then c.focus_data end as "focusData"${withDetails ? `,
-           to_jsonb(c) -> 'focus_details' as "focusDetails"` : ''}
-         from public.counterparties c
+           c.focus_data as "focusData"${extra ? `,
+           ${extra.column}` : ''}
+         from public.counterparties c${extra?.join ?? ''}
          where c.deleted_at is null and c.inn is not null
            and (regexp_replace(c.inn, '${WS}', '', 'g') = any($1::text[])
              or regexp_replace(c.inn, '[^0-9]', '', 'g') = any($1::text[])
              or exists (select 1 from regexp_matches(c.inn, '[0-9]+', 'g') as m(t) where ltrim(m.t[1], '0') = any($2::text[])))`,
-        [part, trimmed, reportDate])).rows
+        [part, trimmed, ...(extra?.values ?? [])])).rows
       for (const r of rows) found.set(r.id, r)
     }
     return [...found.values()]
@@ -576,7 +634,7 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
   // связь, учётка и право под блокировками (ownerMayApplyTx); карточки пишутся от имени сотрудника (автор в журнале базы), таблица заданий и
   // права читаются под отметкой internal.
   // Ошибки: busy (не получена блокировка таблицы, связи или прав, занята строка карточки — повтор с задержкой), access_unavailable (СУ-10 не
-  // ответил — отложенный повтор), lease_lost, barrier, disabled, schema_missing, commit_uncertain.
+  // ответил — отложенный повтор), lease_lost, barrier, disabled, schema_missing, details_unavailable, commit_uncertain.
   async function apply(job, parsed, { signal } = {}) {
     const owner = normalizeFocusOwner(job?.owner)
     const { matchableInns } = prepareRows(parsed.rows)
@@ -616,10 +674,12 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       await tx.query("select set_config('osp.focus_import_job', $1, true)", [job.id])
       // Кандидаты читаются здесь, под блокировкой таблицы: ничего не может измениться до конца транзакции. Решения принимаются заново.
       const kind = parsed.kind ?? 'registry'
-      const cards = await fetchCandidates(tx, matchableInns, job.reportDate, { withDetails: kind === 'company' })
+      const hasDetails = kind === 'company' || parsed.rows.some((r) => r.details)
+      const cards = await fetchCandidates(tx, matchableInns, job.reportDate, { details: hasDetails ? kind : null })
       const plan = reconcileRows({ rows: parsed.rows, reportDate: job.reportDate, cards, jobId: job.id, fileName: job.fileName, sheet: parsed.sheet, kind })
-      // Карточки пакета: целиком обновляемые (отчёт и сведения) и те, где пишутся одни сведения (отчёт новее файла или совпал). Блокируются вместе.
-      const ids = [...new Set([...plan.updates.map((u) => u.cardId), ...plan.detailsOnly.map((u) => u.cardId)])].sort()
+      // Карточки пакета: целиком обновляемые (отчёт и сведения) и те, где отчёт новее файла или совпал (пишутся сведения и пустые поля
+      // блока). Блокируются вместе.
+      const ids = [...new Set([...plan.updates, ...plan.detailsOnly, ...plan.gaps].map((u) => u.cardId))].sort()
       if (ids.length > 0) {
         // Строки карточек пакета — по порядку id, без ожидания: занято «Обменом справочников» — откат и повтор с задержкой,
         // иначе он, держа строку и ожидая записи в таблицу, и мы, держа таблицу и ожидая строку, заблокировали бы друг друга.
@@ -634,11 +694,9 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         for (const part of chunks([...byId.keys()].sort(), o.updateChunk)) {
           const items = part.map((id) => byId.get(id))
           // inn и kpp в SET нет: триггер инвалидации (BEFORE UPDATE OF inn, kpp) обнулил бы только что записанный отчёт.
-          // Расширенные сведения (focus_details) — тем же UPDATE и только у детальной выгрузки (updateCardsSql): реестровая колонку не упоминает
-          // вовсе (образ, выложенный раньше миграции 20270405, продолжает принимать реестровые выгрузки), и сведения детальной выгрузки прежней
-          // даты не стираются. Детальная до миграции упадёт на отсутствующей колонке (42703): guarded переведёт её в schema_missing, пакет откатится, а воркер закроет задание
-          // кодом details_unavailable (реестровое при schema_missing откладывается).
-          const details = kind === 'company'
+          // Расширенные сведения (focus_details) — тем же UPDATE (updateCardsSql). Реестровый пакет, где писать их не нужно, колонку не
+          // упоминает. Нет колонки или стоит прежний предел — пакет откатится, а apply переведёт ошибку в details_unavailable (ниже).
+          const details = kind === 'company' || items.some((u) => u.focusDetails) ? kind : null
           const res = await tx.query(
             updateCardsSql(details),
             [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData)), job.reportDate, importedAt,
@@ -648,17 +706,25 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         }
         if (written !== plan.updates.length) throw new Error('focusImport: записано не столько карточек, сколько решено')
         // Одни сведения: отчёт карточки не трогается (ни focus_data, ни дата, ни время загрузки, ни ОГРН с наименованием). Версия карточки (updated_at)
-        // сдвигается, как при любой правке, — вкладка перечитает отчёт.
+        // сдвигается, как при любой правке, — вкладка перечитает отчёт. Пустые поля блока дописываются отдельным UPDATE ниже.
         const detailsById = new Map(plan.detailsOnly.map((u) => [u.cardId, u]))
         let writtenDetails = 0
         for (const part of chunks([...detailsById.keys()].sort(), o.updateChunk)) {
-          const res = await tx.query(updateDetailsSql(), [part, part.map((id) => JSON.stringify(detailsById.get(id).focusDetails))])
+          const res = await tx.query(updateDetailsSql(kind), [part, part.map((id) => JSON.stringify(detailsById.get(id).focusDetails))])
           if (res.rowCount !== part.length || res.rows.some((r) => r.ok !== true)) throw new Error('focusImport: запись сведений не подтверждена (RETURNING)')
           writtenDetails += res.rowCount
         }
         if (writtenDetails !== plan.detailsOnly.length) throw new Error('focusImport: записано не столько сведений, сколько решено')
+        const gapsById = new Map(plan.gaps.map((u) => [u.cardId, u]))
+        for (const part of chunks([...gapsById.keys()].sort(), o.updateChunk)) {
+          const items = part.map((id) => gapsById.get(id))
+          const res = await tx.query(updateGapsSql(),
+            [part, items.map((u) => u.ogrn), items.map((u) => u.fullName), items.map((u) => JSON.stringify(u.focusData))])
+          if (res.rowCount !== part.length || res.rows.some((r) => r.ok !== true)) throw new Error('focusImport: запись пустых полей отчёта не подтверждена (RETURNING)')
+        }
       }
       const skips = plan.skips.slice(0, o.maxStoredSkips)
+      const unknownColumns = unknownColumnsOf(parsed)
       const result = {
         v: 1,
         sheet: parsed.sheet ?? null,
@@ -666,8 +732,12 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
         updated: plan.counts.updated,
         unchanged: plan.counts.unchanged,
         skipped: plan.counts.skippedRows,
-        // Только если сведения записаны без отчёта (отчёт карточки новее файла или совпал): число таких карточек. Строка остаётся в unchanged или skipped.
+        // Только ненулевые. detailsUpdated — карточки, где записаны одни сведения без отчёта (отчёт карточки новее файла или совпал): строка
+        // остаётся в unchanged или skipped. warned — карточки, записанные с замечаниями разбора. unknownColumns — заголовки реестра, которых
+        // разбор не знает.
         ...(plan.counts.detailsUpdated > 0 ? { detailsUpdated: plan.counts.detailsUpdated } : {}),
+        ...(plan.counts.warned > 0 ? { warned: plan.counts.warned } : {}),
+        ...(unknownColumns.length > 0 ? { unknownColumns } : {}),
         codes: plan.counts.byCode,
         skipsTruncated: plan.skips.length > skips.length,
         missingOptional: parsed.missingOptional ?? [],
@@ -683,11 +753,30 @@ export function createFocusImportStore({ db, gate, isReadOnly = () => false, now
       return { outcome: 'succeeded', counts: { ...plan.counts, skippedEntries: plan.skips.length } }
     }, { signal, statementTimeoutMs: o.applyStatementTimeoutMs, reportCommitUncertain: true })
     try {
-      return await guarded(run)
+      return await guarded(async () => {
+        try {
+          return await run()
+        } catch (err) {
+          if (await detailsUnsupported(err)) throw new FocusImportError('details_unavailable')
+          throw err
+        }
+      })
     } catch (err) {
       if (err?.code === DB_COMMIT_UNCERTAIN) throw new FocusImportError('commit_uncertain')
       throw err
     }
+  }
+
+  // Применение отвергнуто потому, что база ещё не готова к расширенным сведениям (образ выложен раньше migrate): колонки focus_details нет
+  // (42703 с её именем) или ограничение формы ещё с прежним пределом 262144 байт (20270410 не применена). Транзакция уже откатилась, поэтому
+  // предел читается отдельно. Тот же отказ при новом пределе — настоящая ошибка данных (apply_failed).
+  async function detailsUnsupported(err) {
+    if (err?.code === '42703') return /focus_details/.test(String(err.message))
+    if (err?.code !== '23514' || err.constraint !== DETAILS_CONSTRAINT) return false
+    const def = await db.read(null, async (tx) => (await tx.query(
+      `select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = to_regclass('public.counterparties') and conname = $1`,
+      [DETAILS_CONSTRAINT])).rows[0]?.def)
+    return String(def ?? '').includes(String(DETAILS_OLD_LIMIT))
   }
 
   // ── Уборка ────────────────────────────────────────────────────────────────────────────────────────────

@@ -43,6 +43,7 @@ import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
+import { registerDocCheckMd } from './routes/docCheckMd.js'
 import { registerCounterparties } from './routes/counterparties.js'
 import { registerCounterpartiesImports } from './routes/counterpartiesImports.js'
 import { registerCounterpartyFocus } from './routes/counterpartyFocus.js'
@@ -742,7 +743,10 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
         isReadOnly() || !config.s3?.bucket ? null : (() => {
           let s3
           try { s3 = getS3() } catch { return null }
-          return cleanupUploadIntents({ db, s3, bucket: config.s3.bucket, log: app.log })
+          // Записи о .md заявок (служебный пользователь) — только на окончательной загрузке: на репетиции хранилище общее с
+          // рабочим порталом, и уборка удалила бы живые тексты.
+          return Promise.resolve(gatewayOn ? loadStatus.current() : null)
+            .then((load) => cleanupUploadIntents({ db, s3, bucket: config.s3.bucket, log: app.log, finalLoad: isFinalLoad(load) }))
             .then((r) => { if (r.removed) app.log.info(r, 'upload intents cleaned') })
         })(),
       ]).catch((err) => app.log.warn({ code: err?.code || err?.name }, 'api keys maintenance'))
@@ -1061,6 +1065,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerAiAssist(app, ctx)
   registerRates(app, ctx)
   registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now, isReadOnly })
+  // «.md» к PDF заявки ДП/ДС на портале: своя база нового портала; на прежнем маршруты отвечают 503.
+  registerDocCheckMd(app, { config, db: estimatDb, getS3, isReadOnly, options: deps.docCheckMd })
   // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
   if (estimatDb) {
     registerCounterparties(app, { db: estimatDb, apiKeys, limiters })

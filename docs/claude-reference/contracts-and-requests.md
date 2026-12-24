@@ -221,8 +221,8 @@
   `DOC_CHECK_STATUSES` в `src/utils/docCheckHelpers.js` (`DOC_CHECK_STATUS_LABEL`): доска (колонка), карточка и «История», форма, уведомления и окно о новой заявке на ДП
   берут подпись оттуда; в отчёте «Проверка ДП/ДС» короткая подпись столбца — «Signal и Larix» (`STATUS_SHORT` в `DocCheckStats.jsx`); в
   `docs/doc-review-api.v1.yaml` — `title` статуса. **Значение `signal`, SQL-чистка и строки хода загрузки в Signal («Загрузка в Signal…» в окне загрузки) не
-  менялись** — подписи по тексту «Загрузка в Signal» не искать как статус. Подпись в `clients/doc-sync/lib/render.js` («Загрузка в Signal») меняется
-  со следующим выпуском программы, а не с сайтом.
+  менялись** — подписи по тексту «Загрузка в Signal» не искать как статус. Подпись в `clients/doc-sync/lib/render.js` — та же, что на портале,
+  с программы 1.1.0 (выпускается отдельно от сайта).
 - **Где.** Окно заявки на проверку ДП/ДС, «Документы»: у файла во всех трёх частях («Понятийное соглашение», «Загружаемые документы», «Из обсуждения» — только
   отправленные) значок-облако «Экспортировать в Signal» рядом со «Скачать» и «Удалить» ([DocCheckFiles](src/components/doccheck/DocCheckFiles.jsx)). Значок — только
   после успешного ответа контекста `GET /api/signal/requests/:id/upload`; его спрашивает окно заявки **один раз** ([DocCheckDetailModal](src/components/doccheck/DocCheckDetailModal.jsx)),
@@ -264,6 +264,14 @@
 - **Телефон:** окно на весь экран, кнопки 40px; проводник — одна панель (содержимое папки, «Вверх» и крошки), дерева нет.
 - Тесты — `tests/contracts/signal-upload.test.mjs`, стенд `tests/tender/doc-check-signal-upload.test.mjs` (подмена `tests/tender/ui/signal-upload-fake.js`,
   `?signal=1&signalUpload=1`), сервер и база — `tests/osp-api/signal-upload*.test.mjs` (маршрут файлов — `signal-upload-files.test.mjs`, порядок — `signal-db-order.test.mjs`).
+
+## «.md» к PDF в файлах заявки ДП/ДС (миграция 20270411, только база Яндекса; 23.12.2026)
+
+- **Что.** Распознанный текст к PDF заявки, один к одному; имя всегда `<имя PDF>.md`. Хранится в `osp_private.doc_check_file_md`, **не** в `s3_documents`: в `files[]`, `corpusHash` и списки файлов не попадает. Сервер и API — `server/osp-api/README.md`, `docs/DOC_REVIEW_API.md`, разд. 5.1.
+- **Карточка.** Кнопка «.md» у PDF во всех трёх частях «Документов» ([DocCheckFiles](src/components/doccheck/DocCheckFiles.jsx)): пунктирная — файла нет, зелёная — есть (меню «Посмотреть / Скачать / Заменить / Удалить»). Менять может тот же, кто меняет файлы заявки; без права — только посмотреть и скачать. Текст в окне просмотра — как есть, без разметки.
+- **Нет функции** (прежний портал, нет миграции, сбой списка) — кнопок нет, карточка как раньше.
+- **Общая кнопка** с документами объекта — [MdFileButton](src/components/MdFileButton.jsx). Клиент — `src/api/docCheckMd.js`; тесты — `tests/tender/doc-check-md.test.mjs`, подделка стенда `?docCheckMd=1`.
+- **Программа на ПК 1.1.0** (`clients/doc-sync`): пара — отдельная запись раскладки с `pairOf`, лежит рядом с PDF как `<имя PDF на диске>.md`. Место считается вторым проходом после обычных файлов (`planPairs` в `lib/apply.js`); «.pdf.md» — составное расширение (`splitExt`). Пакет, принятый 1.0.0, докачивается шагом 0 (`pair-missing`) и при ответе 304. Тесты — `tests/doc-sync/pairs.test.mjs`, с настоящим сервером — `pair-e2e.test.mjs`.
 
 ## Плашка «Estimat» в «Договорах и ДС» (миграция 20261211, обе базы)
 

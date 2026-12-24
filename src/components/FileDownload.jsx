@@ -126,6 +126,11 @@ export function downloadSignedFile(onceKey, fallbackName, getUrl, transform = nu
   }, transform))
 }
 
+// Файл, который отдаёт сам сервер портала (не ссылка на хранилище): open(signal) → Response с телом файла, отказ — исключением.
+export function downloadServedFile(onceKey, fileName, open) {
+  return once(onceKey, () => transfer(fileName, async (signal) => ({ res: await open(signal) })))
+}
+
 // Файл ВОР подрядчику с регистрации: ключа файла у него нет, сервер проверяет доступ к тендеру и сообщает имя.
 export const downloadVorFile = (fileId, fallbackName, transform = null) => downloadSignedFile(`vor:${fileId}`, fallbackName, () => requestVorFileUrl(fileId), transform)
 

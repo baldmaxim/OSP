@@ -12,7 +12,8 @@ import { buildTenderArchive } from '../../src/utils/tenderFilesArchive.js'
 import { pricedVor } from '../../src/utils/bidVorArchive.js'
 import { bidKey } from '../../src/utils/bidPrice.js'
 import PizZip from 'pizzip'
-import { buildEstimatVorBook, createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
+import { createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
+import { buildEstimatVorBook } from './lib/estimat-vor-machine-book.mjs'
 import { bookSample, bookSamples } from './lib/estimat-book-samples.mjs'
 
 const work = (id, cat, type, place, extra = {}) => ({

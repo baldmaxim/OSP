@@ -20,6 +20,7 @@ import { parseInChild } from '../../server/osp-api/src/lib/supplyImport.js'
 import { withWorkbookResource } from '../../server/osp-api/src/lib/workbookResource.js'
 import { parseVorFileBytes } from '../../server/osp-api/src/shared/vorMaterialsSheet.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
+import { buildEstimatVorBook } from '../tender/lib/estimat-vor-machine-book.mjs'
 import Fastify from '../../server/osp-api/node_modules/fastify/fastify.js'
 import {installAccess} from '../../server/osp-api/src/lib/access.js'
 import {createRateLimit} from '../../server/osp-api/src/lib/limits.js'
@@ -109,7 +110,7 @@ describe('Э7б: быстрые проверки предела и закрыт�
     assert.equal(await withWorkbookResource(()=>42),42)
   })
   it('настоящий дочерний разборщик сохраняет прежний результат и таймаут',async()=>{
-    const snapshot=book.createEstimatReleaseSnapshot(dto),bytes=book.buildEstimatVorBook(snapshot)
+    const snapshot=book.createEstimatReleaseSnapshot(dto),bytes=buildEstimatVorBook(snapshot)
     assert.deepEqual(await parseInChild(bytes,null),parseVorFileBytes(bytes))
     assert.equal((await parseInChild(bytes,null,{timeoutMs:1})).error,'timeout')
   })

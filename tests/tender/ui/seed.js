@@ -6,6 +6,8 @@ import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/cont
 import './signal-fake.js'
 // Загрузка файла заявки в Signal (/api/signal/requests/:id/upload*): при ?signal=…&signalUpload=1 (см. signal-upload-fake.js).
 import './signal-upload-fake.js'
+// «.md» к PDF заявки ДП/ДС (/api/doc-check-md/*): подменяет fetch только при ?docCheckMd=… (см. doc-check-md-fake.js).
+import './doc-check-md-fake.js'
 const params = new URLSearchParams(window.location.search)
 const ITEMS = Number(params.get('items') || 5000)
 const CPS = Number(params.get('cps') || 10)
@@ -87,6 +89,8 @@ const contacts = [
   { id: 'ct-1', full_name: 'Архипов Антон Михайлович', position: 'Инженер ОСП', departments: { name: 'ОСП' } },
   { id: 'ct-2', full_name: 'Крюкова Юлия Денисовна', position: 'Инженер ОСП', departments: { name: 'ОСП' } },
 ]
+// numTop=N — номер первого тендера реестра (проверка четырёхзначных номеров).
+const NUM_TOP = Number(params.get('numTop') || 200)
 const registry = Array.from({ length: TENDERS }, (_, i) => {
   const obj = objects[i % objects.length]
   const contact = contacts[i % contacts.length]
@@ -94,7 +98,7 @@ const registry = Array.from({ length: TENDERS }, (_, i) => {
     id: i === 0 ? 'tender-1' : `tender-${i + 1}`,
     tender_type: 'main',
     department: deptOfRow(i),
-    public_tender_number: 200 - i,
+    public_tender_number: NUM_TOP - i,
     status: STATUSES[i % STATUSES.length],
     work_description: i % 3 === 0 ? 'Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1–4' : 'Отделочные работы МОП',
     // У «Прочего» объекта в реестре может не быть — имя вписано вручную (каждый третий).
@@ -118,6 +122,19 @@ const registry = Array.from({ length: TENDERS }, (_, i) => {
     deleted_at: null,
   }
 })
+
+// phaseLinks=1 — у тендеров реестра заполнены ссылки этапов: ВОР, тендерный пакет, план затрат, КП на материалы, сводная КП.
+if (params.get('phaseLinks') === '1') {
+  for (const t of registry) {
+    Object.assign(t, {
+      vor_link: `https://docs.example.ru/vor/${t.id}`,
+      tender_package_link: `https://docs.example.ru/package/${t.id}`,
+      cost_plan_link: `https://docs.example.ru/plans/${t.id}`,
+      summary_proposal_link: `https://docs.example.ru/summary/${t.id}`,
+      materials_tender: [{ id: `mt-${t.id}`, status: 'В работе', materials_proposal_link: `https://docs.example.ru/materials/${t.id}` }],
+    })
+  }
+}
 
 // matTenders=1 — у каждого основного тендера реестра свой тендер на материалы (реестр «Тендеры на материалы»).
 const MATERIALS = params.get('matTenders') === '1'
