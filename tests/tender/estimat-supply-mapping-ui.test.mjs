@@ -39,7 +39,7 @@ describe('Расценка снабжения при сбое сопоставл
     const errors = []
     page.on('pageerror', e => errors.push(e.message))
     await page.goto(`${stand.url}?route=/tenders/tender-1&screen=1&items=12&cps=3&latency=0`)
-    await page.locator('.estimate-table').first().waitFor({ timeout: 120000 })
+    await page.locator('.vor-table').first().waitFor({ timeout: 120000 })
     await page.evaluate(seedFileSource)
     const seeded = await sourcesCount(page)
     await page.evaluate(async (respond) => {

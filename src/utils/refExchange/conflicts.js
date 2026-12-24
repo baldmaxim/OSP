@@ -25,6 +25,8 @@ export const TABLE_LABELS = {
   tender_bid_rates: 'расценки заявок подрядчиков',
   tender_bid_requests: 'заявки подрядчиков на тендеры',
   tender_bid_supply_access: 'доступ подрядчиков к ценам снабжения',
+  tender_bid_confirmations: 'подтверждения КП подрядчиков',
+  tender_proposal_marks: 'цвета компаний в «Сводных КП»',
   tender_supply_links: 'ссылки на документы снабжения тендеров',
   tender_work_rates: 'цены работ тендеров',
   tender_work_position_notes: 'комментарии и документы позиций работ',

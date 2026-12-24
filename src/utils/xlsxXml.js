@@ -183,6 +183,14 @@ const numberText = (v) => {
 
 function cellXml(p, ref, style, value) {
   const s = style != null ? ` s="${style}"` : ''
+  if (value === null) return `<${p}c r="${ref}"${s}/>`
+  if (typeof value === 'object' && value.formula) {
+    const cached = value.cached
+    const type = typeof cached === 'string' ? ' t="str"' : ''
+    const result = cached == null ? '' : `<${p}v>${xmlEscape(cached)}</${p}v>`
+    const array = value.array ? ` t="array" ref="${ref}"` : ''
+    return `<${p}c r="${ref}"${s}${type}><${p}f${array}>${xmlEscape(value.formula)}</${p}f>${result}</${p}c>`
+  }
   if (typeof value === 'number') return `<${p}c r="${ref}"${s}><${p}v>${numberText(value)}</${p}v></${p}c>`
   return `<${p}c r="${ref}"${s} t="inlineStr"><${p}is><${p}t xml:space="preserve">${xmlEscape(value)}</${p}t></${p}is></${p}c>`
 }
@@ -190,7 +198,7 @@ function cellXml(p, ref, style, value) {
 // Вписать значения в лист. edits — Map(номер строки с 1 → Map(номер колонки с 1 → число | строка)). Ячейка с формулой не трогается
 // (её считает книга) — она попадает в skipped. Стиль ячейки (s) сохраняется; новой ячейке — стиль строки (customFormat) или колонки.
 // Один проход по строкам листа: недостающие строки и ячейки встают на место по порядку. → { xml, written, skipped }.
-export function patchSheetXml(xml, edits) {
+export function patchSheetXml(xml, edits, { replaceFormulas = false } = {}) {
   const sd = /<((?:\w+:)?)sheetData\b[^>]*?(\/>|>)/.exec(xml)
   if (!sd) throw new Error('в листе нет таблицы ячеек')
   const p = sd[1]
@@ -223,7 +231,7 @@ export function patchSheetXml(xml, edits) {
       lastCol = col
       if (!want.has(col)) { cells.push({ col, xml: whole }); return '' }
       seen.add(col)
-      if (new RegExp(`<${p}f[\\s>/]`).test(body || '')) {
+      if (!replaceFormulas && new RegExp(`<${p}f[\\s>/]`).test(body || '')) {
         skipped.push(`${colLetters(col)}${rowNum}`)
         cells.push({ col, xml: whole })
         return ''

@@ -68,16 +68,14 @@ export function docSectionCounts(rows, { includeFinal = true } = {}) {
 }
 
 // Вкладки экрана подрядчика (12.2026, решение владельца В6): две. «Тендерный пакет» — умолчание; «Отправка КП» доступна после заявки
-// на участие или приглашения (disabled выставляет экран по доступу организации). Подвкладки пакета — файлы по виду: у учётки с
-// регистрации их нет (её пакет — только ВОР, экран сам убирает подвкладки).
+// на участие или приглашения (disabled выставляет экран по доступу организации). Подвкладок нет (решение 24.12.2026 № 3): файлы
+// пакета — свёрнутыми блоками внутри вкладки (PACKAGE_BLOCKS), у учётки с регистрации — без РД.
 export const CONTRACTOR_TABS = [
-  {
-    key: 'package',
-    title: 'Тендерный пакет',
-    subs: [{ key: 'vor', label: 'ВОР' }, { key: 'rd', label: 'РД' }, { key: 'docs', label: 'Документы' }],
-  },
+  { key: 'package', title: 'Тендерный пакет', subs: [] },
   { key: 'offer', title: 'Отправка КП', subs: [] },
 ]
+// Блоки «Тендерного пакета» подрядчика по порядку; ключ — имя блока в прежнем адресе (?sub=rd раскрывает свой блок).
+export const PACKAGE_BLOCKS = ['vor', 'rd', 'docs']
 // Параметр адреса вкладки экрана подрядчика: ?tab= занят «Моей компанией» кабинета (?tab=company).
 export const CONTRACTOR_TAB_PARAM = 'view'
 
@@ -301,6 +299,11 @@ export function tenderWinners(tender) {
     : []
 }
 
+// Тендер на работы (не на материалы): в его пакете — общий «Шаблон договора подряда».
+export function isWorksTender(tender) {
+  return !!tender && (tender.tender_type === 'main' || !tender.tender_type)
+}
+
 export function isMainConstruction(tender) {
   return tender?.objects?.status === 'main_construction' && (tender.tender_type === 'main' || !tender.tender_type)
 }
@@ -367,13 +370,16 @@ export function tenderCrumbs(tender) {
 // Строки архива 2.1 («Тендерный пакет», «ВОРы и РД») и 2.2 («Тендер на материалы»). Строка есть только при данных:
 // без данных нет строки, а без строк нет и кнопки «Архив». docs.action — что открывает «Документы (N)» (решает страница).
 // Исключение — «Тендерный пакет» у того, кто правит тендер (canEditPackage, неудалённый тендер): строка есть всегда, чтобы
-// загрузить первые файлы пакета из карточки (их видит подрядчик); без права и у удалённого тендера — только при данных.
-export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, canEditPackage = false } = {}) {
+// загрузить первые файлы пакета из карточки (их видит подрядчик); без права и у удалённого тендера — только при данных. Общий шаблон
+// договора подряда (тендер на работы) строку тоже открывает: сотруднику он виден в окне пакета.
+export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, canEditPackage = false, hasContractTemplate = false } = {}) {
   const pkg = []
   const anl = []
   if (!tender) return { pkg, anl }
 
-  if (tender.tender_package_link || packageDocCount > 0 || (canEditPackage && !tender.deleted_at)) {
+  // hasContractTemplate — в пакете тендера на работы есть общий шаблон договора: окно открыто и тому, кто не правит; N не меняется.
+  const template = hasContractTemplate && isWorksTender(tender) && !tender.deleted_at
+  if (tender.tender_package_link || packageDocCount > 0 || (canEditPackage && !tender.deleted_at) || template) {
     pkg.push({
       key: 'package',
       title: 'Тендерный пакет',
@@ -506,7 +512,7 @@ function toContractorTenderView(tender, opts) {
 }
 
 // Вид экрана из строки тендера: всё, что рисуют общие части, — готовыми значениями.
-// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage (для архива, только staff),
+// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage / hasContractTemplate (для архива, только staff),
 // backTo (только contractor).
 export function toTenderView(tender, opts = {}) {
   assertAudience(opts.audience)

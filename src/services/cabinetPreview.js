@@ -15,6 +15,7 @@ export function setCabinetPreview(counterpartyId) {
     access: new Map(), // tenderId → доступ после «Участвовать»
     participation: new Map(), // tenderId → отметка участия («declined»)
     supply: new Map(), // tenderId → { status, requested_at, decided_at }
+    kp: new Map(), // tenderId → подтверждение КП { confirmed_at?, items?, reset_at }
   }
 }
 

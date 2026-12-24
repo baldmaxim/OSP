@@ -10,10 +10,15 @@ import { formatAmount, formatAmountLive } from '../../utils/money'
 // (раньше это давало вторую запись той же строки и ложное «цену уже изменили»). Esc — вернуть значение,
 // которое было до правки (если набранное уже успело сохраниться — записывается прежнее).
 // className — своё оформление поля (кабинет подрядчика), по умолчанию — расценки снабжения.
+// Необязательно, для расценки подрядчика: onDraft(строка | null) — набранное на каждое нажатие (суммы на экране);
+// onEditStart() → снимок цены до правки и onRevert(снимок) — Esc возвращает его сам, фокус остаётся в поле;
+// onMove(±1) — Enter / Shift+Enter: перейти к соседней строке (и за пределами виртуального окна), false — некуда;
+// inputProps — прочие атрибуты поля.
 export const AUTOSAVE_MS = 1000
 const toRaw = (value) => (value != null && Number.isFinite(value) ? formatAmountLive(String(Math.round(value * 100) / 100)) : '')
 
-export default function SupplyMoneyCell({ value, derived = false, disabled = false, onCommit, cellId, label, title, invalid = false, placeholder = '—', className = 'sp-money-input' }) {
+export default function SupplyMoneyCell({ value, derived = false, disabled = false, onCommit, cellId, label, title, invalid = false, placeholder = '—', className = 'sp-money-input',
+  onDraft, onEditStart, onRevert, onMove, inputProps }) {
   const [focused, setFocused] = useState(false)
   const [draft, setDraft] = useState('')
   const draftRef = useRef('')
@@ -21,6 +26,9 @@ export default function SupplyMoneyCell({ value, derived = false, disabled = fal
   const committed = useRef(false) // за этот заход в поле что-то уже записали
   const initial = useRef('')
   const timer = useRef(null)
+  const snapshot = useRef(null)
+  const onDraftRef = useRef(onDraft)
+  onDraftRef.current = onDraft
   const onCommitRef = useRef(onCommit)
   onCommitRef.current = onCommit
 
@@ -35,7 +43,7 @@ export default function SupplyMoneyCell({ value, derived = false, disabled = fal
   const flushRef = useRef(flush)
   flushRef.current = flush
   // Вкладку карточки закрыли с набранным значением — сохранить.
-  useEffect(() => () => flushRef.current(), [])
+  useEffect(() => () => { flushRef.current(); onDraftRef.current?.(null) }, [])
 
   const display = focused ? draft : (value != null && Number.isFinite(value) ? formatAmount(value) : '')
 
@@ -56,7 +64,9 @@ export default function SupplyMoneyCell({ value, derived = false, disabled = fal
       aria-label={label}
       title={title}
       data-sp-cell={cellId}
+      {...inputProps}
       onFocus={(e) => {
+        snapshot.current = onEditStart?.() ?? null
         const raw = toRaw(value)
         initial.current = raw
         draftRef.current = raw
@@ -71,16 +81,23 @@ export default function SupplyMoneyCell({ value, derived = false, disabled = fal
         draftRef.current = v
         setDraft(v)
         dirty.current = true
+        onDraft?.(v)
         clearTimeout(timer.current)
         timer.current = setTimeout(flush, AUTOSAVE_MS)
       }}
       onBlur={() => {
         setFocused(false)
         flush()
+        onDraft?.(null)
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
           e.preventDefault()
+          if (onMove) {
+            flush()
+            onMove(e.shiftKey ? -1 : 1)
+            return
+          }
           const input = e.currentTarget
           input.blur()
           focusNext(input)
@@ -88,6 +105,15 @@ export default function SupplyMoneyCell({ value, derived = false, disabled = fal
           clearTimeout(timer.current)
           timer.current = null
           dirty.current = false
+          if (onRevert) {
+            e.preventDefault()
+            committed.current = false
+            draftRef.current = initial.current
+            setDraft(initial.current)
+            onDraft?.(null)
+            onRevert(snapshot.current)
+            return
+          }
           if (committed.current) {
             committed.current = false
             onCommitRef.current(initial.current)

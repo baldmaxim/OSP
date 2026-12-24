@@ -98,11 +98,15 @@ export function companyFieldState(field, card, companyAnswers) {
   return { value: ok ? own : '', from: ok ? 'company' : null, locked: false, cardRaw: raw && !fits(field, raw) ? raw : null }
 }
 
+// «Личные» сведения — данные вошедшего, а не организации.
+const PERSONAL_SOURCES = new Set(['contact', 'email', 'phone'])
+
 // Ответы анкеты тендера, которые видит подрядчик: ответы тендера, а у полей о компании — карточка и ответы организации.
 // companyAnswers = null — таблицы ответов о компании нет: связь с карточкой работает, остальное — ответ тендера, как раньше.
 // У поля о компании без ответа (ни в карточке, ни у организации) остаётся ответ тендера.
 // → { answers: { id: значение }, patch: { id: значение } } — patch: что записать в анкету тендера, чтобы она совпала с «Моей компанией»
-// (анкета тендера — то, что видит отдел).
+// (анкета тендера — то, что видит отдел). «Личные» поля дописываются только в пустой ответ (24.12.2026): иначе вход второй учётки
+// той же организации переписал бы ответ и снял подтверждение КП без правки.
 export function effectiveAnswers(fields, tenderAnswers, card, companyAnswers) {
   const answers = { ...(tenderAnswers || {}) }
   const patch = {}
@@ -110,6 +114,7 @@ export function effectiveAnswers(fields, tenderAnswers, card, companyAnswers) {
     if (!isCompanyField(f)) continue
     const { value } = companyFieldState(f, card, companyAnswers)
     if (!value || clean(answers[f.id]) === value) continue
+    if (PERSONAL_SOURCES.has(f.source) && fits(f, clean(answers[f.id]))) continue
     answers[f.id] = value
     patch[f.id] = value
   }

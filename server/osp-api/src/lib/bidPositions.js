@@ -12,6 +12,7 @@
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { parseInChild } from './supplyImport.js'
+import { validSectionLevel, sameBidPositions } from '../shared/bidPrice.js'
 import { BID_PARSER_VERSION } from './bidParserVersion.js'
 
 // Версия разбора — в bidParserVersion.js (без зависимостей: её берут и стенды тестов). Меняется вместе с разбором (shared/bidVor.js):
@@ -43,7 +44,7 @@ const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e
 // Файл с рабочим разбором, который не удалось перечитать (status 'ok', error 'stale:…', версия прежняя), берётся снова только
 // после паузы $4 секунд от parsed_at — иначе сбойный файл занимал бы место в каждом проходе.
 const DUE_SQL = `
-select d.id, d.owner_id as tender_id, d.s3_key, f.status as prev_status, count(*) over () as due_total
+select d.id, d.owner_id as tender_id, d.s3_key, f.status as prev_status, f.source_version as prev_version, f.parsed_at::text as prev_at, count(*) over () as due_total
 from public.s3_documents d
 join public.tenders t on t.id = d.owner_id and t.deleted_at is null
 left join osp_private.bid_vor_files f on f.s3_document_id = d.id
@@ -64,7 +65,10 @@ export function positionsPayload(result, { maxPositions = BID_POSITIONS_DEFAULTS
   const positions = [...(result.materials || []), ...(result.works || [])]
     .map(({ kind, key, itemKey, unitKey, name, unit, volume, rows }) => ({ kind, key, itemKey, unitKey, name, unit, volume, rows }))
   const structure = (result.structure || [])
-    .map(({ type, num, code, name, unit, volume }) => ({ type, num, code, name, unit, volume }))
+    .map(({ type, num, code, name, unit, volume, sectionLevel }) => ({
+      type, num, code, name, unit, volume,
+      ...(type === 'section' && validSectionLevel(sectionLevel) ? { sectionLevel } : {}),
+    }))
   if (positions.length > maxPositions || structure.length > maxStructureRows) return { error: 'too_many' }
   return { positions, structure, conditions: result.conditions || [] }
 }
@@ -82,13 +86,35 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
     return { bytes: await res.Body.transformToByteArray() }
   }
 
-  const save = (doc, { status, error = null, positions = [], structure = [], conditions = [] }) => db.write(null, (tx) => tx.query(`
+  // Сверка после скачивания под блокировкой. Просроченный проход не трогает новый ok.
+  const writeCurrent = (doc, fn) => db.write(null, async (tx) => {
+    const current = await tx.query(`select id from public.s3_documents where id=$1 and owner_id=$2
+      and s3_key=$3 and owner_type='tender' and doc_category=any($4::text[]) for update`,
+    [doc.id, doc.tender_id, doc.s3_key, VOR_CATEGORIES])
+    if (!current.rowCount) return 'retry'
+    const prior = (await tx.query(`select positions, source_version, parsed_at::text as at from osp_private.bid_vor_files
+      where s3_document_id=$1 for update`, [doc.id])).rows[0]
+    if ((prior?.source_version ?? null) !== doc.prev_version || (prior?.at ?? null) !== doc.prev_at) return 'retry'
+    return fn(tx, prior)
+  }, { statementTimeoutMs: 60_000 })
+
+  const markStale = async (tx, doc, error) => {
+    await tx.query('update osp_private.bid_vor_files set parsed_at = now(), error = $2 where s3_document_id = $1',
+      [doc.id, `stale:${error}`])
+    return 'kept'
+  }
+
+  const save = (doc, { status, error = null, positions = [], structure = [], conditions = [] }) => writeCurrent(doc, async (tx, prior) => {
+    if (doc.prev_status === 'ok' && ['bid:3', 'bid:4'].includes(doc.prev_version)
+        && !sameBidPositions(prior.positions, positions)) return markStale(tx, doc, 'projection')
+    await tx.query(`
     insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error, positions, structure, conditions, parsed_at)
       values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, now())
     on conflict (s3_document_id) do update set tender_id = excluded.tender_id, source_version = excluded.source_version, status = excluded.status,
       error = excluded.error, positions = excluded.positions, structure = excluded.structure, conditions = excluded.conditions, parsed_at = excluded.parsed_at`,
-  [doc.id, doc.tender_id, BID_PARSER_VERSION, status, error, JSON.stringify(positions), JSON.stringify(structure), JSON.stringify(conditions)]),
-  { statementTimeoutMs: 60_000 })
+    [doc.id, doc.tender_id, BID_PARSER_VERSION, status, error, JSON.stringify(positions), JSON.stringify(structure), JSON.stringify(conditions)])
+    return status === 'ok' ? 'ok' : 'failed'
+  })
 
   // У файла уже есть рабочий разбор (status 'ok'), а перечитать его после смены версии не вышло (таймаут, нехватка памяти, файл
   // стал слишком большим, объекта нет в хранилище…): позиции действующей расценки не затираем — они могут быть единственной копией
@@ -98,18 +124,12 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   // Подрядчику error при status 'ok' не показывается: bid_positions отдаёт его, но кабинет читает error только у не-ok строк.
   // Нет прежнего ok (не разбирался или была ошибка) — пишется ошибка, как раньше. До смены версии файлы с ok в хранилище не
   // перепроверялись, так что «missing» у прежнего ok — новый случай массового перечитывания.
-  const markStale = (doc, error) => db.write(null, (tx) => tx.query(
-    'update osp_private.bid_vor_files set parsed_at = now(), error = $2 where s3_document_id = $1',
-    [doc.id, `stale:${error}`]), { statementTimeoutMs: 60_000 })
-
   async function fail(doc, error) {
     if (doc.prev_status === 'ok') {
-      await markStale(doc, error)
-      log.warn({ doc: doc.id, error }, 'bid positions: файл не перечитан — прежний разбор оставлен, повтор после паузы')
-      return 'kept'
+      log.warn({ doc: doc.id, error }, 'bid positions: файл не перечитан, повтор после паузы')
+      return writeCurrent(doc, (tx) => markStale(tx, doc, error))
     }
-    await save(doc, { status: 'error', error })
-    return 'failed'
+    return save(doc, { status: 'error', error })
   }
 
   async function processFile(doc) {
@@ -125,8 +145,7 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
     if (parsed?.error) return fail(doc, String(parsed.error).slice(0, 40))
     const payload = positionsPayload(parsed, o)
     if (payload.error) return fail(doc, payload.error)
-    await save(doc, { status: 'ok', ...payload })
-    return 'ok'
+    return save(doc, { status: 'ok', ...payload })
   }
 
   async function runPass() {

@@ -4,6 +4,7 @@ import { fetchAllRows } from '../../utils/fetchAllRows'
 import FilterDropdown from '../FilterDropdown'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
+import DocCheckLarix from './DocCheckLarix'
 import { IconCheck, IconLink } from '../icons/ActionIcons'
 import { IconUser } from '../icons/ToolbarIcons'
 import { employeeName } from '../../services/employees'
@@ -497,6 +498,8 @@ export default function DocCheckDetailModal({
                       {isDeleted && <Row label="Удалена" className="ui-num">{fmtDateTime(request.deleted_at)}</Row>}
                     </dl>
                   </Box>
+
+                  <DocCheckLarix requestId={request.id} canEdit={canEdit && !isDeleted} refreshKey={refreshKey} />
                 </div>
               </div>
             </div>

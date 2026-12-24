@@ -9,6 +9,12 @@
 //   ?selfReg=1 — учётка с регистрации: файлов s3_documents нет, ведомости читает служба (bid_positions), скачивание — отдельным маршрутом.
 //   ?supply=1 — у № 451 разрешены цены снабжения бетона (7 500) и взята ли она — ?supplyTaken=1; счёт «Счёт ПСК № 072813.pdf» и маршрут его просмотра.
 //   ?openDocs=1 — у № 741 (без заявки) в базе лежат файлы: проверка, что экран их не читает.
+//   ?template=1 — администратор прикрепил «Шаблон договора подряда»: маршрут /api/fn/bid-contract-template отдаёт его тому, у кого есть
+//     доступ к тендеру (без параметра — «Шаблона нет»). Вызовы — window.__templateCalls.
+//   ?templateFail=N — первые N вызовов этого маршрута отвечают отказом ?templateStatus (500 по умолчанию; hang — не отвечает вовсе).
+//   ?preview=1 — просмотр «от имени подрядчика»: экран читает шаблон путём сотрудника (section_templates + s3_documents).
+//   window.__vorNames = { file_id: имя } — настоящие имена файлов ВОР в ответе /api/fn/bid-vor-file.
+//   ?big=1 — у файлов тендеров большие размеры (по 200 МБ): проверка предупреждения перед «Скачать все документы».
 // Журналы: window.__bidCalls (вызовы функций), window.__tenderChanges (onTenderChange), window.__summaries (onSummary), window.__declined.
 // Сбои и задержки (тест ставит их на лету): window.__fail = { bid_rates_save: { times: 1, code: '42501', message: '…' }, bid_form_save: {…} } — первые
 // times вызовов отвечают отказом (window.__refused — имена функций по порядку отказов); window.__hold = { bid_rates_save: промис } — запись ждёт его выполнения.
@@ -108,7 +114,7 @@ const docs = []
 const files = {}
 const addDoc = (tenderId, id, category, name, mime) => {
   const key = `tenders/${tenderId}/${id}-${name}`
-  docs.push({ id, owner_type: 'tender', owner_id: tenderId, doc_category: category, file_name: name, s3_key: key, mime_type: mime, size_bytes: 9000, created_at: '2026-10-20T10:00:00Z' })
+  docs.push({ id, owner_type: 'tender', owner_id: tenderId, doc_category: category, file_name: name, s3_key: key, mime_type: mime, size_bytes: params.get('big') === '1' ? 200 * 1024 * 1024 : 9000, created_at: '2026-10-20T10:00:00Z' })
   files[key] = mime === 'application/pdf' ? pdf(id) : vorBook()
 }
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -122,11 +128,17 @@ for (const tid of ['t-part', 't-done', 't-other', 't-decl', 't-open', 't-rej']) 
   addDoc(tid, `${tid}-graph`, 'tender_package', 'График производства работ.pdf', 'application/pdf')
 }
 window.__fakeFiles = files
+if (params.get('preview') === '1') {
+  docs.push({ id: 'tpl-file', owner_type: 'general', owner_id: 'tpl-contract', doc_category: 'section_template', file_name: 'Шаблон договора подряда.docx',
+    s3_key: 'general/tpl-contract/1-dogovor.docx', size_bytes: 245000, created_at: '2026-12-20T10:00:00Z' })
+  files['general/tpl-contract/1-dogovor.docx'] = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${btoa('PK stand template')}`
+}
 
 const db = window.__fakeDb = {
   s3_documents: docs,
+  section_templates: [{ id: 'tpl-contract', code: 'tenders_contract_works', title: 'Шаблон договора подряда' }],
   tender_counterparties: [], tender_bid_requests: [], tender_bid_rates: [],
-  // У № 451 ставка НДС уже указана: вкладка «Анкета» без своей отметки «!» (она есть, пока ставки нет), отметка о незаписанном видна отдельно.
+  // У № 451 ставка НДС уже указана, название и «посещение объекта» пусты — расценка пишет «не заполнено 2 поля».
   tender_bid_forms: [{ id: 'form-part', tender_id: 't-part', counterparty_id: 'cp-alpha', answers: { 'f-vat': { label: 'Ставка НДС', value: '22 %' } }, updated_at: '2026-11-01T10:00:00Z' }],
   bid_form_fields: [
     { id: 'f-name', label: 'Наименование контрагента', hint: null, kind: 'text', options: null, code: null, sort_order: 10, is_active: true, created_at: '2026-10-23T00:00:00Z' },
@@ -174,6 +186,8 @@ window.__fakeRpc = {
   },
   bid_positions: ({ p_tender }) => {
     window.__bidCalls.push({ fn: 'bid_positions', p_tender })
+    const refused = failure('bid_positions')
+    if (refused) return refused
     const access = accessOf(p_tender)
     if (!access) return { data: null, error: { code: '42501', message: 'Сначала подайте заявку на участие в этом тендере' } }
     if (access === 'rejected') return ok([])
@@ -278,7 +292,35 @@ window.__vorFileCalls = []
     await new Promise((r) => setTimeout(r, 60))
     const key = 'tenders/self/vor.xlsx'
     files[key] = vorBook()
-    return json(200, { presigned_url: `https://fake-s3.invalid/${key}`, expires_in: 300, file_name: `${body.file_id}.xlsx` })
+    return json(200, { presigned_url: `https://fake-s3.invalid/${key}`, expires_in: 300, file_name: window.__vorNames?.[body.file_id] || `ВОР Корпус ${body.file_id.slice(-1)}.xlsx` })
+  }
+}
+// ── «Шаблон договора подряда» (/api/fn/bid-contract-template): в приложении решает функция базы bid_contract_template ──────────
+window.__templateCalls = []
+let templateFailures = Number(params.get('templateFail')) || 0
+{
+  const prevFetch = window.fetch.bind(window)
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  const NAME = 'Шаблон договора подряда.docx'
+  window.fetch = async (url, init = {}) => {
+    const href = String(url?.url || url)
+    if (!href.endsWith('/api/fn/bid-contract-template')) return prevFetch(url, init)
+    const body = JSON.parse(init.body || '{}')
+    window.__templateCalls.push(body)
+    if (templateFailures > 0) {
+      templateFailures -= 1
+      const status = params.get('templateStatus') || '500'
+      // Не отвечает: только обрыв по пределу ожидания вызывающего.
+      if (status === 'hang') return new Promise((resolve, reject) => init.signal?.addEventListener('abort', () => reject(new DOMException('abort', 'AbortError'))))
+      return json(Number(status), { error: status === '429' ? 'Слишком много запросов к файлам — подождите минуту' : 'Не удалось получить шаблон договора' })
+    }
+    await new Promise((r) => setTimeout(r, 30))
+    const access = accessOf(body.tender_id)
+    if (params.get('template') !== '1' || !access || access === 'rejected') return json(404, { error: 'Шаблона нет' })
+    if (body.meta === true) return json(200, { file_name: NAME, size_bytes: 245000 })
+    const key = 'general/tpl/dogovor.docx'
+    files[key] = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${btoa('PK stand template')}`
+    return json(200, { presigned_url: `https://fake-s3.invalid/${key}`, expires_in: 300, file_name: NAME })
   }
 }
 window.__standRowsFor = (id) => rowById(id)

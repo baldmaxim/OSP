@@ -75,7 +75,7 @@ describe('Версии вкладки «ВОР» на экране тендер�
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => { dialogs.push(d.message()); d.accept() })
     await page.goto(`${stand.url}?route=${encodeURIComponent('/tenders/tender-1')}&${BASE}&latency=0`)
-    await page.locator('.estimate-table').first().waitFor({ timeout: 120000 })
+    await page.locator('.vor-table').first().waitFor({ timeout: 120000 })
     await page.evaluate(installFakeReplace)
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
   }
@@ -128,7 +128,7 @@ describe('Версии вкладки «ВОР» на экране тендер�
       assert.equal(await vorCount(page), 'ВОР 90', 'прежняя версия «Корпуса 1» в счётчик не входит')
       assert.equal(await page.locator('.doc-tree-tab').count(), 4)
       await page.getByRole('tab', { name: /^Корпус 1/ }).click()
-      assert.equal(await page.locator('.estimate-table').getByText(/Прежняя позиция/).count(), 0)
+      assert.equal(await page.locator('.vor-table').getByText(/Прежняя позиция/).count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -202,7 +202,7 @@ describe('Версии вкладки «ВОР» на экране тендер�
         [['Корпус 1', 'v-Корпус 1', 0], ['Корпус 2', 'v-Корпус 2', 0], ['Паркинг', 'v-Паркинг', 0]])
       assert.equal(dialogs.at(-1), 'ВОР «Паркинг» удалён. Версия 1 сохранена: на неё есть КП (организаций: 1).')
       assert.equal((await directWrites(page)).length, before)
-      assert.equal(await page.locator('.estimate-table').count(), 0, 'текущих строк нет')
+      assert.equal(await page.locator('.vor-table').count(), 0, 'текущих строк нет')
       assert.deepEqual(errors, [])
     } finally {
       await close()

@@ -36,8 +36,16 @@
 //   ?historyFn=0 — функции bid_rate_history нет (база раньше 20270302): прошлые цены — постраничным чтением своих цен, как раньше.
 //   ?vorChanges=1 — миграция 20270301: bid_vor_changes — у «ВОР паркинга» прежняя версия «ВОР паркинга (было)»: бетон был 100 м3, армирования
 //   не было, «Демонтаж опалубки» убран; ?heldVor=1 — ещё и «ВОР паркинга изм.1» — новая версия, отдел не подтвердил (в расценку не входит).
+//   Подтверждение КП (миграция 20270413) — применено, если нет ?kp=none (без него функций нет: прежнее поведение кабинета).
+//   Отметки — window.__fakeKp; запись цены или ответа снимает отметку, как триггеры базы. ?kpDone=1 — КП № 857 уже подтверждено
+//   (&kpSkipped=1 — при подтверждении не вошла ведомость «ВОР кровли»;
+//   у всех позиций № 857 цены по 1000, с &unpriced=1 — без цен).
+//   Подтверждение приходит как из приложения: файлы ВОР (p_docs, p_priced, p_skipped) и отпечатки ключей (p_hashes).
+//   ?cardFail=1 — карточка компании (contractor_org_card) не читается.
+//   ?formDone=1 — анкета № 857 уже заполнена; ?vor2=missing|empty — вторая ведомость № 857, которая не скачивается или без позиций.
 import * as XLSX from 'xlsx'
 import { readBidFileBytes, bidItemKey, bidUnitKey } from '../../../src/utils/bidVor'
+import { kpHashes } from '../../../src/utils/bidKpReady'
 
 const params = new URLSearchParams(window.location.search)
 const PAGE = params.get('page') || 'cabinet'
@@ -570,6 +578,16 @@ if (BID_FILES) {
 
 // ── Миграция 20270301: цены снабжения с разрешения отдела, что изменилось в ВОР ─────────────────────────────────────────────
 const parsedVor = () => readBidFileBytes(Uint8Array.from(atob(window.__fakeFiles['tenders/t-open/vor.xlsx'].split(',')[1]), (c) => c.charCodeAt(0)))
+// Подтверждённое КП — с ценой у каждой позиции расценки (&unpriced=1 — отметка есть, а цен нет: позиций без цены прибавилось).
+if (params.get('kpDone') === '1' && PAGE !== 'admin' && params.get('unpriced') !== '1') {
+  const vor = parsedVor()
+  for (const [kind, list] of [['material', vor.materials], ['work', vor.works]]) {
+    for (const [i, p] of list.entries()) {
+      db.tender_bid_rates.push({ id: `r-kp-${kind}-${i}`, tender_id: 't-open', counterparty_id: CP.id, kind, item_key: p.itemKey, unit_key: p.unitKey,
+        name: p.name, unit: p.unit, volume: p.volume, price: 1000, total: 1000 * p.volume, note: null, source: 'manual', updated_at: '2026-10-28T12:30:00Z' })
+    }
+  }
+}
 if (SUPPLY) {
   db.tender_bid_supply_access = SUPPLY === 'none' ? [] : [{ tender_id: 't-open', counterparty_id: CP.id, status: SUPPLY,
     requested_at: '2026-11-20T09:00:00Z', decided_at: SUPPLY === 'requested' ? null : '2026-11-21T09:00:00Z' }]
@@ -676,4 +694,91 @@ if (VOR_CHANGES) {
     if (HELD_VOR) rows.push({ file_id: 'doc-vor-new', created_at: '2026-11-22T10:00:00Z', tracked: true, separate: false, valuable: false, prior_id: null, prior_title: null, prior_at: null, positions: null })
     return ok(rows)
   }
+}
+
+// ── Анкета заранее и ведомость с отказом ────────────────────────────────────────────────────────────
+if (params.get('formDone') === '1') {
+  const values = FORM_LINKS
+    ? { 'f-name': 'ООО Альфа', 'f-vat': '22 %', 'f-sro': 'да', 'f-site': 'alpha.ru', 'f-visit': 'были' }
+    : { 'f-name': 'ООО Альфа', 'f-vat': '22 %' }
+  db.tender_bid_forms.push({ id: 'form-done', tender_id: 't-open', counterparty_id: CP.id, updated_at: '2026-10-27T10:00:00Z',
+    answers: Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { label: db.bid_form_fields.find((f) => f.id === id).label, value }])) })
+  if (FORM_LINKS) db.bid_company_answers.push({ counterparty_id: CP.id, answers: { 'f-sro': { label: 'Наличие СРО', value: 'да' }, 'f-site': { label: 'Ссылка на сайт компании', value: 'alpha.ru' } } })
+}
+const VOR2 = params.get('vor2')
+if (VOR2) {
+  const key = `tenders/t-open/vor2-${VOR2}.xlsx`
+  if (VOR2 === 'empty') {
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['', 'Пояснительная записка']]), 'Главный лист')
+    window.__fakeFiles[key] = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${XLSX.write(wb, { type: 'base64', bookType: 'xlsx' })}`
+  }
+  db.s3_documents.push({ id: 'doc-vor-bad', owner_type: 'tender', owner_id: 't-open', doc_category: 'vor_statement', file_name: 'ВОР кровли.xlsx',
+    s3_key: key, mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size_bytes: 8000, created_at: '2026-10-22T10:00:00Z' })
+}
+
+if (params.get('cardFail') === '1') {
+  window.__fakeRpc.contractor_org_card = () => ({ data: null, error: { code: 'XX000', message: 'Сбой чтения карточки' } })
+}
+
+// ── Миграция 20270413: подтверждение КП ─────────────────────────────────────────────────────────────
+window.__fakeKp = {} // tender_id → { confirmed_at, items, reset_at } организации «ООО Альфа»
+if (params.get('kpDone') === '1') window.__fakeKp['t-open'] = { confirmed_at: '2026-10-28T12:40:00Z', items: 4, reset_at: null }
+if (params.get('kpSkipped') === '1' && window.__fakeKp['t-open']) window.__fakeKp['t-open'].skipped = ['ВОР кровли']
+if (params.get('kp') === 'none') {
+  for (const fn of ['bid_kp_state', 'bid_kp_confirm', 'bid_admin_kp_confirmations']) {
+    window.__fakeRpc[fn] = () => ({ data: null, error: { code: 'PGRST202', message: `Could not find the function public.${fn} in the schema cache` } })
+  }
+} else {
+  const stateRow = (s) => ({ stale_vor: false, stale_form: false, skipped: [], ...s })
+  // Триггеры базы: изменилась цена, примечание или ответ анкеты — отметка снята.
+  const reset = (tenderId) => {
+    const s = window.__fakeKp[tenderId]
+    if (s && !s.reset_at) s.reset_at = new Date().toISOString()
+  }
+  const snapshot = () => {
+    const out = new Map()
+    const add = (id, part) => out.set(id, [...(out.get(id) || []), part])
+    for (const r of db.tender_bid_rates) if (r.counterparty_id === CP.id) add(r.tender_id, JSON.stringify([keyOf(r), r.price, r.note || null]))
+    for (const f of db.tender_bid_forms) {
+      if (f.counterparty_id === CP.id) for (const [k, v] of Object.entries(f.answers)) add(f.tender_id, JSON.stringify([k, v.value]))
+    }
+    return new Map([...out].map(([id, parts]) => [id, parts.sort().join()]))
+  }
+  for (const fn of ['bid_rates_save', 'bid_supply_take', 'bid_form_save', 'bid_company_save']) {
+    const real = window.__fakeRpc[fn]
+    if (!real) continue
+    window.__fakeRpc[fn] = (args) => {
+      const before = snapshot()
+      const res = real(args)
+      const after = snapshot()
+      for (const id of new Set([...before.keys(), ...after.keys()])) if (before.get(id) !== after.get(id)) reset(id)
+      return res
+    }
+  }
+  const refuse = (message, code = '22023') => ({ data: null, error: { code, message } })
+  Object.assign(window.__fakeRpc, {
+    bid_kp_state: ({ p_tender, p_counterparty }) => {
+      window.__bidCalls.push({ fn: 'bid_kp_state', p_tender, p_counterparty: p_counterparty ?? null })
+      if (PREVIEW && !p_counterparty) return ok([])
+      const s = window.__fakeKp[p_tender]
+      return ok(s ? [stateRow(s)] : [])
+    },
+    bid_kp_confirm: async ({ p_tender, p_docs, p_priced, p_skipped, p_hashes }) => {
+      window.__bidCalls.push({ fn: 'bid_kp_confirm', p_tender, p_docs, p_priced, p_skipped, p_hashes })
+      if (PREVIEW) return refuse('КП подтверждает подрядчик', '42501')
+      const answers = db.tender_bid_forms.find((f) => f.tender_id === p_tender && f.counterparty_id === CP.id)?.answers || {}
+      const blank = db.bid_form_fields.filter((f) => f.is_active && (!answers[f.id]?.value || (f.kind === 'select' && !f.options.includes(answers[f.id].value))))
+      if (blank.length) return refuse(`Анкета: не заполнено ${blank.length} полей`)
+      const priced = new Set(db.tender_bid_rates.filter((r) => r.tender_id === p_tender && r.counterparty_id === CP.id && r.price != null).map(keyOf))
+      const pricedHashes = new Set(await kpHashes([...priced]))
+      const unpriced = p_hashes.filter((h) => !pricedHashes.has(h)).length
+      if (unpriced) return refuse(`Без цены ${unpriced} поз.`)
+      const skipped = db.s3_documents.filter((d) => p_skipped.includes(d.id)).map((d) => d.file_name.replace(/\.(xlsx|xlsm|xls)$/i, ''))
+      window.__fakeKp[p_tender] = { confirmed_at: new Date().toISOString(), items: p_hashes.length, reset_at: null, skipped }
+      return ok([stateRow(window.__fakeKp[p_tender])])
+    },
+    bid_admin_kp_confirmations: () => ok(Object.entries(window.__fakeKp)
+      .map(([tender_id, s]) => ({ tender_id, counterparty_id: CP.id, ...stateRow(s) }))),
+  })
 }

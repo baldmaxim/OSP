@@ -19,9 +19,11 @@
 // форму — отдаёт файл как есть. Коэффициента расхода в машинной книге нет — колонка H пустая. Цены не
 // выгружаются; «ВОР с ценами» подрядчика — его цены и примечания в справочниках, на «ВОР» они приходят формулами;
 // сохранённые значения всех формул посчитаны здесь: Excel в защищённом просмотре формулы не пересчитывает.
+// Деньги — как на сайте: каждое вхождение «цена × объём» округляется ROUND до копейки, материалы работы складываются напрямую
+// (при нулевом объёме работы их стоимость не теряется), итоги — суммы округлённых вхождений.
 // Сборка — чистая (tests/tender/live-vor-xlsx.test.mjs); xlsx-js-style грузится лениво.
 
-import { bidKey } from './bidPrice.js'
+import { bidKey, lineKopecks } from './bidPrice.js'
 import { ESTIMAT_MAIN_SHEET } from './estimatMainSheet.js'
 
 const FONT = { name: 'Times New Roman', sz: 12, color: { rgb: 'FF000000' } }
@@ -52,6 +54,9 @@ const NOTE_CHARS_PER_LINE = 95
 const MAIN_SHEET = 'Главный лист', VOR_SHEET = 'ВОР', WORKS_SHEET = 'Работы', MATERIALS_SHEET = 'Материалы'
 const VAT_LIST = '"0,5,7,10,22,Без НДС"'
 const BORDER_KIND = { t: 'thin', m: 'medium' }
+const PRICE_LAYOUT = 'OSPBidPriceLayout' // метка копии с ценами (bidV12.PRICE_LAYOUT_PROPERTY): цены читаются из справочников
+// Копейки вхождения; нет цены или объёма — 0, как в формуле книги.
+const kopecks = (price, volume) => (price == null || volume == null ? 0 : lineKopecks(price, volume) ?? Math.round(price * volume * 100))
 const REF_START = 3 // строка 4 Excel: первая позиция справочника
 const REF_WIDTHS = [8.71, 67.71, 14.71, 14.71, 14.71, 14.71, 35.71]
 const LINE_H = 15.75
@@ -167,7 +172,8 @@ async function buildSheet(XLSX, content, meta) {
   const fill = rgb => ({ patternType: 'solid', fgColor: { rgb } })
   const put = (r, c, cell) => { ws[XLSX.utils.encode_cell({ r, c })] = cell }
   const str = (r, c, v, s) => put(r, c, { t: 's', v: text(v), s })
-  const formula = (r, c, f, s, v = 0) => put(r, c, { t: 'n', v: roundCached(v), f, s })
+  const formula = (r, c, f, s, v = 0, array = false) => put(r, c, { t: 'n', v: roundCached(v), f, s,
+    ...(array ? { F: `${XLSX.utils.encode_cell({ r, c })}:${XLSX.utils.encode_cell({ r, c })}` } : {}) })
   const ref = (c, r) => `${L[c]}${r + 1}`
 
   // Шапка B2:D6 — как на листе «КП» EstiMat; значения в объединённых C:D.
@@ -219,27 +225,28 @@ async function buildSheet(XLSX, content, meta) {
     const key = bidKey(row.kind, clean(row.name), clean(row.unit))
     let g = byKey.get(key)
     if (!g) {
-      g = { kind: row.kind, name: row.name, unit: row.unit, volume: 0, rate: rateOf(key), index: refs[row.kind].length }
+      g = { kind: row.kind, name: row.name, unit: row.unit, volume: 0, amount: 0, rate: rateOf(key), index: refs[row.kind].length }
       byKey.set(key, g)
       refs[row.kind].push(g)
     }
     g.volume += row.volume || 0
+    g.amount += kopecks(g.rate?.price ?? null, row.volume)
     return g
   })
   const priced = refs.work.filter(g => g.rate).length + refs.material.filter(g => g.rate).length
   const calc = plan.map((row, i) => (groupOf[i] ? { rate: groupOf[i].rate } : null))
   plan.forEach((row, i) => {
     if (row.kind !== 'work') return
-    let mats = 0
-    for (let j = i + 1; plan[j]?.kind === 'material'; j++) mats += (plan[j].volume || 0) * (calc[j].rate?.price || 0)
+    let costMat = 0 // стоимости — в копейках
+    for (let j = i + 1; plan[j]?.kind === 'material'; j++) costMat += kopecks(calc[j].rate?.price ?? null, plan[j].volume)
     const g = row.volume || 0
-    const iPrice = g ? mats / g : 0, jPrice = calc[i].rate?.price || 0
-    calc[i] = { ...calc[i], iPrice, jPrice, costMat: iPrice * g, costSmr: jPrice * g }
+    const iPrice = g ? costMat / 100 / g : 0, jPrice = calc[i].rate?.price || 0
+    calc[i] = { ...calc[i], iPrice, jPrice, costMat, costSmr: kopecks(calc[i].rate?.price ?? null, row.volume) }
   })
   const sumCosts = (from, to) => {
     const t = { costMat: 0, costSmr: 0 }
     for (let j = from; j <= to; j++) if (plan[j]?.kind === 'work') { t.costMat += calc[j].costMat; t.costSmr += calc[j].costSmr }
-    return { [C.costMat]: t.costMat, [C.costSmr]: t.costSmr, [C.costTotal]: t.costMat + t.costSmr }
+    return { [C.costMat]: t.costMat / 100, [C.costSmr]: t.costSmr / 100, [C.costTotal]: (t.costMat + t.costSmr) / 100 }
   }
   // Конец раздела — строка перед следующим разделом того же или старшего уровня.
   const sectionEnd = i => {
@@ -301,13 +308,14 @@ async function buildSheet(XLSX, content, meta) {
       let mLast = i
       while (plan[mLast + 1]?.kind === 'material') mLast++
       if (mLast > i) {
-        formula(r, C.priceMat, `IFERROR(SUMPRODUCT(${ref(C.volume, r + 1)}:${ref(C.volume, TABLE_START + mLast)},` +
-          `${ref(C.priceMat, r + 1)}:${ref(C.priceMat, TABLE_START + mLast)})/${ref(C.volume, r)},0)`, priceStyle(C.priceMat), v.iPrice)
-      }
+        // Формула массива: пустая или текстовая цена материала даёт ноль в своём слагаемом, а не ошибку всей суммы.
+        const column = c => `${ref(c, r + 1)}:${ref(c, TABLE_START + mLast)}`
+        formula(r, C.costMat, `SUM(IFERROR(ROUND(${column(C.volume)}*${column(C.priceMat)},2),0))`, priceStyle(C.costMat), v.costMat / 100, true)
+        formula(r, C.priceMat, `IFERROR(${ref(C.costMat, r)}/${ref(C.volume, r)},0)`, priceStyle(C.priceMat), v.iPrice)
+      } else formula(r, C.costMat, `ROUND(${ref(C.priceMat, r)}*${ref(C.volume, r)},2)`, priceStyle(C.costMat), v.costMat / 100)
       formula(r, C.priceTotal, `SUM(${ref(C.priceMat, r)}:${ref(C.priceSmr, r)})`, priceStyle(C.priceTotal), v.iPrice + v.jPrice)
-      formula(r, C.costMat, `${ref(C.priceMat, r)}*${ref(C.volume, r)}`, priceStyle(C.costMat), v.costMat)
-      formula(r, C.costSmr, `${ref(C.priceSmr, r)}*${ref(C.volume, r)}`, priceStyle(C.costSmr), v.costSmr)
-      formula(r, C.costTotal, `SUM(${ref(C.costMat, r)}:${ref(C.costSmr, r)})`, priceStyle(C.costTotal), v.costMat + v.costSmr)
+      formula(r, C.costSmr, `ROUND(${ref(C.priceSmr, r)}*${ref(C.volume, r)},2)`, priceStyle(C.costSmr), v.costSmr / 100)
+      formula(r, C.costTotal, `SUM(${ref(C.costMat, r)}:${ref(C.costSmr, r)})`, priceStyle(C.costTotal), (v.costMat + v.costSmr) / 100)
     }
     str(r, C.note, isWork ? row.note : '', cell({ alignment: { horizontal: 'left', vertical: 'top' } }))
     const lines = isWork && row.note
@@ -355,7 +363,7 @@ async function buildSheet(XLSX, content, meta) {
     list.forEach((g, i) => {
       const r = REF_START + i, R = r + 1
       const price = g.rate?.price ?? null
-      total += (price || 0) * g.volume
+      total += g.amount
       at(r, 0, { t: 'n', v: i + 1, s: style({ alignment: { horizontal: 'center' } }) })
       at(r, 1, { t: 's', v: text(g.name), s: style({ alignment: { horizontal: 'left' } }) })
       at(r, 2, { t: 's', v: text(g.unit), s: style({ alignment: { horizontal: 'center' } }) })
@@ -366,13 +374,16 @@ async function buildSheet(XLSX, content, meta) {
         s: style({ alignment: { horizontal: 'center' }, numFmt: qtyFmt(g.volume) }) })
       const priceStyle = style({ alignment: { horizontal: 'center' }, numFmt: UNIT_PRICE_FMT })
       at(r, 4, price == null ? { t: 's', v: '', s: priceStyle } : { t: 'n', v: price, z: UNIT_PRICE_FMT, s: priceStyle })
-      at(r, 5, { t: 'n', v: roundCached((price || 0) * g.volume), f: `E${R}*D${R}`, s: style({ alignment: { horizontal: 'center' }, numFmt: COST_FMT }) })
+      // Итог позиции — сумма округлённых вхождений «ВОР» (формула массива), а не «цена × общий объём».
+      const amount = plan.length
+        ? `SUM(IFERROR(ROUND(E${R}*${vorRange('G')},2)*(${vorRange('D')}=B${R})*(${vorRange('F')}=C${R})*(${vorRange('B')}="${code}"),0))` : '0'
+      at(r, 5, { t: 'n', v: g.amount / 100, f: amount, F: `F${R}:F${R}`, s: style({ alignment: { horizontal: 'center' }, numFmt: COST_FMT }) })
       at(r, 6, { t: 's', v: g.rate?.note || '', s: style({ alignment: { horizontal: 'left' } }) })
       rows[r] = { hpt: LINE_H }
     })
     const sub = REF_START + list.length
     if (list.length) {
-      at(sub, 5, { t: 'n', v: roundCached(total), f: `SUBTOTAL(9,F${REF_START + 1}:F${sub})`,
+      at(sub, 5, { t: 'n', v: total / 100, f: `SUBTOTAL(9,F${REF_START + 1}:F${sub})`,
         s: style({ font: bold, alignment: { horizontal: 'center' }, numFmt: COST_FMT }) })
     }
     rows[sub] = { hpt: LINE_H }
@@ -414,6 +425,7 @@ async function buildSheet(XLSX, content, meta) {
   XLSX.utils.book_append_sheet(wb, ws, VOR_SHEET)
   XLSX.utils.book_append_sheet(wb, listSheet('work'), WORKS_SHEET)
   XLSX.utils.book_append_sheet(wb, listSheet('material'), MATERIALS_SHEET)
+  if (meta.prices) wb.Custprops = { [PRICE_LAYOUT]: '1' }
   return { bytes: await finishBook(XLSX.write(wb, { type: 'array', bookType: 'xlsx' })), prices: priced }
 }
 
@@ -440,6 +452,10 @@ async function finishBook(bytes) {
   for (let n = 1; n <= 4; n++) {
     patch(`xl/worksheets/sheet${n}.xml`, xml => xml.replace(/ tabSelected="1"/g, '')
       .replace(/<sheetView /, n === 2 ? '<sheetView tabSelected="1" ' : '<sheetView '))
+  }
+  // Пустой текст SheetJS пишет ячейкой-строкой, а «"" × число» в Excel — ошибка: незаполненные ячейки должны быть пустыми.
+  for (const n of [2, 3, 4]) {
+    patch(`xl/worksheets/sheet${n}.xml`, xml => xml.replace(/<c ([^<>]*?) t="str"><v><\/v><\/c>/g, '<c $1/>'))
   }
   patch('xl/workbook.xml', xml => (/<workbookView\b/.test(xml)
     ? xml.replace(/<workbookView\b([^>]*?)(\/?)>/, (m, attrs, close) => `<workbookView${attrs.replace(/ activeTab="\d+"/, '')} activeTab="1"${close}>`)

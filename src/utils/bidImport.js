@@ -9,9 +9,52 @@ import { cellText, detectGridHeader, gridRows, itemsFromRows, vatFromText } from
 import { gridFromSheet, isSheetFile, readSupplierDoc, readWorkbookBytes, parseSupplierWorkbook } from './supplierDocRead.js'
 import { matchDocItems, searchGroups } from './supplyDocMatch.js'
 import { nameParts } from './supplySimilarity.js'
-import { findBidSheets } from './bidVor.js'
+import { bidKey, bidPositions } from './bidPrice.js'
+import { findBidSheets, hasBidListHeader, visibleBidSheets, kpPositions, parseKpSheet } from './bidVor.js'
+import { PRICE_LAYOUT_PROPERTY } from './bidV12.js'
 
 export { SUPPLIER_DOC_ACCEPT as BID_DOC_ACCEPT } from './supplierDocRead.js'
+
+// Копия «ВОР с ценами», отданная порталом (метка в свойствах книги): цены читаются из списков по полному ключу позиции, без поиска
+// по похожести и пересчёта НДС; 0 — цена, пустая ячейка — нет цены. Метка не заменяет проверку состава.
+function readPriceLayout(XLSX, wb, keepBlank) {
+  const invalid = (message = 'Нарушена структура выгрузки ОСП. Скачайте новую копию ВОР.') => ({ error: 'invalid_layout', message })
+  const sheets = findBidSheets(visibleBidSheets(wb))
+  // «КП» — книга EstiMat, «ВОР» — копия прежнего выпуска живого ВОР (liveVorXlsx).
+  if (String(wb.Custprops[PRICE_LAYOUT_PROPERTY]) !== '1' || !['КП', 'ВОР'].includes(sheets.kp) || !sheets.materials || !sheets.works) return invalid()
+  const parsed = kpPositions(parseKpSheet(wb.Sheets[sheets.kp]).rows)
+  const expected = new Set(bidPositions(parsed).map((p) => p.key))
+  const byKey = new Map()
+  for (const [kind, sheet] of [['work', sheets.works], ['material', sheets.materials]]) {
+    const ws = wb.Sheets[sheet]
+    if (!hasBidListHeader(ws, kind)) return invalid()
+    const last = XLSX.utils.decode_range(ws['!ref']).e.r + 1
+    for (let r = 4; r <= last; r++) {
+      if (/^SUBTOTAL\(/i.test(ws[`F${r}`]?.f || '')) break // строка итога списка
+      const name = String(ws[`B${r}`]?.v ?? '').trim()
+      if (!name) continue
+      const unit = String(ws[`C${r}`]?.v ?? '').trim()
+      const cell = ws[`E${r}`]
+      const at = `ячейке E${r} листа «${sheet}»`
+      if (cell?.f || cell?.F) return invalid(`Формула в ${at} — впишите цену числом.`)
+      const raw = cell?.v === '' ? null : cell?.v ?? null
+      if (raw != null && (cell.t !== 'n' || !Number.isFinite(raw) || raw < 0)) return invalid(`В ${at} не цена.`)
+      const price = raw == null ? null : Math.round(raw * 100) / 100
+      const key = bidKey(kind, name, unit)
+      // Строка, которой нет среди позиций «КП» (разбор пропускает «Всего…», повтор шапки и т. п.): с ценой — в предпросмотре без
+      // позиции, без цены — не нужна.
+      if (!expected.has(key) && price == null) continue
+      const item = { name, unit, qty: ws[`D${r}`]?.v ?? null, kindHint: kind, price, note: ws[`G${r}`]?.v || '', sheet, row: r, layoutKey: key }
+      // Одна позиция в двух строках списка (написание через «ё» и «е») — одна цена.
+      const prev = byKey.get(key)
+      if (prev && prev.price != null && price != null && prev.price !== price) return invalid(`Разные цены одной позиции «${name}» на листе «${sheet}».`)
+      if (!prev || prev.price == null) byKey.set(key, item)
+    }
+  }
+  if ([...expected].some((key) => !byKey.has(key))) return invalid()
+  const items = [...byKey.values()].filter((it) => keepBlank || it.price != null)
+  return { kind: 'excel', items, sheetName: `${sheets.materials} + ${sheets.works}`, vat: null, blank: !items.some((it) => it.price != null) }
+}
 
 const VAT_TEXT_MAX = 200000
 
@@ -55,11 +98,12 @@ export async function readBidPriceDoc(bytes, fileName, { keepBlank = false } = {
     const XLSX = await import('xlsx')
     let wb
     try {
-      wb = readWorkbookBytes(XLSX, bytes, fileName)
+      wb = readWorkbookBytes(XLSX, bytes, fileName, { cellFormula: true, sheetStubs: true })
     } catch (e) {
       return { error: 'broken', message: String(e?.message || e) }
     }
     try {
+      if (wb.Custprops?.[PRICE_LAYOUT_PROPERTY] != null) return readPriceLayout(XLSX, wb, keepBlank)
       const lists = itemsFromBidWorkbook(XLSX, wb, { keepBlank })
       if (lists && !lists.blank) return lists
       const whole = parseSupplierWorkbook(XLSX, wb)
@@ -88,11 +132,20 @@ export function bidGroups(positions) {
 // среди позиций своего вида; одна позиция — одной строке внутри своей группы поиска.
 export function matchBidItems(items, groups) {
   const out = new Array(items.length)
+  const exact = new Map(groups.map((g) => [g.key, g]))
+  const used = new Set()
+  items.forEach((item, i) => {
+    if (!item.layoutKey) return
+    const group = exact.get(item.layoutKey)
+    const match = group && !used.has(group.key) ? { group, exact: true, score: 1 } : null
+    if (match) used.add(group.key)
+    out[i] = { item, match, candidates: [] }
+  })
   const run = (filterItem, filterGroup) => {
     const idx = []
-    items.forEach((it, i) => { if (filterItem(it)) idx.push(i) })
+    items.forEach((it, i) => { if (!it.layoutKey && filterItem(it)) idx.push(i) })
     if (!idx.length) return
-    const res = matchDocItems(idx.map((i) => items[i]), groups.filter(filterGroup))
+    const res = matchDocItems(idx.map((i) => items[i]), groups.filter((g) => !used.has(g.key) && filterGroup(g)))
     res.forEach((r, j) => { out[idx[j]] = r })
   }
   run((it) => it.kindHint === 'material', (g) => g.kind === 'material')

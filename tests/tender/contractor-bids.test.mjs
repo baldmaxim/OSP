@@ -477,6 +477,22 @@ describe('Ведомости: только актуальная версия', a
     assert.deepEqual(currentVorFiles(vors, [{ file_id: 'k2', current_file_id: 'gone' }]).current.map((v) => v.id), ['old', 'new', 'k2'])
   })
 
+  it('замены цепочкой: «замена» заменила прежнюю и сама получила новую версию — прежняя скрыта, хоть самой «замены» в списке уже нет', () => {
+    // A → B (отметка снабжения), B → C (новая версия): loadTenderFiles убрал B как прежнюю версию C.
+    const list = [{ id: 'a', file_name: 'Прежняя.xlsx' }, { id: 'c', file_name: 'Замена.xlsx' }]
+    const chain = [{ file_id: 'a', current_file_id: 'b' }, { file_id: 'b', current_file_id: 'c' }]
+    const { current, priorOf } = currentVorFiles(list, chain)
+    assert.deepEqual(current.map((v) => v.id), ['c'])
+    assert.deepEqual([priorOf.get('a'), priorOf.get('b')], ['c', 'c'], 'расценка к A и к B — у C')
+    // Конца цепочки в списке нет, а середина есть — прежняя всё равно скрыта, середина остаётся.
+    assert.deepEqual(currentVorFiles([{ id: 'a' }, { id: 'b' }], chain).current.map((v) => v.id), ['b'])
+    // Ни одного заменившего в списке нет — ведомость остаётся.
+    assert.deepEqual(currentVorFiles([{ id: 'a' }], chain).current.map((v) => v.id), ['a'])
+    // Отметки кругом не зацикливают.
+    const loop = [{ file_id: 'b', current_file_id: 'c' }, { file_id: 'c', current_file_id: 'b' }]
+    assert.deepEqual(currentVorFiles([{ id: 'c' }], loop).current.map((v) => v.id), ['c'])
+  })
+
   it('расценка к прежней версии — у новой (по отметке версий, хоть имя другое), в итог не входит; есть своя к новой — прежняя в сиротах', () => {
     const { current, priorOf } = currentVorFiles(vors, [{ file_id: 'old', current_file_id: 'new' }])
     const sum = { v: 1, materials: 10, works: 0, total: 10, items: { material: 1, work: 0 }, priced: { material: 1, work: 0 } }
@@ -533,6 +549,19 @@ describe('Анкета участника и «Моя компания»', async
     assert.deepEqual(fieldGroups(fields).tender.map((f) => f.id), ['visit'])
     assert.equal(isCompanyField({ scope: 'tender', source: 'gone' }), true, 'сведения нет в перечне — поле всё равно о компании, ответы не теряются')
   })
+
+  it('«личные» поля (контактное лицо, почта, телефон вошедшего) дописываются только в пустой ответ тендера', () => {
+    const personal = [
+      { id: 'who', label: 'Контактное лицо', kind: 'text', scope: 'company', source: 'contact' },
+      { id: 'mail', label: 'E-mail', kind: 'text', scope: 'company', source: 'email' },
+      { id: 'tel', label: 'Телефон', kind: 'text', scope: 'company', source: 'phone' },
+    ]
+    // Вторая учётка той же организации: в анкете — сведения первой, они не переписываются.
+    const second = { contact_name: 'Второй В. В.', contact_email: 'second@alpha.ru', contact_phone: '+7 916 000-00-22' }
+    const { answers, patch } = effectiveAnswers(personal, { who: 'Первый П. П.', mail: 'first@alpha.ru' }, second, {})
+    assert.deepEqual(patch, { tel: '+7 916 000-00-22' })
+    assert.deepEqual(answers, { who: 'Первый П. П.', mail: 'first@alpha.ru', tel: '+7 916 000-00-22' })
+  })
 })
 
 // ── Книга EstiMat (getVorBook): образцы настоящего генератора v12, integration/osp-tender/book-samples ────────────────────────
@@ -555,7 +584,7 @@ describe('Книга EstiMat: кабинет подрядчика читает �
     return { works, mats }
   }
 
-  it('листы «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» найдены; скрытые «ДАННЫЕ» и «_ESTIMAT» — не среди прочитанных; позиции — из списков', () => {
+  it('листы «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» найдены; скрытые «ДАННЫЕ» и «_ESTIMAT» — не среди прочитанных; позиции — из «КП», если совпадают со списками', () => {
     for (const s of samples) {
       const r = readBidFileBytes(bytesOfSample(s))
       assert.equal(r.error, undefined, s.name)
@@ -563,12 +592,16 @@ describe('Книга EstiMat: кабинет подрядчика читает �
       const full = XLSX.read(bytesOfSample(s), { type: 'array' })
       assert.deepEqual(full.Workbook.Sheets.map((x) => [x.name, x.Hidden]), [['Главный лист', 0], ['КП', 0], ['МАТЕРИАЛЫ', 0], ['РАБОТЫ', 0], ['ДАННЫЕ', 1], ['_ESTIMAT', 2]], s.name)
       for (const hidden of ['ДАННЫЕ', '_ESTIMAT']) assert.ok(!Object.values(r.sheets).includes(hidden), `${s.name}: ${hidden} не читается`)
-      // Список непуст — позиции вида из него; нет материалов в составе (no-materials) — лист «МАТЕРИАЛЫ» пуст, и в «КП» их тоже нет.
-      assert.deepEqual(r.sources, { material: s.name === 'no-materials' ? null : 'sheet', work: 'sheet' }, s.name)
+      // Позиции вида — из строк «КП» по полному ключу, когда они совпадают со списком; в names «КП» делит наименование по единицам,
+      // а список — нет, поэтому позиции остаются списочными. Нет материалов в составе (no-materials) — их нет ни там, ни там.
+      const from = s.name === 'names' ? 'sheet' : 'kp'
+      assert.deepEqual(r.sources, { material: s.name === 'no-materials' ? null : from, work: from }, s.name)
+      assert.deepEqual(r.listSources || r.sources, { material: s.name === 'no-materials' ? null : 'sheet', work: 'sheet' }, s.name)
+      assert.deepEqual([r.v12, r.collision], [true, s.name === 'names'], s.name)
     }
   })
 
-  it('позиции — из списков: объём — сохранённое значение D (формула массива с результатом); сумма объёмов равна количествам снимка', () => {
+  it('позиции сходятся со списками: объём — сохранённое значение D (формула массива с результатом); сумма объёмов равна количествам снимка', () => {
     for (const s of samples) {
       const r = readBidFileBytes(bytesOfSample(s))
       // Строки листа глазами: наименование (B), ед. изм. (C), объём — сохранённый результат формулы (D), данные с 4-й строки.
@@ -756,4 +789,56 @@ describe('Разбор «КП»: причины пропуска наимено�
     assert.deepEqual(r.rows.map((x) => [x.type, x.volume]), [['work', 100], ['material', 120]])
     assert.equal(r.consumptionFactor, false)
   })
+})
+
+describe('Иерархия КП и видимость листов', () => {
+  it('regular: разделы без номеров, включая явный уровень 0, повтор названия и пустое место', () => {
+    const bytes = bookSamples().find((b) => b.name === 'regular').bytes
+    const parsed = readBidFileBytes(bytes)
+    const prices = new Map([...parsed.materials, ...parsed.works].map((p) => [p.key, 10]))
+    const priced = priceStructure(parsed.structure, prices)
+    const group = (row) => priced.rows.find((r) => r.row === row)
+    for (const [row, amount] of [[11, 8125], [12, 6500], [26, 125]]) {
+      assert.equal(group(row).works + group(row).materials, amount)
+    }
+    assert.equal(group(11).level, 0)
+    assert.equal(group(13), undefined)
+    assert.equal(priced.totals.materials + priced.totals.works, 11570)
+    const sheet = XLSX.read(bytes, { cellStyles: true }).Sheets.КП
+    sheet['!outline'] = { above: true }
+    sheet.D13 = { t: 's', v: 'Корпус 2' }
+    const place = parseKpSheet(sheet).rows.find((r) => r.row === 13)
+    assert.equal(place.sectionLevel, 2)
+    assert.equal(place.name, 'Корпус 2')
+  })
+  it('пустое место закрывает предыдущее, outline только у материалов не отменяет номера', () => {
+    const ws = XLSX.utils.aoa_to_sheet([['№', 'Код', 'Наименование', 'Объём'], ['1', '', 'Раздел'], ['1.1', '', 'Вид'],
+      ['', '', 'Место'], ['1', 'Работа', 'Х', 1], ['', '', ''], ['2', 'Работа', 'Х', 3]])
+    ws['!outline'] = { above: true }
+    ws['!rows'] = [0, 0, 0, 2, 3, 2, 3].map((level) => ({ level }))
+    const { rows } = priceStructure(parseKpSheet(ws).rows, new Map([[bidKey('work', 'Х', ''), 10]]))
+    assert.equal(rows[0].level, 1)
+    assert.equal(rows.find((r) => r.name === 'Место').works, 10)
+  })
+  it('старые номера и граница файла не зависят от порядка документов', () => {
+    const data = priceStructure([{ type: 'section', num: '1.1', fileId: 'a' },
+      { type: 'work', name: 'X', volume: 2, fileId: 'b' }], new Map([[bidKey('work', 'X', ''), 10]]))
+    assert.equal(data.rows[0].level, 2)
+    assert.equal(data.rows[0].works, 0)
+    assert.equal(data.totals.works, 20)
+  })
+  for (const bookType of ['xlsx', 'xlsm', 'xls']) {
+    it(bookType + ' — скрытые списки и резервная структура не попадают в разбор', () => {
+      const wb = XLSX.utils.book_new()
+      const table = [['Код', 'Наименование', 'Ед.', 'Объём'], ['Работа', 'Скрытая', 'шт', 1]]
+      for (const [name, data, hidden] of [['Работы', [['Наименование', 'Ед.', 'Объём'], ['Открытая', 'шт', 1]], 0],
+        ['КП', table, 1], ['Прочее', table, 2]]) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(data), name)
+        XLSX.utils.book_set_sheet_visibility(wb, name, hidden)
+      }
+      const result = readBidFileBytes(XLSX.write(wb, { type: 'array', bookType }))
+      assert.deepEqual(result.works?.map((r) => r.name), ['Открытая'])
+      assert.deepEqual(result.structure, [])
+    })
+  }
 })

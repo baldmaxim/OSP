@@ -67,12 +67,14 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.match(await page.locator('[data-note="join"]').textContent(), /Файлы тендера откроются после заявки на участие/)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 30000 })
-      // «Тендерный пакет» учётки с регистрации — только файлы ВОР (по ведомостям службы): ни РД, ни документов пакета, ни подвкладок.
+      // «Тендерный пакет» учётки с регистрации — свёрнутые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
+      // ни РД, ни документов пакета, ни подвкладок.
       await page.locator('.tsc-tab[data-tab="package"]').click()
+      await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-files').waitFor()
       assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР паркинга.xlsx'])
       assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок пакета нет')
-      assert.equal(await page.locator('details.ctp-rd-group').count(), 0)
+      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.dataset.block)), ['vor', 'docs'])
       await page.locator('.tsc-tab[data-tab="offer"]').click()
 
       // Файл ВОР — по id, через свой маршрут сервера (ключа и строк s3_documents у этой учётки нет).
@@ -94,7 +96,7 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.equal(await page.getByRole('button', { name: 'Загрузить КП' }).count(), 0)
       assert.match(await page.locator('.bid-conditions').textContent(), /ГУ в размере 5 %/, 'особые условия — с сервера')
 
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')

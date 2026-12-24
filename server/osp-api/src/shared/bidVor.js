@@ -19,6 +19,8 @@
 // Цена подрядчика одна на позицию тендера: вид (материал / работа) + наименование (normName) + ед. изм.
 // (normUnit). Так же их хранит база (tender_bid_rates: kind, item_key, unit_key).
 import * as XLSX from 'xlsx'
+import { sheetPaths } from './xlsxXml.js'
+import { validSectionLevel, sameBidPositions, bidPositions } from './bidPrice.js'
 import { detectMaterialsColumns, parseMaterialsSheet, parseVolume } from './vorMaterialsSheet.js'
 import { bidItemKey, bidUnitKey, bidKey, roundMoney2, lineTotal, priceStructure, sectionLevel, rateKey, BID_KINDS, BID_KIND_LABEL } from './bidPrice.js'
 
@@ -136,9 +138,20 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
   if (!range || !det) return out
   const col = det.columns
   let items = 0
+  const outline = ws['!outline']?.above && ws['!rows']
+  const levels = []
+  const levelAt = (r) => outline?.[r]?.level ?? 0
   for (let r = det.headerRow; r <= range.e.r; r++) {
     const name = clean(cellValue(ws, r, col.name))
-    if (!name) continue
+    if (!name) {
+      // Пустое место после подписанного закрывает его ветку, без выдуманной подписи.
+      const level = levelAt(r)
+      if (outline && levels.some((l) => l >= level) && levelAt(r + 1) > level && !cellValue(ws, r, col.code)) {
+        while (levels.length && levels.at(-1) >= level) levels.pop()
+        out.rows.push({ type: 'section', num: '', code: '', name: '', unit: '', volume: null, row: r + 1, sectionLevel: level })
+      }
+      continue
+    }
     const skip = kpSkipReason(name)
     if (skip === 'total_word' && items > 0) break
     // «Итого» до позиций, строка номеров колонок под шапкой и повтор шапки — пропуск.
@@ -155,7 +168,15 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
       type = unit && positive(consumption ?? volume) ? 'material' : 'section'
     }
     if (type === 'section') {
-      out.rows.push({ type, num, code: '', name, unit: '', volume: null, row: r + 1 })
+      const section = { type, num, code: '', name, unit: '', volume: null, row: r + 1 }
+      // В OOXML уровень 0 обычно опущен. Применяем outline только для итогов сверху.
+      const level = levelAt(r)
+      if (outline && validSectionLevel(level) && (level > 0 || !num) && levelAt(r + 1) > level) {
+        while (levels.length && levels.at(-1) >= level) levels.pop()
+        levels.push(level)
+        section.sectionLevel = level
+      }
+      out.rows.push(section)
       continue
     }
     out.rows.push({ type, num, code, name, unit, volume: type === 'work' ? (volume ?? consumption) : null, raw: { volume, consumption }, row: r + 1 })
@@ -228,9 +249,49 @@ function readListSheet(ws) {
   return parseMaterialsSheet(ws, map).rows
 }
 
+// Проверяем именно связи видимых листов внешней v12, без чтения служебного якоря.
+export const listTitles = { work: 'РАБОТЫ', material: 'МАТЕРИАЛЫ' }
+export function hasBidListHeader(ws, kind) {
+  return ws?.B2?.v === (kind === 'work' ? 'Наименование работ' : 'Наименование материала')
+    && ws.C2?.v === 'Ед. изм.' && ws.D2?.v === 'Объем' && /^ЦЕНА руб/.test(ws.E2?.v)
+    && /^ИТОГО, руб/.test(ws.F2?.v) && ws.G2?.v === 'Примечание от контрагента'
+}
+
+export function isExternalV12(wb, rows) {
+  const kp = wb.Sheets.КП
+  if (!kp || !wb.Sheets['Главный лист']?.B26?.v?.includes?.('НДС') ||
+    !['№ п/п', 'КОД', 'Тип', 'Наименование затрат', 'Примечание (комментарии) от контрагента', 'Ед. изм.',
+      'Объем по виду работ/ материалов', 'Коэф. расхода по материалу'].every((v, i) => cellValue(kp, 7, i) === v)
+    || kp.O8?.v !== 'Примечание') return false
+  for (const [kind, name] of Object.entries(listTitles)) {
+    const ws = wb.Sheets[name]
+    if (!hasBidListHeader(ws, kind)) return false
+    const items = rows.filter((r) => r.type === kind)
+    if (!items.length) continue
+    const end = sheetRange(ws)?.e.r
+    if (!end || end < 4 || ws['F' + (end + 1)]?.f !== `SUBTOTAL(9,F4:F${end})`) return false
+    for (let i = 4; i <= end; i++) {
+      const volume = ws['D' + i]?.f || ''
+      if (!ws['B' + i]?.v || ws['E' + i]?.f || !volume.includes('КП!') ||
+          !/^(SUMPRODUCT|SUM)\(/.test(volume) || !ws['F' + i]?.f) return false
+    }
+    for (const r of items) {
+      const formula = kp[(kind === 'work' ? 'J' : 'I') + r.row]?.f || ''
+      if (!/^(IFERROR\(LOOKUP|IF\(SUMPRODUCT)\(/.test(formula) ||
+          !['B', 'E'].every((c) => formula.includes(`${name}!$${c}$4:$${c}$${end}`))) return false
+    }
+  }
+  return true
+}
+
+export function kpPositions(structure) {
+  return { materials: buildBidPositions('material', structure.filter((r) => r.type === 'material')),
+    works: buildBidPositions('work', structure.filter((r) => r.type === 'work')) }
+}
+
 // Книга → { materials, works, structure, conditions, sheets: { materials, works, kp, main }, sources: { material, work } }
 // | { error: 'broken' | 'no_positions', sheetNames }. sources — откуда взяты позиции вида: 'sheet' | 'kp'.
-export function readBidWorkbook(wb) {
+export function readBidWorkbook(wb, { legacy = false } = {}) {
   const names = wb?.SheetNames || []
   const sheets = findBidSheets(names)
   let kp = null
@@ -260,26 +321,55 @@ export function readBidWorkbook(wb) {
   const works = list('work', sheets.works, 'work')
   if (!materials.length && !works.length) return { error: 'no_positions', sheetNames: names }
   const conditions = sheets.main && wb.Sheets[sheets.main] ? readMainConditions(wb.Sheets[sheets.main]) : []
-  return { materials, works, structure, conditions, sheets: { ...sheets, kp: kpSheet || null }, sources }
+  const parsed = { materials, works, structure, conditions, sheets: { ...sheets, kp: kpSheet || null }, sources }
+  if (!isExternalV12(wb, structure)) return parsed
+  const canonical = kpPositions(structure)
+  const collision = !sameBidPositions(bidPositions(parsed), bidPositions(canonical))
+  const result = { ...parsed, v12: true, collision, listSources: sources }
+  if (collision || legacy) return result
+  return { ...result, ...canonical, sources: { material: materials.length ? 'kp' : null, work: works.length ? 'kp' : null } }
 }
 
-// Байты файла → разбор. Читаются только нужные листы: прочие соседи бывают тяжёлыми.
-export function readBidFileBytes(bytes) {
-  let names
-  try {
-    const book = XLSX.read(bytes, { type: 'array', bookSheets: true })
-    // Скрытые листы не читаем: подрядчику — только то, что отдел показывает.
-    const hidden = new Set((book.Workbook?.Sheets || []).filter((s) => s.Hidden).map((s) => s.name))
-    names = (book.SheetNames || []).filter((n) => !hidden.has(n))
-  } catch (e) {
-    return { error: 'broken', message: String(e?.message || e) }
+// bookSheets не возвращает Hidden. Не предполагаем видимость по имени даже у резервного листа.
+export function visibleBidSheets(book) {
+  const meta = book.Workbook?.Sheets
+  return (book.SheetNames || []).filter((name, i) => meta?.[i]?.name === name && meta[i].Hidden === 0)
+}
+
+// SheetJS читает уровни с cellStyles, но не направление outline. В OOXML оно задано в sheetPr.
+function outlineSheets(book, names) {
+  const text = (path) => {
+    const data = book.files?.[path]?.content
+    return data && new TextDecoder().decode(data)
   }
-  const s = findBidSheets(names)
-  // «КП» не нашли по имени — читаем все листы: шапку с «КОД» ищет readBidWorkbook.
-  const wanted = s.kp ? [s.materials, s.works, s.kp, s.main].filter(Boolean) : names
+  const paths = sheetPaths({ file: (path) => ({ asText: () => text(path) }) })
+  return names.filter((name) => {
+    const bytes = book.files?.[paths.get(name)]?.content
+    return bytes && /<(?:\w+:)?outlinePr\b[^>]*\bsummaryBelow=["'](?:0|false)["']/.test(
+      new TextDecoder().decode(bytes.subarray(0, 16384)))
+  })
+}
+
+export function readBidFileBytes(bytes, options) {
+  let names = []
   try {
-    const wb = XLSX.read(bytes, { ...READ_OPTIONS, sheets: wanted })
-    return readBidWorkbook({ SheetNames: names, Sheets: wb.Sheets })
+    const meta = XLSX.read(bytes, { ...READ_OPTIONS, sheets: [], bookFiles: true })
+    names = visibleBidSheets(meta)
+    const s = findBidSheets(names)
+    const wanted = s.kp ? [s.materials, s.works, s.kp, s.main].filter(Boolean) : names
+    const outlined = outlineSheets(meta, s.kp ? [s.kp] : names)
+    const plain = wanted.filter((name) => !outlined.includes(name))
+    const readOptions = { ...READ_OPTIONS, cellFormula: true, sheetStubs: true }
+    const sheets = plain.length ? XLSX.read(bytes, { ...readOptions, sheets: plain }).Sheets : {}
+    if (outlined.length) {
+      const styled = XLSX.read(bytes, { ...readOptions, sheets: outlined, cellStyles: true }).Sheets
+      for (const name of outlined) {
+        if (!styled[name]?.['!rows']?.some((row) => row?.level > 0)) continue
+        styled[name]['!outline'] = { above: true }
+      }
+      Object.assign(sheets, styled)
+    }
+    return readBidWorkbook({ SheetNames: names, Sheets: sheets }, options)
   } catch (e) {
     return { error: 'broken', message: String(e?.message || e), sheetNames: names }
   }

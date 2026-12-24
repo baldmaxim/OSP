@@ -11,6 +11,7 @@ import { releaseArchiveTransform, releaseDownloadTransform, releaseView, isVorWo
 import { buildTenderArchive } from '../../src/utils/tenderFilesArchive.js'
 import { pricedVor } from '../../src/utils/bidVorArchive.js'
 import { bidKey } from '../../src/utils/bidPrice.js'
+import { readBidPriceDoc } from '../../src/utils/bidImport.js'
 import PizZip from 'pizzip'
 import { createEstimatReleaseSnapshot } from '../../src/utils/estimatVorBook.js'
 import { buildEstimatVorBook } from './lib/estimat-vor-machine-book.mjs'
@@ -82,7 +83,10 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.equal(v('C14'), 'Квартира')
     assert.equal(ws.D14.s.fgColor.rgb, 'EEE9DB')
     assert.equal(ws.E14.s.fgColor.rgb, '9CC2E5')
-    assert.equal(ws.I14.f, 'IFERROR(SUMPRODUCT(G15:G16,I15:I16)/G14,0)')
+    assert.equal(ws.L14.f, 'SUM(IFERROR(ROUND(G15:G16*I15:I16,2),0))')
+    assert.equal(ws.L14.F, 'L14:L14', 'формула массива')
+    assert.equal(ws.I14.f, 'IFERROR(L14/G14,0)')
+    assert.equal(ws.M14.f, 'ROUND(J14*G14,2)')
     assert.equal(ws.N14.f, 'SUM(L14:M14)')
     assert.equal(v('O14'), 'Комментарий\nСостав')
     assert.equal(v('A15'), '1.1')
@@ -102,7 +106,7 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.equal(works.D4.v, 12.5)
     assert.match(works.D4.f, /^SUMPRODUCT\(IFERROR\(\('ВОР'!\$D\$11:\$D\$22=B4\)\*\('ВОР'!\$F\$11:\$F\$22=C4\)\*\('ВОР'!\$B\$11:\$B\$22="Работа"\),0\)/)
     assert.equal(works.D4.F, 'D4:D4')
-    assert.equal(works.F4.f, 'E4*D4')
+    assert.match(works.F4.f, /^SUM\(IFERROR\(ROUND\(E4\*'ВОР'!\$G\$11:\$G\$22,2\)\*\('ВОР'!\$D\$11:\$D\$22=B4\)/)
     assert.equal(works.F7.f, 'SUBTOTAL(9,F4:F6)')
     assert.equal(mats.A1.v, 'Стоимость материалов')
     assert.deepEqual([mats.B4.v, mats.D4.v, mats.B5.v], ['Клей', 0.0014, 'Грунт'])
@@ -191,6 +195,40 @@ describe('живой ВОР → xlsx в оформлении EstiMat', () => {
     assert.ok(Math.abs(ws[`M${workRow}`].v - 100 * w.quantity) < 1e-6)
     const itogo = Object.keys(ws).find(k => /^D\d+$/.test(k) && ws[k].v === 'ИТОГО').slice(1)
     assert.ok(Math.abs(ws[`N${itogo}`].v - (matCost + 100 * w.quantity)) < 1e-6)
+
+    // Копия читается обратно: цены своих позиций, без подбора по похожести.
+    const back = await readBidPriceDoc(priced.bytes, priced.name)
+    assert.equal(back.kind, 'excel', back.message)
+    assert.deepEqual(back.items.map(i => [i.layoutKey, i.price]).sort(), [...rates].map(([k, r]) => [k, r.price]).sort())
+    // Пустые цены — пустые ячейки, а не пустой текст (в Excel «"" × число» — ошибка).
+    const zip = new PizZip(priced.bytes)
+    for (const n of [2, 3, 4]) assert.ok(!zip.file(`xl/worksheets/sheet${n}.xml`).asText().includes('<v></v>'), `sheet${n}`)
+  })
+
+  it('строка списка, которой нет среди позиций «ВОР» (разбор считает её шапкой), обратной загрузке не мешает', async () => {
+    const one = { vorNo: 1, name: 'К', rows: [work('a', 'c', 't', 'Секция 1', { description: 'Монтаж', quantity: 1,
+      materials: [{ id: 'x', description: 'Табличка с наименованием помещения', unit: 'шт', quantity: 2 }, { id: 'y', description: 'Клей', unit: 'кг', quantity: 1 }] })] }
+    const prices = new Map([[bidKey('work', 'Монтаж', 'м2'), { price: 10 }], [bidKey('material', 'Клей', 'кг'), { price: 5 }]])
+    const back = await readBidPriceDoc(await buildLiveVorWorkbook(one, { prices }), 'ВОР.xlsx')
+    assert.equal(back.kind, 'excel', back.message)
+    assert.deepEqual(back.items.map((i) => i.price).sort((a, b) => a - b), [5, 10])
+  })
+
+  it('копейки: каждое вхождение округляется отдельно; материалы работы при нулевом объёме не теряются', async () => {
+    const one = { vorNo: 1, name: 'К', rows: [
+      work('a', 'c', 't', 'Секция 1', { description: 'Стяжка', quantity: 0, materials: [{ id: 'x', description: 'Смесь', unit: 'кг', quantity: 0.07 }] }),
+      work('b', 'c', 't', 'Секция 1', { description: 'Стяжка', quantity: 0.07, materials: [{ id: 'y', description: 'Смесь', unit: 'кг', quantity: 0.07 }] }),
+    ] }
+    const prices = new Map([[bidKey('work', 'Стяжка', 'м2'), { price: 107.5 }], [bidKey('material', 'Смесь', 'кг'), { price: 1.5 }]])
+    const wb = XLSX.read(await buildLiveVorWorkbook(one, { prices }), { type: 'array', cellFormula: true })
+    const ws = wb.Sheets['ВОР']
+    const rows = Object.keys(ws).filter(k => /^B\d+$/.test(k) && ws[k].v === 'Работа').map(k => k.slice(1))
+    assert.deepEqual(rows.map(r => [ws[`L${r}`].v, ws[`M${r}`].v]), [[0.11, 0], [0.11, 7.53]])
+    // 0.105 + 0.105: по вхождениям 0.11 + 0.11 = 0.22, а не round(1.5 × 0.14) = 0.21.
+    assert.equal(wb.Sheets['Материалы'].F4.v, 0.22)
+    assert.equal(wb.Sheets['Работы'].F4.v, 7.53)
+    const itogo = Object.keys(ws).find(k => /^D\d+$/.test(k) && ws[k].v === 'ИТОГО').slice(1)
+    assert.equal(ws[`N${itogo}`].v, 7.75)
   })
 
   // Выпуск нового образца — книга EstiMat (getVorBook, generatorVersion 'estimat-book-1'): ОСП хранит и публикует её как есть,

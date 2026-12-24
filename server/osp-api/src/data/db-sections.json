@@ -2638,6 +2638,50 @@
       "delete": "none",
       "why": "Файлы КП: TenderCounterpartyFiles/TenderProposalUploadModal (вставка — canEditTenders), «Проверка КП», NotificationsContext (V(tenders)), отчёты KpStats/ContractorStats (reports_full). Правка: проверка — canReview = admin|суперадмин|role economist (KpReviewModal); «В сводной» — canSummary = engineer|economist; «Подрядчику» — canSend = engineer; ручной этап — суперадмин (проходит и так). Удаление строки — каскадом от s3_documents (через osp-api), прямого delete нет."
     },
+    "tender_proposal_marks": {
+      "read": "sensitive",
+      "select": [
+        {
+          "any": [
+            [
+              "tenders",
+              "view"
+            ]
+          ]
+        }
+      ],
+      "insert": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "update": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "delete": [
+        {
+          "any": [
+            [
+              "tenders",
+              "edit"
+            ]
+          ]
+        }
+      ],
+      "why": "Цвет шапки компании в «Сводных КП» (services/tenderProposalMarks.js). Подрядчику — ничего."
+    },
     "tender_rd_codes": {
       "read": "reference",
       "select": [
@@ -4125,6 +4169,12 @@
       "call": "admin",
       "why": "ContractorBidsSection (isAdmin)."
     },
+    "bid_admin_kp_confirmations": {
+      "kind": "read",
+      "read": "sensitive",
+      "call": "admin",
+      "why": "Подтверждение КП подрядчиком: отметки всех организаций в «Расценках подрядчиков»."
+    },
     "bid_can_edit": {
       "kind": "read",
       "read": "sensitive",
@@ -4163,6 +4213,18 @@
       "read": "sensitive",
       "call": "none",
       "why": "Только подрядчик (карта подрядчика); в просмотре «как подрядчик» запись закрыта."
+    },
+    "bid_kp_confirm": {
+      "kind": "write",
+      "read": "sensitive",
+      "call": "none",
+      "why": "Подтверждение КП подрядчиком: только подрядчик (карта подрядчика); в просмотре «как подрядчик» подтверждение идёт в черновик."
+    },
+    "bid_kp_state": {
+      "kind": "read",
+      "read": "sensitive",
+      "call": "admin",
+      "why": "Подтверждение КП подрядчиком: подрядчику — по его списку; админу — просмотр «как подрядчик» с организацией."
     },
     "bid_positions": {
       "kind": "read",

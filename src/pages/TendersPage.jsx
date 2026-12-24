@@ -36,6 +36,7 @@ import ParticipantsCollapseToggle, { useParticipantsCollapsed } from '../compone
 import '../components/ParticipantsTable.css'
 import { participantStatusKey, participantStatusLabel } from '../utils/participantStatus'
 import VorDocsModal from '../components/VorDocsModal'
+import { useContractTemplateFile } from '../hooks/useContractTemplateFile'
 import VorRdModal from '../components/VorRdModal'
 import { VOR_RD_CATEGORIES, countVorRdDocs, countVorRdFiles } from '../services/tenderVorRd'
 import { isMissingVersionColumn } from '../utils/docVersions'
@@ -68,6 +69,7 @@ import {
   IconJoint, IconOther, IconFolderTree, IconDocsStack, IconSearch,
 } from '../components/icons/ToolbarIcons'
 import { TENDER_DEPARTMENTS, departmentConfig, objectDeptBadge, tenderObjectName, isConstructionTender } from '../utils/tenderDepartments'
+import { isWorksTender } from '../utils/tenderScreenModel'
 import {
   DEPARTMENT_KEYS, canMoveTender, departmentShort, moveNotes, moveProblem, objectsForDepartment, rowInRegistry, statusInDepartment,
   tenderDepartmentKey,
@@ -238,6 +240,9 @@ function TendersRegistry({ tenderType = 'main', allowed }) {
   // тендеры: публикацию в Telegram-канале ведёт он. role — эффективная роль
   // (с учётом «Просмотра от имени роли» у администратора).
   const canToggleTgPublished = canEditTenders || role === ROLES.ECONOMIST
+  // Без права правки окно пакета открывается и тогда, когда в нём только общий шаблон договора подряда (тендер на работы); число
+  // документов у скрепки не меняется.
+  const contractTemplate = useContractTemplateFile(!canEditTenders && !isMaterialsView)
   // Подразделение ВОР под описанием работ — то же поле, что в «ВОРах и РД», и
   // правит его тот же круг, что там: правка «Тендеров» или «ВОРов и РД».
   const canEditVorDivision = canEdit('tenders') || canEdit('vors')
@@ -4505,7 +4510,9 @@ ${ATTACHMENT_BLOCK}
       key: 'package',
       header: <>Тендерный<br />пакет</>,
       colClassName: 'tp-c-package',
-      cell: (tender) => (
+      cell: (tender) => {
+        const templateOnly = !!contractTemplate && isWorksTender(tender) && !tender.deleted_at
+        return (
         <>
           <div className="phase-cell phase-cell--actions">
           {tender.tender_package_link ? (
@@ -4530,12 +4537,12 @@ ${ATTACHMENT_BLOCK}
                 title="Добавить ссылку на тендерный пакет"
               >+ ссылка</button>
             ) : (
-              !((packageDocCounts[tender.id] || 0) > 0) && (
+              !((packageDocCounts[tender.id] || 0) > 0) && !templateOnly && (
                 <span className="tp-dash">—</span>
               )
             )
           )}
-          {(canEditTenders || (packageDocCounts[tender.id] || 0) > 0) && (
+          {(canEditTenders || (packageDocCounts[tender.id] || 0) > 0 || templateOnly) && (
             <button
               type="button"
               className="tp-docs-btn"
@@ -4557,7 +4564,8 @@ ${ATTACHMENT_BLOCK}
             </div>
           )}
         </>
-      ),
+        )
+      },
     },
     showPlanColumn && {
       key: 'plan',
@@ -6540,6 +6548,8 @@ ${ATTACHMENT_BLOCK}
           tenderId={packageDocsModalTenderId}
           title="Документы тендерного пакета"
           category="tender_package"
+          tenderType={tenders.find((t) => t.id === packageDocsModalTenderId)?.tender_type || 'main'}
+          viewOnly={!!contractTemplate && !canEditTenders && !(packageDocCounts[packageDocsModalTenderId] > 0)}
           onClose={() => setPackageDocsModalTenderId(null)}
           onChange={() => refreshPackageDocCount(packageDocsModalTenderId)}
         />

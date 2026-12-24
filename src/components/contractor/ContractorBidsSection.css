@@ -180,3 +180,5 @@
 .cbp-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
   border-left: 1px solid var(--table-divider);
 }
+/* Ведомости, не вошедшие в подтверждённое КП: строкой под отметкой. */
+.cbp-kp-skipped { display: block; max-width: 20rem; white-space: normal; color: var(--text-secondary); font-size: 0.75rem; }

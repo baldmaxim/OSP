@@ -181,11 +181,21 @@ export async function buildTenderArchive(entries, fetchBytes, {
   let next = 0
   let done = 0
 
+  // Настоящее имя, ставшее известным только по ответу сервера: та же папка, совпадения с соседями — «(2)».
+  const renamed = (index, name) => {
+    const dir = paths[index].slice(0, paths[index].lastIndexOf('/') + 1)
+    const used = new Set(paths.filter((path, i) => i !== index && path.startsWith(dir)).map((path) => path.slice(dir.length).toLowerCase()))
+    return dir + uniqueName(safeFileName(name, ENTRY_PATH_MAX - dir.length), used, { isFile: true })
+  }
+
   const fetchWithRetry = async (entry) => {
-    if (!entry.s3Key) throw new Error('файл не найден в хранилище')
+    // entry.fetch — свой способ получить байты: у файла ВОР учётки с регистрации и у общего шаблона договора ключа нет. Он отдаёт байты
+    // или { bytes, name } — с настоящим именем файла.
+    if (!entry.s3Key && !entry.fetch) throw new Error('файл не найден в хранилище')
     for (let attempt = 0; ; attempt++) {
       try {
-        return toBytes(await fetchBytes(entry))
+        const got = await (entry.fetch ? entry.fetch() : fetchBytes(entry))
+        return got?.bytes ? { bytes: toBytes(got.bytes), name: got.name } : { bytes: toBytes(got) }
       } catch (e) {
         if (attempt >= retries) throw e
         await pause(retryDelayMs)
@@ -197,8 +207,11 @@ export async function buildTenderArchive(entries, fetchBytes, {
     while (next < entries.length) {
       const index = next++
       try {
-        results[index] = await fetchWithRetry(entries[index])
-        const swapped = transform ? await transform(entries[index], results[index]) : null
+        const { bytes, name } = await fetchWithRetry(entries[index])
+        results[index] = bytes
+        if (name) paths[index] = renamed(index, name)
+        const entry = name ? { ...entries[index], path: paths[index] } : entries[index]
+        const swapped = transform ? await transform(entry, bytes) : null
         if (swapped?.bytes) {
           results[index] = swapped.bytes
           if (swapped.path && !paths.includes(swapped.path)) paths[index] = swapped.path

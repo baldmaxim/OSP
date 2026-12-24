@@ -20,9 +20,10 @@
 // + ед. изм.
 import * as XLSXNs from 'xlsx'
 import PizZipNs from 'pizzip'
-import { findBidSheets, detectKpColumns, parseKpSheet } from './bidVor.js'
+import { findBidSheets, detectKpColumns, parseKpSheet, visibleBidSheets, readBidWorkbook } from './bidVor.js'
 import { detectMaterialsColumns, parseMaterialsSheet } from './vorMaterialsSheet.js'
-import { bidKey } from './bidPrice.js'
+import { writePricedV12 } from './bidV12.js'
+import { bidKey, bidItemKey } from './bidPrice.js'
 import { isGeneratedEstimatVorBook } from './estimatVorBook.js'
 import { parseVatAnswer, VAT_FIELD_CODE } from './bidForm.js'
 import { sheetPaths, patchSheetXml, setFullCalcOnLoad, dataValidationRanges, setFormulaValues, hiddenRowNumbers } from './xlsxXml.js'
@@ -35,6 +36,8 @@ const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
 export const FILL_MAX_BYTES = 30 * 1024 * 1024
 
 export const FILL_ERROR_TEXT = {
+  incompatible: 'Книга содержит неоднозначные позиции. Нужна совместимая редакция ВОР.',
+  range: 'Сумма выходит за точный диапазон Excel.',
   format: 'это не книга .xlsx — цены в такой файл не вписать',
   broken: 'файл не открылся',
   too_large: 'файл слишком большой',
@@ -233,12 +236,7 @@ function formLabelEdits(ws, fields, answers, fromRow, toRow, usedFields) {
 // Вычислитель книги с вписанными значениями: edits — Map(лист → Map(строка с 1 → Map(колонка с 1 → значение))). → (лист, «L18») →
 // число | null (не посчитано наверняка или ошибка Excel — тогда решает прежнее правило).
 function formulaResults(wb, edits, zip, paths) {
-  const overrides = new Map()
-  for (const [sheet, rows] of edits) {
-    const m = new Map()
-    for (const [r, cols] of rows) for (const [c, v] of cols) m.set(`${r - 1},${c - 1}`, v)
-    overrides.set(sheet, m)
-  }
+  const overrides = overridesOf(edits)
   const hiddenRows = new Map()
   for (const name of Object.keys(wb.Sheets)) {
     const path = paths.get(name)
@@ -256,6 +254,32 @@ function formulaResults(wb, edits, zip, paths) {
   }
 }
 
+// Формулы цен «КП» по одному наименованию в нескольких единицах, посчитанные по вписанным в списки ценам: → первая позиция, строка
+// которой получит чужую цену, или undefined. Формулу, которую посчитать нельзя, принимаем, только если она читает ед. изм. строки.
+function lostPrice(wb, sheet, unitColumn, edits, groups) {
+  if (!groups.length) return undefined
+  const filled = workbookEvaluator(XLSX, wb, { overrides: overridesOf(edits) })
+  const source = workbookEvaluator(XLSX, wb)
+  const number = (res) => (!res.ok || isXlError(res.value) ? null : Number(res.value) || 0)
+  return groups.find((group) => group.cells.some(({ r, c, price }) => {
+    const got = number(filled.value(sheet, r, c))
+    const want = price ?? number(source.value(sheet, r, c)) ?? 0
+    if (got != null) return Math.abs(got - want) > 0.005
+    const formula = wb.Sheets[sheet][XLSX.utils.encode_cell({ r, c })]?.f || ''
+    return unitColumn == null || !new RegExp(`(^|[^A-Z$!'])\\$?${XLSX.utils.encode_col(unitColumn)}\\$?${r + 1}(?!\\d)`).test(formula)
+  }))
+}
+
+function overridesOf(edits) {
+  const overrides = new Map()
+  for (const [sheet, rows] of edits) {
+    const m = new Map()
+    for (const [r, cols] of rows) for (const [c, v] of cols) m.set(`${r - 1},${c - 1}`, v)
+    overrides.set(sheet, m)
+  }
+  return overrides
+}
+
 // ── Книга ────────────────────────────────────────────────────────────────────────────────────────────
 // bytes — файл ВОР отдела; rates — Map(ключ позиции → { price, note }) (как в кабинете); fields / answers — анкета (поля и ответы
 // по id поля). → { bytes, stats: { prices, notes, answers, skipped } } | { error: ключ FILL_ERROR_TEXT, message? }.
@@ -268,15 +292,13 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
   let names
   try {
     zip = new PizZip(bytes)
-    const book = XLSX.read(bytes, { type: 'array', bookSheets: true })
-    const hidden = new Set((book.Workbook?.Sheets || []).filter((s) => s.Hidden).map((s) => s.name))
-    names = (book.SheetNames || []).filter((n) => !hidden.has(n))
+    names = visibleBidSheets(XLSX.read(bytes, { type: 'array', sheets: [] }))
     const s = findBidSheets(names)
     const wanted = s.kp ? [s.materials, s.works, s.kp, s.main].filter(Boolean) : names
     // sheetStubs — чтобы формула без сохранённого результата (файлы из Estimat) была видна как формула и не перезаписывалась.
     wb = XLSX.read(bytes, { type: 'array', cellFormula: true, sheetStubs: true, cellStyles: false, cellHTML: false, bookVBA: false, sheets: wanted })
   } catch (e) {
-    return { error: 'broken', message: String(e?.message || e) }
+    return { error: e?.code === 'range' ? 'range' : 'broken', message: String(e?.message || e) }
   }
   const paths = sheetPaths(zip)
   const sheets = findBidSheets(names)
@@ -284,6 +306,8 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
   // собственные названия работ/разделов могут совпасть с её подписями.
   // Редактируем только колонки цен/примечаний на двух списках.
   const generatedEstimat = isGeneratedEstimatVorBook({ SheetNames: names, Sheets: wb.Sheets })
+  const parsed = readBidWorkbook({ SheetNames: names, Sheets: wb.Sheets })
+  if (parsed.collision) return { error: 'incompatible', message: 'Разные единицы в КП и справочниках. Нужна новая редакция ВОР.' }
   const edits = new Map() // имя листа → Map(строка с 1 → Map(колонка с 1 → значение))
   const put = (sheet, r, c, value) => {
     if (!edits.has(sheet)) edits.set(sheet, new Map())
@@ -316,6 +340,7 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
     const { rows } = parseMaterialsSheet(ws, det)
     if (!rows.length) continue
     listed[kind] = true
+    if (parsed.v12) { priceTargets += 1; continue }
     if (priceCol == null) continue
     priceTargets += 1
     for (const row of rows) {
@@ -355,15 +380,28 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
     const colFor = (kind) => cols.price.find((p) => p.kind === kind)?.col ?? (generic.length === 1 ? generic[0].col : null)
     const target = { material: colFor('material'), work: colFor('work') }
     for (const kind of ['material', 'work']) if (target[kind] != null && !listed[kind]) priceTargets += 1
+    // Цены, которые «КП» берёт формулой из списка: наименование → позиция → цена. Книгу v12 проверяет writePricedV12.
+    const looked = new Map()
     for (const row of parseKpSheet(ws, kpDet).rows) {
       if (row.type !== 'material' && row.type !== 'work') continue
       const col = target[row.type]
-      if (col == null || hasFormula(ws, row.row - 1, col)) continue
+      if (col == null) continue
       const rate = rateOf(row.type, row.name, row.unit)
+      if (hasFormula(ws, row.row - 1, col)) {
+        if (!listed[row.type] || parsed.v12) continue
+        const id = `${row.type}|${bidItemKey(row.name)}`
+        if (!looked.has(id)) looked.set(id, { name: row.name, prices: new Map(), cells: [] })
+        looked.get(id).prices.set(bidKey(row.type, row.name, row.unit), rate?.price ?? null)
+        looked.get(id).cells.push({ r: row.row - 1, c: col, price: rate?.price ?? null })
+        continue
+      }
       if (!rate) continue
       put(kpName, row.row - 1, col, rate.price)
       stats.prices += 1
     }
+    // Одно наименование в нескольких единицах с разными ценами: каждая формула «КП» должна получить цену своей строки.
+    const mixed = lostPrice(wb, kpName, kpDet.columns.unit, edits, [...looked.values()].filter((x) => new Set(x.prices.values()).size > 1))
+    if (mixed) return { error: 'incompatible', message: `Нельзя проверить связь цен по единицам для «${mixed.name}»` }
     // Анкета: блок после таблицы (ВОР прежнего вида) и подписи над таблицей («Наименование контрагента», «ИНН»).
     const block = formBlockEdits(ws, fields, answers, validationsOf(kpName))
     for (const e of block?.edits || []) { put(kpName, e.r, e.c, e.value); usedFields.add(e.field) }
@@ -392,6 +430,11 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
       stats.skipped += res.skipped.length
       zip.file(path, res.xml)
     }
+    if (parsed.v12) {
+      const refusal = writePricedV12({ XLSX, zip, paths, wb, parsed, rates, fields, answers, stats })
+      if (refusal) return refusal
+      return { bytes: zip.generate({ type: 'uint8array', compression: 'DEFLATE' }), stats }
+    }
     // Результаты формул: посчитанные по вписанным ценам — записываются; что не посчитано наверняка — прежнее правило: результаты,
     // зависящие от цен (суммы, цены «КП», итоги, ссылки «Главного листа» на другие листы), убираются — их посчитает программа при
     // открытии; объёмы, расход и наименования (SUMIFS по «КП» и т. п.) от цен не зависят — их результаты остаются, чтобы книга читалась и
@@ -419,6 +462,6 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
     }
     return { bytes: zip.generate({ type: 'uint8array', compression: 'DEFLATE' }), stats }
   } catch (e) {
-    return { error: 'broken', message: String(e?.message || e) }
+    return { error: e?.code === 'range' ? 'range' : 'broken', message: String(e?.message || e) }
   }
 }

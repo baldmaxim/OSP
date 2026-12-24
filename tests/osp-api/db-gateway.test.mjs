@@ -632,6 +632,58 @@ describe('osp-api: шлюз данных /api/db → PostgREST', { skip }, () =>
     assert.equal(read('allow-self-contractor.json').rpc.bid_vor_file, undefined)
   })
 
+  it('шаблон договора подряда (20270414): решает функция базы под входом подрядчика, meta — без ссылки, ключ наружу не выходит, в шлюзе функции нет', async () => {
+    const TENDER = 'b0000000-0000-4000-8000-0000000000b2'
+    const self = { role: 'contractor', counterparty_id: 'cp-1', is_approved: true, is_blocked: false, self_registered: true }
+    let answer = { body: JSON.stringify([{ s3_key: DOC_KEY, file_name: 'Шаблон договора подряда.docx', size_bytes: 245000 }]) }
+    let role = self
+    reply = (r) => {
+      if (r.url.startsWith('/user_roles')) return { body: JSON.stringify([role]) }
+      if (r.url.startsWith('/rpc/bid_contract_template')) return answer
+      return {}
+    }
+    const template = (body = { tender_id: TENDER }) => app.inject({ method: 'POST', url: '/api/fn/bid-contract-template', payload: body,
+      headers: { authorization: `Bearer ${user()}`, 'content-type': 'application/json' } })
+
+    seen.length = 0
+    const meta = await template({ tender_id: TENDER, meta: true })
+    assert.equal(meta.statusCode, 200, meta.body)
+    assert.deepEqual(meta.json(), { file_name: 'Шаблон договора подряда.docx', size_bytes: 245000 }, 'строке списка — имя и размер, без ссылки и ключа')
+    const call = seen.find((r) => r.url.startsWith('/rpc/bid_contract_template'))
+    assert.deepEqual(JSON.parse(call.body.toString()), { p_tender: TENDER })
+    assert.equal(decode(call.headers.authorization.replace(/^Bearer /, '')).sub, USER, 'функция — под входом подрядчика, не служебным')
+
+    const res = await template()
+    assert.equal(res.statusCode, 200, res.body)
+    const body = res.json()
+    assert.deepEqual(Object.keys(body).sort(), ['expires_in', 'file_name', 'presigned_url'], 'ключа файла в ответе нет')
+    assert.match(decodeURIComponent(new URL(body.presigned_url).searchParams.get('response-content-disposition')), /attachment; .*filename\*=UTF-8''/, 'файл — под своим именем')
+
+    // Функция не отдала строку (нет файла, нет доступа, тендер на материалы) или базы до миграции нет — «Шаблона нет».
+    for (const none of [{ body: '[]' }, { status: 404, body: JSON.stringify({ code: 'PGRST202', message: 'Could not find the function' }) }]) {
+      answer = none
+      const out = await template()
+      assert.deepEqual([out.statusCode, out.json().error], [404, 'Шаблона нет'])
+    }
+    answer = { status: 403, body: JSON.stringify({ code: '42501', message: 'Шаблон договора — только для подрядчика' }) }
+    assert.equal((await template()).statusCode, 403)
+    assert.equal((await template({ tender_id: '../../etc' })).statusCode, 400, 'id тендера — только uuid')
+
+    // Сотрудник: функция и не вызывается.
+    seen.length = 0
+    role = { role: 'engineer', counterparty_id: null, is_approved: true, is_blocked: false }
+    assert.equal((await template()).statusCode, 403)
+    assert.equal(seen.filter((r) => r.url.startsWith('/rpc/bid_contract_template')).length, 0)
+
+    // Из браузера функция недоступна, таблицы шаблона подрядчику не открыты.
+    const read = (name) => JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', name), 'utf8'))
+    assert.equal(read('allow.json').rpc.bid_contract_template, undefined)
+    for (const list of ['allow-contractor.json', 'allow-self-contractor.json']) {
+      assert.equal(read(list).rpc?.bid_contract_template, undefined, list)
+      assert.equal(read(list).tables?.section_templates, undefined, list)
+    }
+  })
+
   it('счёт снабжения к взятой цене (20270302): решает функция базы под входом подрядчика, ключ файла наружу не выходит, в шлюзе функции нет', async () => {
     const TENDER = 'b0000000-0000-4000-8000-0000000000b1'
     const DOC = 'd0000000-0000-4000-8000-0000000000d1'

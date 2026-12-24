@@ -32,6 +32,14 @@ export function invokeFunction(name, options) {
 // Файл ВОР для расценки — только свой API: учётка с регистрации бывает только на новом портале, строк s3_documents она не видит.
 export const requestBidVorFile = (fileId) => callOspFunction('bid-vor-file', { body: { file_id: fileId } }, { getToken: ospToken, fetchImpl: sessionFetch })
 
+// «Шаблон договора подряда» в пакете тендера (миграция 20270414) — только свой API: строки s3_documents и section_templates подрядчику
+// закрыты. meta: true — имя и размер для строки списка, без ссылки; иначе ссылка на скачивание.
+// Предел ожидания: пока имя шаблона не прочитано, в пакете нет «Скачать все документы».
+export const CONTRACT_TEMPLATE_TIMEOUT_MS = 20 * 1000
+export const requestContractTemplate = (tenderId, meta = false) => callOspFunction('bid-contract-template',
+  { body: { tender_id: tenderId, ...(meta ? { meta: true } : {}) }, timeoutMs: CONTRACT_TEMPLATE_TIMEOUT_MS },
+  { getToken: ospToken, fetchImpl: sessionFetch })
+
 // Счёт снабжения к цене, взятой подрядчиком у снабжения (миграция 20270302) — только свой API: строки s3_documents подрядчику закрыты.
 // view — ссылка для окна просмотра (PDF и картинки; служба отвечает inline: true, если подписала её «показать»).
 export const requestBidSupplyDoc = (tenderId, documentId, view = false) => callOspFunction('bid-supply-doc',

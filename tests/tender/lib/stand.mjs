@@ -115,15 +115,15 @@ async function runScenarioSteps(browser, url, { items = 5000, cps = 10, latency 
   try {
     // Прогрев: первая загрузка компилирует модули dev-сервером — в замер не входит.
     await page.goto(`${url}?items=20&cps=2&latency=0`)
-    await page.locator('.estimate-table').waitFor({ timeout: 120000 })
+    await page.locator('.vor-table').waitFor({ timeout: 120000 })
 
     m.vorLoadMs = await step('загрузка ВОР', async () => {
       await page.goto(`${url}?items=${items}&cps=${cps}&latency=${latency}`)
       // ВОР загружен целиком: счётчик подвкладки «ВОР» показывает все позиции.
       await page.locator(VOR_COUNT, { hasText: new RegExp(`^${items}$`) }).first().waitFor({ timeout: stepTimeout })
-      await page.locator('.estimate-table tbody tr').first().waitFor({ timeout: stepTimeout })
+      await page.locator('.vor-table tbody tr').first().waitFor({ timeout: stepTimeout })
     })
-    m.vorDomRows = await page.locator('.estimate-table tbody tr').count()
+    m.vorDomRows = await page.locator('.vor-table tbody tr').count()
 
     const beforeCompare = await stats()
     m.compareLoadMs = await step('открытие Сравнения КП', async () => {
@@ -150,7 +150,7 @@ async function runScenarioSteps(browser, url, { items = 5000, cps = 10, latency 
 
     // Уход на ВОР и возврат.
     await page.locator(TAB_VOR).first().click({ timeout: stepTimeout })
-    await page.locator('.estimate-table').waitFor({ timeout: stepTimeout })
+    await page.locator('.vor-table').waitFor({ timeout: stepTimeout })
     // Возврат показывает КП из памяти вкладки сразу, свежие — в фоне: «Загрузка…» не должна мелькнуть ни разу.
     await page.evaluate(() => {
       window.__compareLoadingSeen = false

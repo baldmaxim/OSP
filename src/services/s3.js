@@ -3,7 +3,7 @@
 // С флагом ospApiFilesV2 — через свой API osp-api с ключом операции (src/api/ospFiles.js): повтор не
 // создаёт второй документ, удаление — сначала строка, затем объект. Путь выбирается один раз, в начале
 // операции; без флага всё как прежде.
-import { db, auth, invokeFunction, filesViaOspApi, ospFiles, requestBidVorFile, putToStorage } from '../api'
+import { db, auth, invokeFunction, filesViaOspApi, ospFiles, requestBidVorFile, putToStorage, requestContractTemplate } from '../api'
 import { chunkList } from '../utils/inChunks'
 import { generateUUID } from '../utils/uuid'
 
@@ -39,13 +39,43 @@ export async function requestVorFileUrl(fileId) {
   return unwrapFunction(await requestBidVorFile(fileId))
 }
 
-// Байты файла ВОР по id — для «Скачать все ВОР» у учётки с регистрации (ключа файла у неё нет; доступ проверяет тот же маршрут).
-export async function fetchVorFileBytes(fileId) {
-  const { presigned_url } = await requestVorFileUrl(fileId)
+// Файл по выданной маршрутом ссылке → { bytes, name }: name — настоящее имя из ответа сервера (для архивов: в списке его может не быть).
+async function fetchSigned({ presigned_url, file_name }) {
   const res = await fetch(presigned_url)
   if (!res.ok) throw new Error(res.status === 404 ? 'файла нет в хранилище' : `хранилище ответило ${res.status}`)
-  return new Uint8Array(await res.arrayBuffer())
+  return { bytes: new Uint8Array(await res.arrayBuffer()), name: file_name || null }
 }
+
+// Файл ВОР по id — для архивов у учётки с регистрации (ключа файла у неё нет; доступ проверяет тот же маршрут). У ведомости .xls / .xlsm
+// настоящее расширение знает только ответ маршрута: список (bid_positions) отдаёт название без него.
+export const fetchVorFile = async (fileId) => fetchSigned(await requestVorFileUrl(fileId))
+// Только байты — «Скачать все ВОР» рабочего места расценки.
+export const fetchVorFileBytes = async (fileId) => (await fetchVorFile(fileId)).bytes
+
+// Маршрута на сервере нет: «Шаблона нет» (404), сервер без него (404) и прежний портал без своего API (404 / 405 или страница портала
+// вместо ответа).
+function routeAbsent(error) {
+  const res = error?.context
+  if (res?.status === 404 || res?.status === 405) return true
+  return res?.status === 200 && /text\/html/i.test(res.headers?.get('content-type') || '')
+}
+
+// «Шаблон договора подряда» в пакете тендера (миграция 20270414). Имя и размер для строки списка → { file_name, size_bytes } или
+// null — шаблона для этой организации нет (или нет самого маршрута). Любой другой отказ (429, 500, сеть, предел ожидания) — исключение:
+// «не узнали» — не то же, что «нет», иначе пакет и архив молча вышли бы без шаблона.
+export async function fetchContractTemplateInfo(tenderId) {
+  const answer = await requestContractTemplate(tenderId, true)
+  if (answer.error && routeAbsent(answer.error)) return null
+  const data = await unwrapFunction(answer)
+  return data?.file_name ? data : null
+}
+
+export async function requestContractTemplateUrl(tenderId) {
+  return unwrapFunction(await requestContractTemplate(tenderId))
+}
+
+// Файл шаблона → { bytes, name } — для «Скачать все документы» в пакете.
+export const fetchContractTemplateFile = async (tenderId) => fetchSigned(await requestContractTemplateUrl(tenderId))
 
 export async function requestUploadUrl({ ownerType, ownerId, fileName, mimeType }) {
   return invokePresign('upload', {

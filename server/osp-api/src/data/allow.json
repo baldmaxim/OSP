@@ -965,6 +965,14 @@
       "authenticated": [
         "select"
       ]
+    },
+    "tender_proposal_marks": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
     }
   },
   "rpc": {
@@ -1377,6 +1385,15 @@
       "authenticated"
     ],
     "bid_tender_result": [
+      "authenticated"
+    ],
+    "bid_kp_state": [
+      "authenticated"
+    ],
+    "bid_kp_confirm": [
+      "authenticated"
+    ],
+    "bid_admin_kp_confirmations": [
       "authenticated"
     ]
   }

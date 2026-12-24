@@ -4,6 +4,8 @@ import TenderVorRdPanel from '../../TenderVorRdPanel'
 import TenderRdCodesTab from '../../TenderRdCodesTab'
 import TenderDocumentsTab from '../../TenderDocumentsTab'
 import { DocTabsTree, EstimateTable } from './TenderEstimateTable'
+import VorSearch from '../../vor-table/VorSearch'
+import { searchWords } from '../../vor-table/vorRows'
 import { DOC_SECTIONS } from '../../../utils/tenderScreenModel'
 import LiveVorCard from './LiveVorCard'
 import LiveVorBatch from './LiveVorBatch'
@@ -108,6 +110,8 @@ function VorView({ tenderId, canEdit, vor, live }) {
   // Панель файлов монтируем при первом раскрытии (до него лишних выборок нет) и дальше держим скрытой.
   const [filesMounted, setFilesMounted] = useState(false)
   const hasData = !!vor.preview || vor.items.length > 0
+  const [query, setQuery] = useState('')
+  const searching = searchWords(query).length > 0
   const selectedAll = vor.selectedDoc === 'all'
   const slots = live?.summary?.slots || []
   const slot = slots.find(s => s.slotId === live?.selectedSlotId)
@@ -164,7 +168,8 @@ function VorView({ tenderId, canEdit, vor, live }) {
       {!slot&&actionMessage&&<div className={actionMessage.ok?'lv-note':'lv-alert'} role={actionMessage.ok?'status':'alert'}>{actionMessage.text}</div>}
       {live?.selectedSlotId && !slot && !live?.error && <div className="lv-note">{live.loading?'Загрузка связи…':'Связь не найдена в этом тендере'}</div>}
       <div className="tsc-tools-row">
-        {!slot && vor.canCollapse && (
+        {!slot && !vor.preview && vor.confirmed && vor.items.length > 0 && <VorSearch value={query} onChange={setQuery} />}
+        {!slot && vor.canCollapse && !(searching && !vor.preview) && (
           <>
             <button type="button" className="btn-secondary btn-sm" onClick={vor.onCollapseAll}>Свернуть всё</button>
             <button type="button" className="btn-secondary btn-sm" onClick={vor.onExpandAll}>Развернуть всё</button>
@@ -233,6 +238,7 @@ function VorView({ tenderId, canEdit, vor, live }) {
           collapsedSections={vor.collapsed}
           onToggleSection={vor.onToggleSection}
           onSwitchToDoc={selectedAll ? vor.onSelectDoc : undefined}
+          query={vor.preview ? '' : query}
         />
       ) : (
         <VorEmptyState tenderId={tenderId} canEdit={canEdit} vor={vor} />

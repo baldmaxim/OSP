@@ -285,12 +285,13 @@ function run(input, expected, summary, failed) {
   const namedOf = (kind) => named.some((a) => a.kind === kind)
   if (supply.error && namedOf('material')) return failed('supply_error')
   const supplyPositions = supply.positions || []
-  // Позиции цен берутся из списков «РАБОТЫ» / «МАТЕРИАЛЫ» (sources = 'sheet'); наименования списков с якорем не сопоставляются:
+  // Списки обязательны и проверяются независимо от источника активных позиций.
   // свод EstiMat (refNameKey) и ключи ОСП различаются.
   const works = parsed.works || []
   const materials = parsed.materials || []
-  if ((namedOf('work') && !(works.length && parsed.sources?.work === 'sheet'))
-      || (namedOf('material') && !(materials.length && parsed.sources?.material === 'sheet'))) return failed('list_missing')
+  const lists = parsed.listSources || parsed.sources
+  if ((namedOf('work') && !(works.length && lists?.work === 'sheet'))
+      || (namedOf('material') && !(materials.length && lists?.material === 'sheet'))) return failed('list_missing')
 
   // Шаг 7. Сводка для estimatVorPublicationError — как в verifyEstimatVorBook.
   summary.workPositions = works.length

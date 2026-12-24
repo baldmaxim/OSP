@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { saveAs } from 'file-saver'
-import { requestDownloadUrl, requestVorFileUrl } from '../services/s3'
+import { requestContractTemplateUrl, requestDownloadUrl, requestVorFileUrl } from '../services/s3'
 import { directDownloadUrl, openLinkDocument } from '../utils/linkDownload'
 import { IconDownload } from './icons/ActionIcons'
 import './FileDownload.css'
@@ -133,6 +133,9 @@ export function downloadServedFile(onceKey, fileName, open) {
 
 // Файл ВОР подрядчику с регистрации: ключа файла у него нет, сервер проверяет доступ к тендеру и сообщает имя.
 export const downloadVorFile = (fileId, fallbackName, transform = null) => downloadSignedFile(`vor:${fileId}`, fallbackName, () => requestVorFileUrl(fileId), transform)
+
+// «Шаблон договора подряда» в пакете подрядчика: ключа файла у него нет, сервер проверяет доступ к тендеру и сообщает имя.
+export const downloadContractTemplate = (tenderId, fallbackName) => downloadSignedFile(`contract-template:${tenderId}`, fallbackName, () => requestContractTemplateUrl(tenderId))
 
 // Документ по ссылке (http(s)): имя — из ответа сервера, иначе fallbackName. Без куки и адреса страницы: документ
 // должен быть открыт по ссылке. Закрытый документ (Google уводит на вход) и сервер, не разрешающий чтение со

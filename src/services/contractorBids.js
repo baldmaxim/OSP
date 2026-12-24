@@ -12,6 +12,7 @@ import { chunkList } from '../utils/inChunks'
 import { isMissingVersionColumn, withoutOlderVersions } from '../utils/docVersions'
 import { fetchFileBytes, requestDownloadUrl, unwrapFunction } from './s3'
 import { cabinetSandbox, setCabinetPreview } from './cabinetPreview'
+import { kpConfirmArgs } from '../utils/bidKpReady'
 
 export const BIDS_MIGRATION_HINT = 'Расценка на сайте появится после обновления базы (миграция 20261102_contractor_bids).'
 
@@ -26,6 +27,24 @@ export function isMissingBids(err) {
 const unwrap = ({ data, error }) => {
   if (error) throw error
   return data
+}
+
+// ── Записи в пути ────────────────────────────────────────────────────────────────────────────────────
+// Из расценки уходят в «Мою компанию» и обратно (24.12.2026 № 9): экран открывается заново и читает цены, анкету и отметку, пока
+// последняя правка ещё может идти в базу. Чтения того же тендера ждут свои записи — иначе на экране были бы прежние значения.
+// Ключ '' — записи, которые касаются всех тендеров (ответы о компании).
+const writes = new Map()
+export function trackWrite(tenderId, promise) {
+  const key = tenderId || ''
+  if (!writes.has(key)) writes.set(key, new Set())
+  const done = Promise.resolve(promise).then(() => {}, () => {})
+  writes.get(key).add(done)
+  done.then(() => writes.get(key)?.delete(done))
+  return promise
+}
+const writesDone = (tenderId) => {
+  const list = [...(writes.get(tenderId) || []), ...(writes.get('') || [])]
+  return list.length ? Promise.all(list) : null
 }
 
 // ── Просмотр кабинета от имени подрядчика ────────────────────────────────────────────────────────────
@@ -51,6 +70,18 @@ const withSandboxRates = (tenderId, rows) => {
     else out.set(k, { ...(out.get(k) || {}), ...r })
   }
   return [...out.values()]
+}
+// Подтверждение КП в черновике (bid_kp_state): своё черновое или настоящее с отметкой «снято правкой черновика».
+const withSandboxKp = (tenderId, state) => {
+  const draft = cabinetSandbox().kp.get(tenderId)
+  if (!draft) return state
+  if (draft.confirmed_at) return { ...draft, stale_vor: false, stale_form: false }
+  return state && !state.reset_at ? { ...state, reset_at: draft.reset_at } : state
+}
+// Повтор триггеров базы: правка расценки или анкеты снимает подтверждение.
+const resetSandboxKp = (tenderId) => {
+  const kp = cabinetSandbox().kp
+  kp.set(tenderId, { ...(kp.get(tenderId) || {}), reset_at: new Date().toISOString() })
 }
 const withSandboxAnswers = (answers, patch) => {
   const out = { ...(answers || {}) }
@@ -319,15 +350,17 @@ export const downloadFileBytes = (s3Key) => fetchFileBytes(s3Key)
 // Ведомости, заменённые новой версией (миграция 20270114, тендер № 847): [{ file_id, current_file_id }] — по отметке снабжения, как
 // «Сравнение КП». null — функции ещё нет или ответ не пришёл: тогда кабинет показывает все файлы, как раньше (лишний файл лучше, чем
 // пропавшая ведомость).
-export async function loadVorSuperseded(tenderId) {
+export async function loadVorSuperseded(tenderId, strict = false) {
   try {
     const { data, error } = await db.rpc('bid_vor_superseded', { p_tender: tenderId })
     if (error) {
+      if (strict && !isMissingBids(error)) throw error
       if (!isMissingBids(error)) console.error('Заменённые ведомости ВОР:', error)
       return null
     }
     return Array.isArray(data) ? data.filter((r) => r?.file_id) : null
   } catch (e) {
+    if (strict) throw e
     console.error('Заменённые ведомости ВОР:', e)
     return null
   }
@@ -381,6 +414,7 @@ const RATE_COLUMNS = 'id, tender_id, counterparty_id, kind, item_key, unit_key, 
 
 // counterpartyId — просмотр от имени подрядчика: администратору правило показывает цены всех организаций тендера.
 export async function loadMyRates(tenderId, counterpartyId = null) {
+  await writesDone(tenderId)
   const rows = await fetchAllRows((from, to) => {
     let q = db
       .from('tender_bid_rates')
@@ -454,13 +488,16 @@ export async function saveRates(tenderId, rows) {
         source: r.source || 'manual', updated_at: at,
       })
     }
+    if (rows.length) resetSandboxKp(tenderId)
     return rows.length
   }
-  let saved = 0
-  for (let i = 0; i < rows.length; i += SAVE_CHUNK) {
-    saved += unwrap(await db.rpc('bid_rates_save', { p_tender: tenderId, p_rows: rows.slice(i, i + SAVE_CHUNK) })) || 0
-  }
-  return saved
+  return trackWrite(tenderId, (async () => {
+    let saved = 0
+    for (let i = 0; i < rows.length; i += SAVE_CHUNK) {
+      saved += unwrap(await db.rpc('bid_rates_save', { p_tender: tenderId, p_rows: rows.slice(i, i + SAVE_CHUNK) })) || 0
+    }
+    return saved
+  })())
 }
 
 // ── Расценка на сайте: цены снабжения и изменения ВОР (миграция 20270301) ─────────────────────────────
@@ -672,12 +709,17 @@ export async function loadCompanyAnswers(counterpartyId) {
 
 // Записать ответы о компании: { id поля: значение }, пустое — убрать. Те же ответы база пишет в анкеты идущих тендеров организации.
 export async function saveCompanyAnswers(answers) {
-  if (inSandbox()) { cabinetSandbox().company = { ...(cabinetSandbox().company || {}), ...answers }; return Object.keys(answers || {}).length }
-  return unwrap(await db.rpc('bid_company_save', { p_answers: answers }))
+  if (inSandbox()) {
+    cabinetSandbox().company = { ...(cabinetSandbox().company || {}), ...answers }
+    for (const [tenderId, draft] of cabinetSandbox().kp) if (draft.confirmed_at) resetSandboxKp(tenderId)
+    return Object.keys(answers || {}).length
+  }
+  return trackWrite('', db.rpc('bid_company_save', { p_answers: answers }).then(unwrap))
 }
 
 // Анкета организации по тендеру и последняя заполненная (для подстановки в новый тендер). counterpartyId — как в loadMyRates.
 export async function loadMyForm(tenderId, counterpartyId = null) {
+  await writesDone(tenderId)
   const ofOrg = (q) => (counterpartyId ? q.eq('counterparty_id', counterpartyId) : q)
   const [own, last] = await Promise.all([
     ofOrg(db.from('tender_bid_forms').select('answers, updated_at').eq('tender_id', tenderId)).maybeSingle(),
@@ -692,8 +734,52 @@ export async function loadMyForm(tenderId, counterpartyId = null) {
 }
 
 export async function saveForm(tenderId, answers) {
-  if (inSandbox()) { cabinetSandbox().forms.set(tenderId, { ...(cabinetSandbox().forms.get(tenderId) || {}), ...answers }); return Object.keys(answers || {}).length }
-  return unwrap(await db.rpc('bid_form_save', { p_tender: tenderId, p_answers: answers }))
+  if (inSandbox()) {
+    cabinetSandbox().forms.set(tenderId, { ...(cabinetSandbox().forms.get(tenderId) || {}), ...answers })
+    if (Object.keys(answers || {}).length) resetSandboxKp(tenderId)
+    return Object.keys(answers || {}).length
+  }
+  return trackWrite(tenderId, db.rpc('bid_form_save', { p_tender: tenderId, p_answers: answers }).then(unwrap))
+}
+
+// ── Подтверждение КП (миграция 20270413, только новый портал) ─────────────────────────────────────────
+// Отметку ставит база (bid_kp_confirm), снимает она же при правке расценки или анкеты. Прежний портал этих функций не
+// имеет: { supported: false } — кабинет ведёт себя как раньше.
+
+// → { supported, state: { confirmed_at, items, reset_at, stale_vor, stale_form, skipped } | null }.
+// previewCounterpartyId — просмотр от имени подрядчика: настоящая отметка организации, поверх — черновик.
+export async function loadKpState(tenderId, previewCounterpartyId = null) {
+  await writesDone(tenderId)
+  const args = { p_tender: tenderId }
+  if (previewCounterpartyId) args.p_counterparty = previewCounterpartyId
+  const { data, error } = await db.rpc('bid_kp_state', args)
+  if (error) {
+    if (isMissingBids(error)) return { supported: false, state: null }
+    throw error
+  }
+  const state = data?.[0] || null
+  return { supported: true, state: inSandbox(previewCounterpartyId) ? withSandboxKp(tenderId, state) : state }
+}
+
+// Подтвердить КП: page — то, что на странице (kpConfirmArgs: keys, docs, priced, skipped), skippedTitles — названия
+// неразобранных ведомостей (для черновика просмотра). → новое состояние.
+export async function confirmKp(tenderId, { skippedTitles = [], ...page }) {
+  if (inSandbox()) {
+    const draft = { confirmed_at: new Date().toISOString(), items: page.keys.length, reset_at: null, skipped: skippedTitles }
+    cabinetSandbox().kp.set(tenderId, draft)
+    return { ...draft, stale_vor: false, stale_form: false }
+  }
+  return unwrap(await db.rpc('bid_kp_confirm', await kpConfirmArgs(tenderId, page)))?.[0] || null
+}
+
+// Отметки всех организаций (только администратор): [{ tender_id, counterparty_id, ... }] | null — функции ещё нет.
+export async function loadKpConfirmations() {
+  try {
+    return await fetchAllRows((from, to) => db.rpc('bid_admin_kp_confirmations').range(from, to))
+  } catch (e) {
+    if (isMissingBids(e)) return null
+    throw e
+  }
 }
 
 // ── Инженер: заявки с сайта ──────────────────────────────────────────────────────────────────────────

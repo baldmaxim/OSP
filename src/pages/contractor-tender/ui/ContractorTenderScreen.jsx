@@ -7,13 +7,14 @@ import { IconCalendar, IconFlag, IconClock } from '../../../components/icons/Act
 import { IconUser, IconDocsStack } from '../../../components/icons/ToolbarIcons'
 import { requestParticipation, setParticipationStatus } from '../../../services/contractorBids'
 import { TENDER_MAILBOX, phoneHref } from '../../../utils/siteContacts'
-import { toTenderView, CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, pluralRu } from '../../../utils/tenderScreenModel'
+import { toTenderView, CONTRACTOR_TAB_PARAM, PACKAGE_BLOCKS } from '../../../utils/tenderScreenModel'
 import {
   isTenderOpen, hasAccess, canOpenOffer, canEditOffer, canJoin, canDecline, isDeclined, offerDisabledReason, headChip, packageSummary,
   offerSummary, packageLink, OFFER_TAB, PACKAGE_TAB,
 } from '../model/contractorTenderModel'
-import { useTenderFiles, useTenderResult } from '../model/useContractorTenderData'
-import ContractorFiles from './ContractorFiles'
+import { usePackageBlocks, useTenderFiles, useTenderResult } from '../model/useContractorTenderData'
+import PackageBlocks from './PackageBlocks'
+import PackageZipButton from './PackageZipButton'
 import { IconSend } from './icons'
 import '../../../components/Tenders.css'
 import '../../../components/tender-screen/TenderScreen.css'
@@ -23,18 +24,19 @@ import './ContractorTender.css'
 
 // Экран тендера подрядчика (кабинет, 12.2026, решение владельца В6; вид — утверждённое превью П2): каркас экрана сотрудника
 // (TenderScreen: шапка со сведениями, вкладки-карточки) и две вкладки:
-//   • «Тендерный пакет» (по умолчанию) — файлы ВОР, РД и документы пакета (скачиванием, без предпросмотра и веса), ссылка на пакет отдела;
-//     у учётки с регистрации — только файлы ВОР (отдельным маршрутом), документов s3_documents у неё нет;
-//   • «Отправка КП» — рабочее место расценки (BidWorkspace: сводка ВОР и «КП письмом», цены, анкета, цены снабжения и просмотр
-//     счёта) и «Отказаться от участия». Доступна после заявки или приглашения; до этого — недоступная карточка с подсказкой, а прямая
+//   • «Тендерный пакет» (по умолчанию) — свёрнутые блоки «ВОР», «Рабочая документация», «Документы» (скачиванием, без предпросмотра и
+//     веса; раскрытые запоминаются по тендеру) и ссылка на пакет отдела; у учётки с регистрации — блоки «ВОР» (отдельным маршрутом) и
+//     «Документы», документов s3_documents у неё нет;
+//   • «Отправка КП» — рабочее место расценки (BidWorkspace: сводка ВОР и «КП письмом», цены, подтверждение КП, цены снабжения и
+//     просмотр счёта; анкета — в «Моей компании») и «Отказаться от участия». Доступна после заявки или приглашения; до этого — недоступная карточка с подсказкой, а прямая
 //     ссылка ведёт в пакет (у отклонённой заявки — с объяснением). Завершённый тендер — только чтение. У подавшего заявку — та же
 //     строка «Что дальше», что у участника, без жёлтой плашки (решение 24.12.2026 № 8).
 // В шапке: статус участия (плашка), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
 // (bid_tender_result): «Вы победили» / «Вы на 2-м месте · победитель дешевле на N %» / «Итоги подводятся» / «Тендер завершён» /
 // «Тендер перезапущен».
-// Вкладка — в адресе ?view=package|offer (&sub=vor|rd|docs у пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
+// Вкладка — в адресе ?view=package|offer (прежняя ссылка &sub=vor|rd|docs раскрывает свой блок пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
 // экземпляр на тендер и организацию: вкладка «Отправка КП» после первого открытия остаётся смонтированной (скрытой), чтобы ввод цен
-// и анкеты и очередь их записи не терялись при переходе в пакет (TenderScreen: keepAlive без sub).
+// и очередь их записи не терялись при переходе в пакет (TenderScreen: keepAlive без sub).
 //
 // Экран не знает о странице кабинета: тендер и данные «Моей компании» приходят свойствами, изменения — наверх (onTenderChange,
 // onSummary, onDeclined). Расценка на сайте (миграция 20261102) обязательна: прежний путь с шаблоном КП (база раньше неё) — у
@@ -44,7 +46,6 @@ const loadBidWorkspace = () => import('../../../components/contractor/BidWorkspa
 const BidWorkspace = lazy(loadBidWorkspace)
 
 const dash = <span className="tsc-muted">—</span>
-const FILE_WORDS = ['файл', 'файла', 'файлов']
 
 // Столбцы таблицы сведений подрядчика: те же значки и структура, что у сотрудника, но «Приём КП» («до …») и «Ответственный инженер»
 // (имя и телефон, без почты).
@@ -112,7 +113,7 @@ function ContractorTenderBody({
   const access = tender.access || null
   const offerOn = canOpenOffer(access)
 
-  const files = useTenderFiles({ tender, contractorId, selfRegistered })
+  const files = useTenderFiles({ tender, contractorId, selfRegistered, previewing: !!previewCounterpartyId })
   const result = useTenderResult({ tender, selfRegistered, accountId: previewAccountId, previewing: !!previewCounterpartyId })
   const [bid, setBid] = useState(null) // сводка рабочего места: { priced, total, items }
   const handleSummary = useCallback((s) => {
@@ -123,13 +124,17 @@ function ContractorTenderBody({
   const [joinError, setJoinError] = useState('')
   const [explainReject, setExplainReject] = useState(false) // щелчок по недоступной «Отправке КП» у отклонённой заявки
 
-  // Вкладки для адреса: подвкладки пакета — только с файлами сотрудничества (учётке с регистрации — без них: у неё один список ВОР).
-  const showSubs = hasAccess(access) && !selfRegistered
   const addressTabs = useMemo(() => [
-    { key: PACKAGE_TAB, subs: showSubs ? CONTRACTOR_TABS[0].subs : [] },
+    { key: PACKAGE_TAB, subs: [] },
     { key: OFFER_TAB, subs: [], disabled: !offerOn },
-  ], [showSubs, offerOn])
+  ], [offerOn])
   const { tab, sub, setTab, setSub } = useTenderTabParam(addressTabs, { param: CONTRACTOR_TAB_PARAM, fallback: PACKAGE_TAB })
+  // Прежняя ссылка ?sub= (подвкладки пакета до 24.12.2026) — читается до первого переключения вкладки: оно параметр убирает.
+  const [linkedBlock] = useState(() => {
+    const wanted = searchParams.get('sub')
+    return PACKAGE_BLOCKS.includes(wanted) ? wanted : null
+  })
+  const blocksOpen = usePackageBlocks(tender.id, linkedBlock)
 
   // «Отправка КП»: после первого открытия остаётся смонтированной (скрытой) — один экземпляр рабочего места.
   const [offerOpened, setOfferOpened] = useState(false)
@@ -176,48 +181,48 @@ function ContractorTenderBody({
   // ── «Тендерный пакет» ──
   const link = packageLink(tender)
   const rejectedNote = access === 'rejected' && (explainReject || searchParams.get(CONTRACTOR_TAB_PARAM) === OFFER_TAB)
-  const renderPackage = (current) => {
-    const g = files.groups
-    const list = (items, label, emptyText, extra = null) => (
-      items.length
-        ? (extra ? extra(items) : <ContractorFiles files={items} onDownload={files.download} label={label} />)
-        : <p className="ctp-empty">{emptyText}</p>
-    )
-    let body = null
-    if (hasAccess(access)) {
-      if (!g) body = <p className="ctp-empty">Загрузка файлов…</p>
-      else if (selfRegistered || current === 'vor') body = list(g.vor, 'Файлы ВОР', 'Файлы ВОР ещё не опубликованы.')
-      else if (current === 'rd') {
-        body = list(g.rd, 'Рабочая документация', 'Рабочая документация ещё не опубликована.', (items) => (
-          <details className="ctp-rd-group" open>
-            <summary>Рабочая документация · {items.length} {pluralRu(items.length, ...FILE_WORDS)}</summary>
-            <ContractorFiles files={items} onDownload={files.download} label="Рабочая документация" />
-          </details>
-        ))
-      } else body = list(g.docs, 'Документы тендерного пакета', 'Документы пакета ещё не опубликованы.')
-    }
-    return (
-      <>
-        {rejectedNote && (
-          <p className="ctp-note is-off" role="status" data-note="rejected">
-            Заявка на участие отклонена, отправка КП недоступна. Вопросы — <a href={`mailto:${TENDER_MAILBOX}`}>{TENDER_MAILBOX}</a>.
-          </p>
-        )}
-        {!access && open && (
-          <p className="ctp-note" data-note="join">
-            Файлы тендера откроются после заявки на участие. Чтобы расценить ВОР и отправить КП, нажмите «Участвовать и расценить» в шапке тендера.
-          </p>
-        )}
-        {joinError && <p className="ctp-note is-warn" role="alert">{joinError}</p>}
-        {files.error && <p className="ctp-note is-warn" role="alert">{files.error}</p>}
-        {files.downloadError && <p className="ctp-note is-warn" role="alert">{files.downloadError}</p>}
-        {body}
-        {link && (
-          <a className="ctp-pkg-link" href={link} target="_blank" rel="noopener noreferrer">Тендерный пакет целиком (ссылка отдела)</a>
-        )}
-      </>
-    )
-  }
+  // Блоки пакета: у учётки с регистрации — без «Рабочей документации» (ей открыты только файлы ВОР).
+  const packageBlocks = files.groups
+    ? PACKAGE_BLOCKS.filter((key) => !selfRegistered || key !== 'rd')
+      .map((key) => ({
+        key, files: files.groups[key], loading: key === 'docs' && files.templateLoading,
+        failed: !!files.error || (key === 'docs' && files.templateFailed),
+      }))
+    : null
+  const renderPackage = () => (
+    <>
+      {rejectedNote && (
+        <p className="ctp-note is-off" role="status" data-note="rejected">
+          Заявка на участие отклонена, отправка КП недоступна. Вопросы — <a href={`mailto:${TENDER_MAILBOX}`}>{TENDER_MAILBOX}</a>.
+        </p>
+      )}
+      {!access && open && (
+        <p className="ctp-note" data-note="join">
+          Файлы тендера откроются после заявки на участие. Чтобы расценить ВОР и отправить КП, нажмите «Участвовать и расценить» в шапке тендера.
+        </p>
+      )}
+      {joinError && <p className="ctp-note is-warn" role="alert">{joinError}</p>}
+      {files.error && <p className="ctp-note is-warn" role="alert">{files.error}</p>}
+      {files.downloadError && <p className="ctp-note is-warn" role="alert">{files.downloadError}</p>}
+      {hasAccess(access) && files.templateFailed && (
+        <p className="ctp-note is-warn" role="alert" data-note="template">Шаблон договора не загрузился — обновите страницу</p>
+      )}
+      {hasAccess(access) && (packageBlocks
+        ? (
+          <>
+            {/* Пока имя шаблона читается или список файлов не прочитан, кнопки нет: архив был бы неполным молча. */}
+            {!files.error && !files.templateLoading && packageBlocks.some((block) => block.files.length) && (
+              <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} templateFailed={files.templateFailed} />
+            )}
+            <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
+          </>
+        )
+        : <p className="ctp-empty">Загрузка файлов…</p>)}
+      {link && (
+        <a className="ctp-pkg-link" href={link} target="_blank" rel="noopener noreferrer">Тендерный пакет целиком (ссылка отдела)</a>
+      )}
+    </>
+  )
 
   // ── «Отправка КП» ──
   const editable = canEditOffer(tender)
@@ -225,7 +230,7 @@ function ContractorTenderBody({
     ? { cls: 'is-off', text: 'Приём КП завершён — расценка и анкета только для чтения.' }
     : isDeclined(tender)
       ? { cls: 'is-off', text: 'Вы отказались от участия в тендере — расценка и анкета только для чтения.' }
-      : { cls: '', text: 'Что дальше: расцените ведомости и заполните анкету до окончания приёма КП. Цены сохраняются сразу.' }
+      : { cls: '', text: 'Что дальше: расцените ведомости и заполните анкету в «Моей компании» до окончания приёма КП. Цены сохраняются сразу.' }
   const ownCp = previewCounterpartyId || contractorId
   const numbers = tenderNumbers || new Map([[tender.id, tender.public_tender_number]])
   const offerNode = (
@@ -257,15 +262,14 @@ function ContractorTenderBody({
     </div>
   )
 
-  const subCount = (n) => (n > 0 ? n : '')
   const counts = files.counts
   const screenTabs = [
     {
       key: PACKAGE_TAB,
       title: 'Тендерный пакет',
       icon: <IconDocsStack size={18} />,
-      summary: packageSummary(tender, { counts, selfRegistered }),
-      subs: showSubs ? CONTRACTOR_TABS[0].subs.map((s) => ({ ...s, count: counts ? subCount(counts[s.key]) : '' })) : [],
+      summary: packageSummary(tender, { counts, selfRegistered, failed: !!files.error }),
+      subs: [],
       render: renderPackage,
     },
     {

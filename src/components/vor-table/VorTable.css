@@ -1,0 +1,173 @@
+/* Общая основа таблиц ВОР и расценки КП. Собственные классы vor-*: стили соседних таблиц сюда не протекают и наоборот. */
+.vor-table { min-width: 0; font-size: 0.8125rem; }
+
+.vor-scroll {
+  overflow: auto;
+  max-height: calc(100vh - 12rem);
+  border: 1px solid var(--table-divider);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+.vor-scroll.is-virtual { overflow-anchor: none; }
+
+.vor-grid { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.vor-grid th,
+.vor-grid td {
+  padding: 0.42rem 0.5rem;
+  text-align: center;
+  vertical-align: middle;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--table-divider);
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+.vor-grid tr > * + * { border-left: 1px solid var(--table-divider); }
+.vor-grid .is-left { text-align: left; }
+.vor-grid .is-num { font-variant-numeric: tabular-nums; }
+.vor-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+}
+.vor-grid .vor-pin { position: sticky; z-index: 3; }
+.vor-grid thead th.vor-pin { z-index: 5; }
+.vor-scroll.from-left .vor-grid .vor-c-name.vor-pin { box-shadow: 1px 0 0 var(--table-divider), 6px 0 8px -6px rgba(15, 23, 42, 0.35); }
+.vor-scroll.to-right .vor-grid .vor-pin-right { box-shadow: -1px 0 0 var(--table-divider), -6px 0 8px -6px rgba(15, 23, 42, 0.35); }
+
+.vor-grid .vor-c-num { position: sticky; padding-left: 1.6rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.vor-grid .vor-c-num .vor-fold { position: absolute; left: 0.15rem; top: 50%; transform: translateY(-50%); }
+.vor-grid .vor-c-name { font-weight: 500; }
+.vor-grid .vor-material .vor-c-name { font-weight: 400; padding-left: 1.6rem; }
+.vor-grid .vor-c-code,
+.vor-grid .vor-c-unit { color: var(--text-secondary); }
+.vor-grid tbody .vor-pos:hover > td { background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-secondary)); }
+
+/* Вторая строка шапки и подвал. */
+.vor-grid thead tr.vor-head-sub th { top: var(--vor-head-row, 2.1rem); }
+.vor-grid thead tr:first-child th.vor-head-group { height: var(--vor-head-row, 2.1rem); }
+.vor-grid tfoot th,
+.vor-grid tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--bg-tertiary);
+  border-top: 1px solid var(--table-divider);
+  border-bottom: 0;
+  font-weight: 600;
+}
+.vor-grid tfoot tr:not(:last-child) > * { bottom: var(--vor-foot-row, 2.1rem); }
+.vor-grid tfoot th { text-align: left; }
+.vor-grid tfoot .vor-pin { z-index: 5; }
+.vor-grid .vor-g > td { background: var(--bg-tertiary); font-weight: 600; }
+.vor-grid .vor-g-l1 > td { background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-secondary)); }
+.vor-grid .vor-g-l2 > td { background: var(--bg-secondary); }
+/* Поле, к которому переходят с клавиатуры, не прячется под шапкой и подвалом. */
+.vor-grid input { scroll-margin: 6rem 20rem; }
+.vor-phone input { scroll-margin: 6rem 0; }
+
+/* Сохранённые «пустые» строки ВОР заметны и не теряются. */
+.vor-grid tbody .vor-empty > td,
+.vor-list > li.vor-empty { background: color-mix(in srgb, var(--text-secondary) 12%, var(--bg-secondary)); }
+
+.vor-grid .vor-g > th { text-align: left; font-weight: 600; background: var(--bg-tertiary); }
+.vor-grid .vor-g-l1 > th { background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-secondary)); }
+.vor-grid .vor-g-l2 > th { background: var(--bg-secondary); font-weight: 500; color: var(--text-secondary); }
+.vor-grid .vor-g-doc > th { background: color-mix(in srgb, var(--primary-color) 13%, var(--bg-secondary)); }
+.vor-grid .vor-g-l1 .vor-gl { padding-left: 0.75rem; }
+.vor-grid .vor-g-l2 .vor-gl { padding-left: 1.5rem; }
+/* Подпись раздела остаётся на экране при прокрутке вбок. */
+.vor-gl { position: sticky; left: 0.5rem; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; max-width: min(60rem, calc(100vw - 6rem)); }
+
+.vor-fold {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.1rem 0.2rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vor-fold::before {
+  content: "";
+  flex: none;
+  width: 0.36rem;
+  height: 0.36rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.vor-fold[aria-expanded="false"]::before { transform: rotate(-45deg); }
+.vor-fold.is-compact { justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; }
+
+.vor-doc-eyebrow { margin-right: 0.4rem; color: var(--text-secondary); font-size: 0.6875rem; letter-spacing: 0.04em; }
+.vor-muted { color: var(--text-secondary); font-weight: 400; }
+.vor-link { padding: 0; border: 0; background: none; color: var(--ui-link, var(--primary-color)); font: inherit; font-weight: 500; cursor: pointer; }
+.vor-link:hover { text-decoration: underline; }
+.vor-empty-label { color: var(--text-secondary); font-style: italic; }
+.vor-sub { display: block; color: var(--text-secondary); font-size: 0.75rem; font-weight: 400; }
+
+.vor-table :is(.vor-fold, .vor-link, .vor-row-main):focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+
+.vor-search {
+  width: 17rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--table-divider);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+}
+.vor-search:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+.vor-void { padding: 1.5rem; border: 1px solid var(--table-divider); border-radius: 8px; color: var(--text-secondary); text-align: center; }
+@media (max-width: 760px) { .vor-search { width: 100%; min-height: 2.5rem; } }
+
+/* ── Телефон ── */
+.vor-phone { border: 1px solid var(--table-divider); border-radius: 8px; background: var(--bg-secondary); }
+.vor-list { margin: 0; padding: 0; list-style: none; }
+.vor-list > li { border-bottom: 1px solid var(--table-divider); color: var(--text-primary); }
+.vor-list > li:last-child { border-bottom: 0; }
+.vor-list > li.vor-g { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.25rem 0.6rem; padding: 0.35rem 0.6rem; background: var(--bg-tertiary); font-weight: 600; overflow-wrap: anywhere; }
+.vor-list > li.vor-g-l1 { background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-secondary)); padding-left: 1.1rem; }
+.vor-list > li.vor-g-l2 { background: var(--bg-secondary); padding-left: 1.6rem; font-weight: 500; color: var(--text-secondary); }
+.vor-list > li.vor-g-doc { background: color-mix(in srgb, var(--primary-color) 13%, var(--bg-secondary)); }
+.vor-list .vor-g .vor-fold { min-height: 2.5rem; }
+.vor-list .vor-g .vor-link { min-height: 2.5rem; }
+.vor-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.vor-row-lead { display: flex; align-items: center; gap: 0.15rem; min-width: 3.2rem; padding: 0.5rem 0 0 0.35rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.vor-row-lead .vor-fold.is-compact { width: 2rem; height: 2rem; margin-top: -0.4rem; }
+.vor-row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.1rem 0.5rem;
+  width: 100%;
+  min-height: 2.9rem;
+  padding: 0.5rem 0.6rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vor-row-name { overflow-wrap: anywhere; font-weight: 500; }
+.vor-material .vor-row-name { font-weight: 400; }
+.vor-material .vor-row { padding-left: 0.6rem; }
+.vor-row-sub { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0.35rem; color: var(--text-secondary); }
+.vor-row-side { grid-column: 2; grid-row: 1; display: grid; justify-items: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vor-details { display: grid; gap: 0.3rem; margin: 0; padding: 0.2rem 0.6rem 0.7rem 3.4rem; }
+/* Подпись не шире половины строки и не сжимается длинным значением. */
+.vor-details > div { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.75rem; }
+.vor-details dt { color: var(--text-secondary); }
+.vor-details dd { margin: 0; text-align: right; overflow-wrap: anywhere; }

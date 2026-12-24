@@ -24,6 +24,8 @@ export const SECTION_TEMPLATE = {
   conceptAgreement: 'tenders_concept_agreement',
   wasBecame: 'dc_was_became',
   contractsDgp: 'contracts_dgp',
+  // Файл «Шаблона договора подряда» в пакете каждого тендера на работы (миграция 20270414, только новый портал).
+  contractWorks: 'tenders_contract_works',
 }
 
 // ── Шаблон-ссылка ─────────────────────────────────────────────────────────────────────────────────────
@@ -99,6 +101,12 @@ export async function fetchSectionTemplates(codes) {
   }
   const templates = new Map(rows.map(r => [r.code, { id: r.id, code: r.code, files: docs.filter(d => d.owner_id === r.id) }]))
   return { supported: true, templates }
+}
+
+// Файл «Шаблона договора подряда» для пакета тендера (сотруднику); не прикреплён, строки нет или таблицы нет — null.
+export async function fetchContractWorksTemplate() {
+  const { templates } = await fetchSectionTemplates([SECTION_TEMPLATE.contractWorks])
+  return templates.get(SECTION_TEMPLATE.contractWorks)?.files[0] || null
 }
 
 // Новый файл шаблона; прежние удаляются после загрузки. → имена прежних, которые удалить не удалось.

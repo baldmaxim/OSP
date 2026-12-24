@@ -3,6 +3,7 @@ import { db } from '../api'
 import TenderProposalUploadModal from './TenderProposalUploadModal'
 import VirtualTableBody from './VirtualTableBody'
 import DocTree from './DocTree'
+import { useProposalMarks, ProposalCpHead, ProposalColorPicker, markAnnouncement } from './TenderProposalsCompare.marks'
 import { normalizeKey, normalizeUnit } from '../utils/parseProposalExcel'
 import { supplyUnitPrice, supplyTotal } from '../utils/supplyRateHelpers'
 import { fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -129,6 +130,9 @@ function TenderProposalsCompare({
   docNames,
   tenderCounterparties,
   canEdit,
+  // Цвет шапок компаний в сводной матрице: ставит правка «Тендеров». Не canEdit таблиц: историческая версия и
+  // устаревшие ВОР к отметке отношения не имеют.
+  canMark = false,
   onCountChange,
   // task 408: карта расценок снабжения (supplyKey → цена/ед) из TenderDetailPage.
   // Используется только для отображения колонки «Цена от снабжения»; в расчёты
@@ -799,6 +803,8 @@ function TenderProposalsCompare({
               Строки — ВОРы, колонки — каждый контрагент (Мат / Раб / Итого).
               Если контрагент не давал КП по ВОРу — клетка пустая (—). */}
           <SummaryMatrixTable
+            tenderId={tenderId}
+            canMark={canMark}
             docNames={docNames}
             selectedDoc={scopeDoc}
             basisLabel={basisLabel}
@@ -877,9 +883,30 @@ function TenderProposalsCompare({
 // Минимальный «Итого» по строке ВОРа подсвечен зелёным. В footer — Σ по
 // контрагенту с подсветкой минимального общего предложения.
 function SummaryMatrixTable({
-  docNames, selectedDoc, counterpartiesInScope, totalsByCp, canEdit, onClearCp, basisLabel,
+  tenderId, canMark, docNames, selectedDoc, counterpartiesInScope, totalsByCp, canEdit, onClearCp, basisLabel,
   supplyByDoc = new Map(),
 }) {
+  // Ручной цвет шапок: отметки тендера и открытое окошко выбора ({ cpId, anchor }).
+  const { supported: marksSupported, marks, pick, error: marksError } = useProposalMarks(tenderId)
+  const [picker, setPicker] = useState(null)
+  const pickable = canMark && marksSupported === true
+  const togglePicker = useCallback((cpId, anchor) => setPicker((cur) => (cur?.cpId === cpId ? null : { cpId, anchor })), [])
+  const closePicker = (returnFocus) => {
+    if (returnFocus) picker?.anchor.focus({ preventScroll: true })
+    setPicker(null)
+  }
+  // КП убрали или сменили ВОР — компании в матрице нет, окошко закрывается.
+  const pickerCp = pickable ? counterpartiesInScope.find((cp) => cp.id === picker?.cpId) : null
+  useEffect(() => {
+    if (picker && !pickerCp) setPicker(null)
+  }, [picker, pickerCp])
+  const [announce, setAnnounce] = useState('')
+  const pickColor = (cp, color) => {
+    if ((marks.get(cp.id)?.color || '') === color) return
+    pick(cp.id, color)
+    setAnnounce(markAnnouncement(cp.name, color))
+  }
+
   // ВОРы для строк: в режиме «Объединённый» — все, иначе только выбранный.
   const docsToShow = useMemo(
     () => (selectedDoc === 'all' ? docNames : [selectedDoc]),
@@ -916,29 +943,42 @@ function SummaryMatrixTable({
   if (counterpartiesInScope.length === 0) return null
 
   return (
+    <>
+    {marksError && <p className="proposals-version-notice" role="alert">{marksError}</p>}
+    <span className="ui-sr-only" role="status">{announce}</span>
     <div className="proposals-summary-matrix-wrap">
       <table className="proposals-summary-matrix-table">
         <thead>
           <tr>
             <th rowSpan={2} className="psmt-th-doc">ВОР</th>
             <th rowSpan={2} className="psmt-th-cp psmt-th-supply" title="Итог по материалам от снабжения (объём × цена за ед.). Не КП подрядчика.">Снабжение<br />материалы, ₽</th>
-            {counterpartiesInScope.map(cp => (
-              <th key={cp.id} colSpan={3} className="psmt-th-cp">
-                <div className="psmt-th-cp-name" title={cp.name}>{cp.name}</div>
-                {cp.latestDate && <div className="psmt-th-cp-date">КП от {fmtDate(cp.latestDate)}</div>}
-                <UploadedAt at={cp.uploadedAt} className="psmt-th-cp-uploaded" />
-                {basisLabel && <div className="psmt-th-cp-date">{basisLabel}</div>}
-                {canEdit && (
-                  <button
-                    type="button"
-                    className="psmt-th-cp-remove"
-                    onClick={() => onClearCp(cp.id, cp.name)}
-                    title={`Удалить КП «${cp.name}» в текущем scope`}
-                    aria-label="Удалить"
-                  >×</button>
-                )}
-              </th>
-            ))}
+            {counterpartiesInScope.map(cp => {
+              const mark = marks.get(cp.id)
+              return (
+                <th key={cp.id} colSpan={3} data-cp={cp.id} className={`psmt-th-cp${mark ? ` is-mark is-mark-${mark.color}` : ''}`}>
+                  <ProposalCpHead
+                    cpId={cp.id}
+                    name={cp.name}
+                    date={fmtDate(cp.latestDate)}
+                    uploaded={fmtDateTime(cp.uploadedAt)}
+                    basisLabel={basisLabel}
+                    mark={mark}
+                    pickable={pickable}
+                    open={pickerCp?.id === cp.id}
+                    onToggle={togglePicker}
+                  />
+                  {canEdit && (
+                    <button
+                      type="button"
+                      className="psmt-th-cp-remove"
+                      onClick={() => onClearCp(cp.id, cp.name)}
+                      title={`Удалить КП «${cp.name}» в текущем scope`}
+                      aria-label="Удалить"
+                    >×</button>
+                  )}
+                </th>
+              )
+            })}
           </tr>
           <tr>
             {counterpartiesInScope.map(cp => (
@@ -1058,6 +1098,17 @@ function SummaryMatrixTable({
         </tfoot>
       </table>
     </div>
+    {pickerCp && (
+      <ProposalColorPicker
+        key={pickerCp.id}
+        name={pickerCp.name}
+        value={marks.get(pickerCp.id)?.color || ''}
+        anchor={picker.anchor}
+        onPick={(color) => pickColor(pickerCp, color)}
+        onClose={closePicker}
+      />
+    )}
+    </>
   )
 }
 

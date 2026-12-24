@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useImperativeHandle } from 'react'
 
 // task 410: лёгкая виртуализация <tbody> больших таблиц БЕЗ внешних зависимостей.
 //
@@ -42,7 +42,13 @@ function scrollParentOf(el) {
   return document.scrollingElement || document.documentElement
 }
 
-export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, scrollRef, viewport = false, rowHeight = 40, overscan = 14 }) {
+//
+// `tag="ul"` — то же окно для списка (телефон): строки и распорки — <li>, `label` — подпись списка.
+export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, scrollRef, viewport = false, rowHeight = 40, overscan = 14,
+  tag: Body = 'tbody', className, label, apiRef }) {
+  const Spacer = (height) => (Body === 'tbody'
+    ? <tr aria-hidden className="vt-spacer"><td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} /></tr>
+    : <li aria-hidden className="vt-spacer" style={{ height, padding: 0, border: 0 }} />)
   const count = rows ? rows.length : (rowCount || 0)
   const tbodyRef = useRef(null)
   const heightsRef = useRef([])      // высота каждой строки: измеренная или оценочная
@@ -56,6 +62,22 @@ export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, s
   const anchorRef = useRef(null)
   const rangeRef = useRef(range)
   rangeRef.current = range
+
+  // apiRef.current.scrollToIndex(i) — прокрутить к строке, которой нет в разметке (окно пересчитается событием прокрутки).
+  useImperativeHandle(apiRef, () => ({
+    scrollToIndex: (i) => {
+      const top = offsetsRef.current[Math.max(0, Math.min(i, count - 1))] || 0
+      if (viewport) {
+        const tb = tbodyRef.current
+        if (!tb) return
+        const parent = scrollParentOf(tb)
+        const base = parent === document.scrollingElement || parent === document.documentElement ? 0 : parent.getBoundingClientRect().top
+        parent.scrollTop += tb.getBoundingClientRect().top - base + top - 120
+      } else if (scrollRef?.current) {
+        scrollRef.current.scrollTop = Math.max(0, top - 120)
+      }
+    },
+  }), [count, viewport, scrollRef])
 
   const rebuildOffsets = useCallback(() => {
     const h = heightsRef.current
@@ -191,20 +213,12 @@ export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, s
   const padBottom = ready ? Math.max(0, off[count] - off[end]) : Math.max(0, (count - end) * rowHeight)
 
   return (
-    <tbody ref={tbodyRef} style={viewport ? { overflowAnchor: 'none' } : undefined}>
-      {padTop > 0 && (
-        <tr aria-hidden className="vt-spacer">
-          <td colSpan={colSpan} style={{ height: padTop, padding: 0, border: 0 }} />
-        </tr>
-      )}
+    <Body ref={tbodyRef} className={className} aria-label={label} style={viewport ? { overflowAnchor: 'none' } : undefined}>
+      {padTop > 0 && Spacer(padTop)}
       {rows
         ? rows.slice(start, end)
         : Array.from({ length: Math.max(0, end - start) }, (_, k) => renderRow(start + k))}
-      {padBottom > 0 && (
-        <tr aria-hidden className="vt-spacer">
-          <td colSpan={colSpan} style={{ height: padBottom, padding: 0, border: 0 }} />
-        </tr>
-      )}
-    </tbody>
+      {padBottom > 0 && Spacer(padBottom)}
+    </Body>
   )
 }

@@ -12,11 +12,12 @@ import './DocTree.css'
 //              addon — кнопка вплотную справа от плашки (значок xlsx), класс doc-tree-addon ставит вызывающий;
 //              meta  — сведения в той же строке после плашки; below — строки под плашкой (изменения, замечания);
 //              rowTitle — подсказка всей строки части (title плашки поверх неё);
-//   className — дополнительный класс корня (размер шрифта сведений и т. п.).
+//   className — дополнительный класс корня (размер шрифта сведений и т. п.);
+//   arrowKeys — стрелки, Home и End переходят по плашкам и выбирают документ (включено во вкладке ВОР).
 //
 // ARIA: рядом с плашками стоят свои кнопки (xlsx, действия), а внутри tablist допустимы только вкладки. Поэтому список вкладок — пустой
 // элемент, который владеет плашками через aria-owns; плашки стоят в разметке на своих местах.
-export default function DocTree({ label, selected, onSelect, parent, items, className = '' }) {
+export default function DocTree({ label, selected, onSelect, parent, items, className = '', arrowKeys = false }) {
   const baseId = useId()
   if (!items || items.length === 0) return null
   const tabId = (i) => `${baseId}-tab-${i}` // 0 — «Объединённый», дальше — части по порядку
@@ -24,8 +25,21 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
   const plate = (tab, addon) => <span className={`doc-tree-plate${addon ? ' has-addon' : ''}`}>{tab}{addon || null}</span>
   const allOn = selected === 'all'
 
+  const onKeyDown = (e) => {
+    if (!arrowKeys || e.target.getAttribute('role') !== 'tab' || e.altKey || e.ctrlKey || e.metaKey) return
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+    if (!step && e.key !== 'Home' && e.key !== 'End') return
+    const total = items.length + 1
+    const at = Array.from({ length: total }, (_, i) => tabId(i)).indexOf(e.target.id)
+    if (at < 0) return
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? total - 1 : (at + step + total) % total
+    e.preventDefault()
+    document.getElementById(tabId(next))?.focus()
+    onSelect(next === 0 ? 'all' : items[next - 1].key)
+  }
+
   return (
-    <div className={`doc-tree ${className}`.trim()}>
+    <div className={`doc-tree ${className}`.trim()} onKeyDown={onKeyDown}>
       <div className="doc-tree-tablist" role="tablist" aria-label={label} aria-orientation="vertical" aria-owns={owns} />
       <div className="doc-tree-row is-parent">
         {plate(

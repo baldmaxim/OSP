@@ -1,18 +1,25 @@
 // Экран тендера подрядчика (src/pages/contractor-tender, решения владельца 2026-12-18 В6, превью П2) на своём стенде
 // tests/tender/ui/contractor-tender-stand.html (данные в памяти, contractor-tender-stand.seed.js); в кабинет экран пока не включён:
-//   • две вкладки — «Тендерный пакет» (по умолчанию) и «Отправка КП»; вкладка — в адресе ?view=, подвкладка пакета — ?sub=;
+//   • две вкладки — «Тендерный пакет» (по умолчанию) и «Отправка КП»; вкладка — в адресе ?view=; в пакете — свёрнутые блоки с памятью по
+//     тендеру, прежняя ссылка ?sub= раскрывает свой блок;
 //   • вход до заявки: «Отправка КП» недоступна (подсказка), «Участвовать и расценить» в шапке → заявка → вкладка доступна и открыта;
 //   • прямая ссылка ?view=offer и F5; у отклонённой заявки ссылка ведёт в пакет с объяснением;
-//   • один экземпляр рабочего места на тендер; цены и анкета не теряются при смене вкладки во время записи; отказ сервера → повтор;
+//   • один экземпляр рабочего места на тендер; цены не теряются при смене вкладки во время записи; отказ сервера → повтор;
+//   • анкета — в «Моей компании» (блок «Для тендера № N», стенд показывает его по ?tab=company&from=): ответ не теряется при уходе в
+//     тендер, повтор записи по отказу и сбою связи, отметка незаполненного у расценки и «Подставить»;
 //   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
 //   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
+//   • «Скачать все документы» — ZIP по папкам блоков с шаблоном договора: ход, итог, неполный архив, предупреждение о большом объёме;
 //   • 1280 и 390, обе темы, страница не шире окна.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import PizZipNs from 'pizzip'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
+const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
 
 describe('Экран тендера подрядчика', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
   let stand
@@ -28,8 +35,9 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
 
   // Ошибки консоли браузера — отказ теста (expectErrors — те, что тест вызывает сам: сбой чтения итога).
   // clock — часы страницы подменены (page.clock): паузы автоповтора проверяются прокруткой времени, без ожидания.
-  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false } = {}) {
+  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false, init = null } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
+    if (init) await context.addInitScript(init) // до приложения: отказы базы с самого начала
     if (theme) await context.addInitScript((t) => localStorage.setItem('theme', t), theme)
     await context.addInitScript(() => {
       window.__opened = 0
@@ -52,25 +60,44 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   const activeTab = (page) => page.locator('.tsc-tab.active').getAttribute('data-tab')
   const view = (page) => new URL(page.url()).searchParams.get('view')
   const waitCalls = (page, fn, n) => page.waitForFunction(([name, count]) => window.__bidCalls.filter((c) => c.fn === name).length >= count, [fn, n], { timeout: 30000 })
-  const concreteRow = (page) => page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+  const concreteRow = (page) => page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
   const openOffer = async (page) => {
     await tab(page, 'offer').click()
     await page.locator('.bid-ws').waitFor({ timeout: 60000 })
     await concreteRow(page).waitFor({ timeout: 60000 })
   }
   const requestedTables = (page) => page.evaluate(() => [...new Set(window.__supabaseStats.requests.map((r) => r.table))])
+  // Блоки пакета: <details data-block>; пустой — без <summary>. openBlock раскрывает щелчком по заголовку и ждёт список.
+  const block = (page, key) => page.locator(`.ctp-block[data-block="${key}"]`)
+  const isOpen = async (page, key) => (await block(page, key).getAttribute('open')) !== null
+  const openBlock = async (page, key) => {
+    await block(page, key).locator('summary').waitFor()
+    if (!(await isOpen(page, key))) await block(page, key).locator('summary').click()
+    await block(page, key).locator('.ctp-files').waitFor()
+  }
+  const names = (page, key) => block(page, key).locator('.ctp-fname-text').allTextContents()
+  const zipButton = (page) => page.locator('.ctp-zip')
+  const zipStatus = (page) => page.locator('.ctp-zip-status')
+  // Скачивание всего пакета → { name, zip, files: пути внутри архива по алфавиту }.
+  const downloadZip = async (page) => {
+    const [download] = await Promise.all([page.waitForEvent('download'), zipButton(page).click()])
+    const zip = new PizZip(await readFile(await download.path()))
+    return { name: download.suggestedFilename(), zip, files: Object.values(zip.files).filter((f) => !f.dir).map((f) => f.name).sort() }
+  }
 
-  it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, подвкладки со счётчиками, без служебного', async () => {
+  it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, свёрнутые блоки с числом файлов, без служебного', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       assert.equal(await page.locator('.tsc-tab').count(), 2)
       assert.deepEqual(await page.locator('.tsc-tab b').allTextContents(), ['Тендерный пакет', 'Отправка КП'])
       assert.equal(await activeTab(page), 'package')
       assert.equal(view(page), null, 'адрес без ?view= — открывается пакет')
-      await page.locator('.tsc-seg').waitFor()
-      assert.equal(await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').textContent(), '2')
-      assert.equal(await page.locator('.tsc-seg [data-sub="rd"] .tender-tab-count').textContent(), '4', 'РД: три файла «rd» и PDF категории «vor»')
-      assert.equal(await page.locator('.tsc-seg [data-sub="docs"] .tender-tab-count').textContent(), '2')
+      await page.locator('.ctp-blocks').waitFor()
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок нет')
+      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
+        ['ВОР · 2 файла', 'Рабочая документация · 4 файла', 'Документы · 2 файла'], 'РД: три файла «rd» и PDF категории «vor»')
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 0, 'все свёрнуты')
+      assert.equal(await page.locator('.ctp-files:visible').count(), 0)
       assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · РД 4 · документов 2$/)
 
       const head = page.locator('.tsc-head')
@@ -99,32 +126,63 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('файлы пакета: ВОР, РД раскрывающимся списком, документы — только имя и «Скачать»; ссылка на пакет отдела; подвкладка — в адресе и после F5', async () => {
+  it('блоки пакета: раскрытие мышью и с клавиатуры, файлы — только имя и «Скачать», ссылка отдела; раскрытые помнятся после F5 и по тендеру', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
-      await page.locator('.ctp-files').waitFor()
-      const rows = page.locator('.ctp-files tbody tr')
-      assert.deepEqual(await rows.locator('.ctp-fname-text').allTextContents(), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
-      assert.deepEqual(await page.locator('.ctp-files button').allTextContents(), ['Скачать', 'Скачать'])
+      await openBlock(page, 'vor')
+      assert.deepEqual(await names(page, 'vor'), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
+      assert.deepEqual(await block(page, 'vor').locator('.ctp-files button').allTextContents(), ['Скачать', 'Скачать'])
       const link = page.getByRole('link', { name: 'Тендерный пакет целиком (ссылка отдела)' })
       assert.equal(await link.getAttribute('href'), 'https://disk.example.ru/pack')
       assert.equal(await link.getAttribute('target'), '_blank')
       assert.match(await link.getAttribute('rel'), /noopener/)
 
-      await page.locator('.tsc-seg [data-sub="rd"]').click()
-      assert.match(new URL(page.url()).search, /view=package&sub=rd/)
-      const details = page.locator('details.ctp-rd-group')
-      assert.equal(await details.count(), 1)
-      assert.match(await text(details.locator('summary')), /^Рабочая документация · 4 файла$/)
-      assert.deepEqual(await details.locator('.ctp-fname-text').allTextContents(), ['Ведомость по корпусам.pdf', 'РД КЖ лист 1.pdf', 'РД КЖ лист 2.pdf', 'РД КЖ лист 3.pdf'])
-      await page.locator('.tsc-seg [data-sub="docs"]').click()
-      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      // С клавиатуры: фокус на заголовке, Enter и пробел раскрывают и сворачивают.
+      await block(page, 'rd').locator('summary').focus()
+      await page.keyboard.press('Enter')
+      await block(page, 'rd').locator('.ctp-files').waitFor()
+      assert.deepEqual(await names(page, 'rd'), ['Ведомость по корпусам.pdf', 'РД КЖ лист 1.pdf', 'РД КЖ лист 2.pdf', 'РД КЖ лист 3.pdf'])
+      await page.keyboard.press('Space')
+      await page.waitForFunction(() => !document.querySelector('.ctp-block[data-block="rd"]').open)
+      await openBlock(page, 'docs')
+      assert.deepEqual(await names(page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf'])
 
-      // F5 — на той же подвкладке.
+      // Переход на «Отправку КП» и обратно, затем F5 — раскрытые те же.
+      const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('osp:contractor-package-open:t-part')))
+      assert.deepEqual(await stored(), ['vor', 'docs'])
+      await tab(page, 'offer').click()
+      await tab(page, 'package').click()
+      await page.locator('.ctp-blocks').waitFor()
+      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [true, false, true])
       await page.reload()
-      await page.locator('.ctp-files').waitFor()
-      assert.equal(await page.locator('.tsc-seg [data-sub="docs"]').getAttribute('aria-selected'), 'true')
-      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      await block(page, 'docs').locator('.ctp-files').waitFor()
+      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [true, false, true])
+
+      // Другой тендер — своя память: всё свёрнуто.
+      await page.evaluate(() => window.__standSetScenario('other'))
+      await page.locator('.tsc-crumbs', { hasText: '452' }).waitFor()
+      await block(page, 'vor').locator('summary').waitFor()
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('прежняя ссылка ?sub=rd раскрывает «Рабочую документацию» (и помнит это); неизвестное значение — всё свёрнуто', async () => {
+    const { page, errors, close } = await open('s=participant&view=package&sub=rd')
+    try {
+      await block(page, 'rd').locator('.ctp-files').waitFor()
+      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [false, true, false])
+      // Переключение вкладок убирает sub из адреса, а блок остаётся раскрытым.
+      await tab(page, 'offer').click()
+      await tab(page, 'package').click()
+      assert.equal(new URL(page.url()).searchParams.get('sub'), null)
+      await block(page, 'rd').locator('.ctp-files').waitFor()
+      await page.goto(page.url().replace(/view=package/, 'view=package&sub=мусор'))
+      await block(page, 'rd').locator('.ctp-files').waitFor()
+      await block(page, 'rd').locator('summary').click()
+      await page.reload()
+      await page.locator('.ctp-blocks').waitFor()
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 0, 'свёрнутый и неизвестный sub не раскрываются')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -139,7 +197,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await offer.getAttribute('title'), 'Доступно после заявки на участие')
       assert.equal(await text(offer.locator('small')), 'после заявки')
       assert.equal(await activeTab(page), 'package')
-      assert.equal(await page.locator('.tsc-seg').count(), 0, 'без заявки подвкладок и файлов нет')
+      assert.equal(await page.locator('.ctp-block').count(), 0, 'без заявки блоков и файлов нет')
       assert.equal(await page.locator('.ctp-files').count(), 0)
       assert.match(await text(page.locator('[data-note="join"]')), /Файлы тендера откроются после заявки на участие\. Чтобы расценить ВОР и отправить КП, нажмите «Участвовать и расценить»/)
       assert.equal(await text(tab(page, 'package').locator('small')), 'файлы — после заявки')
@@ -160,15 +218,15 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(view(page), 'offer')
       assert.equal(await text(page.locator('.tsc-head [data-chip]')), 'Участник')
       assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0, 'кнопка исчезает после заявки')
-      assert.match(await text(page.locator('[data-note="offer"]')), /^Что дальше: расцените ведомости/)
+      assert.equal(await text(page.locator('[data-note="offer"]')), 'Что дальше: расцените ведомости и заполните анкету в «Моей компании» до окончания приёма КП. Цены сохраняются сразу.')
       assert.equal(await page.locator('[data-note="offer"].is-warn').count(), 0, 'жёлтой плашки о заявке нет')
       assert.deepEqual(await page.evaluate(() => window.__tenderChanges), [{ access: 'pending' }], 'страница узнаёт о заявке')
       await concreteRow(page).waitFor({ timeout: 60000 })
       assert.equal(await page.getByRole('button', { name: 'Отказаться от участия' }).count(), 0, 'заявку отказом не отзывают')
-      // Заявка открыла и файлы тендера: подвкладки пакета со счётчиками.
+      // Заявка открыла и файлы тендера: блоки пакета с числом файлов.
       await tab(page, 'package').click()
-      await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').waitFor()
-      assert.equal(await page.locator('.tsc-seg [data-sub="vor"] .tender-tab-count').textContent(), '2')
+      await block(page, 'vor').locator('summary').waitFor()
+      assert.equal(await text(block(page, 'vor').locator('summary')), 'ВОР · 2 файла')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -178,7 +236,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     try {
       await page.locator('.bid-ws').waitFor({ timeout: 60000 })
       assert.equal(await activeTab(page), 'offer')
-      assert.equal(await page.locator('.tsc-seg').count(), 0, 'у «Отправки КП» подвкладок нет')
+      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок нет')
       await page.reload()
       await page.locator('.bid-ws').waitFor({ timeout: 60000 })
       assert.equal(await activeTab(page), 'offer')
@@ -300,65 +358,91 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('анкета: ответ, который записывается во время смены вкладки, не теряется', async () => {
+  // Анкета — в «Моей компании» (решение 24.12.2026 № 9): туда ведёт ссылка расценки «Анкета: не заполнено …», обратно —
+  // «Вернуться к тендеру № N»; поля этого тендера — в блоке «Для тендера № N».
+  const anketaLink = (page) => page.locator('.kp-anketa')
+  const visitField = (page) => page.locator('textarea#bid-f-f-visit')
+  const formRow = (page, label = 'Информация о посещении') => page.locator('.cab-org-form .cab-org-row', { hasText: label })
+  const formNote = (page) => page.locator('.cab-org .cab-note.is-warn')
+  const savedVisit = (page) => page.evaluate(() => window.__fakeDb.tender_bid_forms.find((f) => f.tender_id === 't-part').answers['f-visit']?.value)
+  const openAnketa = async (page) => {
+    await anketaLink(page).click()
+    await visitField(page).waitFor({ timeout: 60000 })
+  }
+  const backToTender = async (page) => {
+    await page.getByRole('link', { name: /^← Вернуться к тендеру № / }).click()
+    await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+  }
+
+  it('анкета: ответ, который записывается во время ухода в тендер, не теряется и при возврате читается после записи', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      assert.equal(await text(page.locator('#cab-org-tender')), 'Для тендера № 451 · ЖК «Северный квартал»')
+      const field = visitField(page)
       await page.evaluate(() => { window.__hold = { bid_form_save: new Promise((resolve) => { window.__release = resolve }) } })
       await field.fill('Объект посетили 12.12')
       await field.blur()
       await waitCalls(page, 'bid_form_save', 1)
-      await tab(page, 'package').click()
+      await backToTender(page)
+      assert.equal(view(page), 'offer')
+      // Кнопкой «назад» — снова в анкету, пока запись идёт: анкета читается после записи, прежний пустой ответ не показывается.
+      await page.goBack()
+      await page.locator('.cab-org .cab-state', { hasText: 'Загрузка анкеты' }).waitFor()
+      assert.equal(await field.count(), 0)
+      assert.equal(await savedVisit(page), undefined, 'в базе ответа ещё нет')
       await page.evaluate(() => window.__release())
-      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'])
-      await tab(page, 'offer').click()
+      await field.waitFor()
       assert.equal(await field.inputValue(), 'Объект посетили 12.12')
-      await page.locator('.bid-form-row', { hasText: 'Информация о посещении' }).locator('.bid-form-state.is-saved').waitFor()
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
+      assert.equal(await savedVisit(page), 'Объект посетили 12.12')
+      assert.equal((await calls(page, 'bid_form_save')).length, 1)
+      // Расценка видит записанный ответ: незаполненным осталось одно поле.
+      await backToTender(page)
+      await page.getByRole('link', { name: 'Анкета: не заполнено 1 поле — заполнить в «Моей компании»' }).waitFor()
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('анкета: отказ сервера — ответ остаётся, панель не закрывается вместе с подвкладкой, запись повторяется (по потере фокуса и по «Повторить»)', async () => {
+  it('анкета: отказ сервера — ответ остаётся, запись повторяется (по потере фокуса и по «Повторить»); уход в тендер дописывает несохранённое', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       await openOffer(page)
-      const formTab = page.locator('.bid-tab', { hasText: 'Анкета' })
-      await formTab.click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 2, code: '42501', message: 'Нет доступа к анкете' } } })
       await field.fill('Объект посетили 12.12')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      await row.locator('.bid-form-state.is-error').waitFor()
-      assert.match(await text(row.locator('.bid-form-state')), /не сохранено/)
-      assert.match(await text(page.locator('.bid-form .bid-note.is-warn')), /Нет доступа к анкете/)
-
-      // Уход на другую подвкладку расценки и в «Тендерный пакет»: панель остаётся смонтированной (скрытой), вкладка помечена «!».
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).click()
-      assert.equal(await formTab.locator('.bid-tab-warn').getAttribute('title'), 'Часть ответов анкеты не записалась')
-      await tab(page, 'package').click()
-      await tab(page, 'offer').click()
-      assert.equal(await page.locator('.bid-form').count(), 1)
+      const row = formRow(page)
+      await row.locator('.cab-org-state.is-error').waitFor()
+      assert.match(await text(row.locator('.cab-org-state')), /не сохранено/)
+      assert.match(await text(formNote(page)), /Нет доступа к анкете/)
       assert.equal(await field.inputValue(), 'Объект посетили 12.12', 'ответ на месте')
-      await formTab.click()
-      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка ещё видна')
 
-      // 1) Потеря фокуса без правки повторяет запись (раньше — только у «изменённого» поля): вторая попытка тоже отказана.
+      // 1) Потеря фокуса без правки повторяет запись (не только у «изменённого» поля): вторая попытка тоже отказана.
       await field.focus()
       await field.blur()
       await waitCalls(page, 'bid_form_save', 2)
-      await row.locator('.bid-form-state.is-error').waitFor()
+      await row.locator('.cab-org-state.is-error').waitFor()
       // 2) «Повторить» — третья попытка проходит.
-      await page.locator('.bid-form .bid-note.is-warn').getByRole('button', { name: 'Повторить' }).click()
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await formNote(page).getByRole('button', { name: 'Повторить' }).click()
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_form_save')).length, 3)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
-      assert.equal(await formTab.locator('.bid-tab-warn').count(), 0, 'отметка снимается (ставка НДС у № 451 указана)')
+      assert.equal(await savedVisit(page), 'Объект посетили 12.12')
+      assert.equal(await formNote(page).count(), 0)
+
+      // 3) Отказ и сразу уход в тендер: блок при закрытии пишет несохранённое ещё раз — ввод не пропадает.
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 1, code: '42501', message: 'Нет доступа к анкете' } } })
+      await field.fill('Объект посетили 13.12')
+      await field.blur()
+      await row.locator('.cab-org-state.is-error').waitFor()
+      await backToTender(page)
+      await waitCalls(page, 'bid_form_save', 5)
+      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit']?.value === 'Объект посетили 13.12')
+      await page.goBack()
+      await field.waitFor()
+      assert.equal(await field.inputValue(), 'Объект посетили 13.12')
+      assert.equal((await calls(page, 'bid_form_save')).length, 5)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -367,21 +451,20 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     const { page, errors, close } = await open('s=participant', { clock: true })
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       // Шесть отказов подряд (первая запись и пять автоповторов), седьмая попытка — по кнопке — проходит.
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 6, message: 'Failed to fetch' } } })
       await field.fill('Ответ после сбоя')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      const note = page.locator('.bid-form .bid-note.is-warn')
+      const row = formRow(page)
+      const note = formNote(page)
       const saves = async () => (await calls(page, 'bid_form_save')).length
       // n-й отказ получен и показан (плашка и состояние поля), повтор по таймеру назначен.
       const refused = async (n) => {
         await page.waitForFunction((k) => (window.__refused || []).length >= k, n)
         await page.waitForTimeout(200)
-        await row.locator('.bid-form-state.is-error').waitFor()
+        await row.locator('.cab-org-state.is-error').waitFor()
         await note.waitFor()
       }
       // Время страницы идёт вперёд: до паузы повтора нет, после неё — ровно один.
@@ -404,13 +487,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await note.getAttribute('role'), 'status')
       // Автоповторов больше нет: сколько бы времени ни прошло.
       await notYet(10 * 60 * 1000, 6)
-      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка остаётся на виду')
-      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).locator('.bid-tab-warn').count(), 1, 'вкладка помечена')
+      assert.equal(await row.locator('.cab-org-state.is-error').count(), 1, 'ошибка остаётся на виду')
       // «Повторить» — работает и после последнего автоповтора.
       await note.getByRole('button', { name: 'Повторить' }).click()
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal(await saves(), 7)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.equal(await savedVisit(page), 'Ответ после сбоя')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -419,19 +501,56 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     const { page, errors, close } = await open('s=participant', { clock: true })
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 1, message: 'Failed to fetch' } } })
       await field.fill('Ответ после сбоя')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      await row.locator('.bid-form-state.is-error').waitFor()
+      const row = formRow(page)
+      await row.locator('.cab-org-state.is-error').waitFor()
       await page.waitForTimeout(200)
       await page.clock.fastForward(3500)
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_form_save')).length, 2)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.equal(await savedVisit(page), 'Ответ после сбоя')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: отметка у расценки — сколько полей пусто; «Подставить» ответы прошлой анкеты заполняет блок, и отметка снимается', async () => {
+    const { page, errors, close } = await open('s=other') // № 452: анкета по этому тендеру ещё не заполнялась
+    try {
+      // Прошлая анкета — до открытия расценки: выборки стенда кэшируются.
+      await page.evaluate(() => window.__fakeDb.tender_bid_forms.push({
+        id: 'form-prev', tender_id: 't-done', counterparty_id: 'cp-alpha', updated_at: '2026-11-20T10:00:00Z',
+        answers: {
+          'f-name': { label: 'Наименование контрагента', value: 'ООО Альфа' },
+          'f-vat': { label: 'Ставка НДС', value: '7 %' },
+          'f-visit': { label: 'Информация о посещении объекта', value: 'Были на объекте 10.11' },
+        },
+      }))
+      await openOffer(page)
+      assert.equal(await text(anketaLink(page)), '! Анкета: не заполнено 3 поля — заполнить в «Моей компании»')
+      await page.locator('.kp-confirm[title*="анкета — не заполнено 3 поля"]').first().waitFor()
+      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).count(), 0, 'вкладки «Анкета» в расценке нет')
+
+      await openAnketa(page)
+      const fill = page.getByRole('button', { name: 'Подставить ответы из прошлой анкеты' })
+      await fill.click()
+      await formRow(page).locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal(await visitField(page).inputValue(), 'Были на объекте 10.11')
+      assert.equal(await page.locator('select#bid-f-f-vat').inputValue(), '7 %')
+      assert.equal(await fill.count(), 0, 'после подстановки кнопки нет')
+      const saved = await calls(page, 'bid_form_save')
+      assert.equal(saved.length, 1)
+      assert.equal(saved[0].p_tender, 't-other')
+      assert.deepEqual(saved[0].answers, { 'f-name': 'ООО Альфа', 'f-vat': '7 %', 'f-visit': 'Были на объекте 10.11' })
+
+      await backToTender(page)
+      // Анкета прочитана (остались только цены) — отметки больше нет.
+      await page.locator('.kp-confirm[title^="Осталось: без цены"]').first().waitFor({ timeout: 60000 })
+      assert.doesNotMatch(await page.locator('.kp-confirm').first().getAttribute('title'), /анкета/)
+      assert.equal(await anketaLink(page).count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -559,14 +678,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   it('нет предпросмотров: в пакете у файла только «Скачать», ни веса, ни окна; счёт снабжения в расценке открывается окном', async () => {
     const { page, context, errors, close } = await open('s=participant&supply=1&supplyTaken=1')
     try {
-      await page.locator('.ctp-files').waitFor()
       for (const sub of ['vor', 'rd', 'docs']) {
-        await page.locator(`.tsc-seg [data-sub="${sub}"]`).click()
-        await page.locator('.ctp-files').waitFor()
+        await openBlock(page, sub)
         const pane = await text(page.locator('.tsc-panel'))
         assert.doesNotMatch(pane, /Открыть|Просмотр|Предпросмотр|\d\s?(КБ|МБ|Б)\b|\d+[.,]\d+\s?МБ/, `в «${sub}» есть предпросмотр или вес файла`)
         assert.equal(await page.getByRole('button', { name: /Открыть|Просмотр|Предпросмотр/ }).count(), 0)
-        for (const name of await page.locator('.ctp-fname-text').all()) {
+        for (const name of await block(page, sub).locator('.ctp-fname-text').all()) {
           await name.click()
           assert.equal(await page.locator('[role="dialog"], .s3-doc-modal, .s3-doc-preview-overlay').count(), 0, 'щелчок по имени файла окна не открывает')
         }
@@ -589,14 +706,14 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   it('скачивание — downloadS3File: файл сохраняется со своим именем, новых вкладок и window.open нет', async () => {
     const { page, context, errors, close } = await open('s=participant')
     try {
-      await page.locator('.ctp-files').waitFor()
+      await openBlock(page, 'vor')
       const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «ВОР Корпус 2.xlsx»' }).click()])
       assert.equal(saved.suggestedFilename(), 'ВОР Корпус 2.xlsx')
       const presign = await page.evaluate(() => window.__fakeLastPresign)
       assert.equal(presign.download, true, 'ссылка на скачивание, а не на просмотр')
       assert.equal(presign.file_name, 'ВОР Корпус 2.xlsx')
       assert.match(presign.s3_key, /^tenders\/t-part\/.*ВОР Корпус 2\.xlsx$/)
-      await page.locator('.tsc-seg [data-sub="docs"]').click()
+      await openBlock(page, 'docs')
       const [pdf] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Техническое задание.pdf»' }).click()])
       assert.equal(pdf.suggestedFilename(), 'Техническое задание.pdf')
       assert.equal(await page.evaluate(() => window.__opened), 0, 'window.open не вызывался')
@@ -609,7 +726,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   it('скачивание не удалось — сообщение в пакете, а не окно alert', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
-      await page.locator('.ctp-files').waitFor()
+      await openBlock(page, 'vor')
       await page.evaluate(() => { window.__fakeRemoteFiles = 'missing' })
       await page.getByRole('button', { name: 'Скачать «ВОР Корпус 1.xlsx»' }).click()
       const note = page.locator('.ctp-note.is-warn[role="alert"]')
@@ -619,12 +736,272 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('учётка с регистрации: в пакете только файлы ВОР отдельным маршрутом, документов s3_documents нет, расценка читает ведомости службы', async () => {
+  it('шаблон договора подряда: последней строкой «Документов», скачивается маршрутом со своим именем; сводка считает его', async () => {
+    const { page, errors, close } = await open('s=participant&template=1')
+    try {
+      await block(page, 'docs').locator('summary').waitFor()
+      await page.waitForFunction(() => document.querySelector('.ctp-block[data-block="docs"] .ctp-block-count')?.textContent.includes('3'))
+      assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · РД 4 · документов 3$/)
+      await openBlock(page, 'docs')
+      assert.deepEqual(await names(page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf', 'Шаблон договора подряда.docx'])
+      const row = block(page, 'docs').locator('tbody tr').last()
+      assert.equal(await row.locator('.ctp-ext').textContent(), 'DOCX', 'вид — как у остальных файлов')
+      assert.deepEqual(await page.evaluate(() => window.__templateCalls), [{ tender_id: 't-part', meta: true }], 'список — без ссылки')
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      assert.deepEqual((await page.evaluate(() => window.__templateCalls)).at(-1), { tender_id: 't-part' })
+      assert.ok(await page.evaluate(() => !window.__fakeLastPresign), 'прямой ссылки по ключу файла нет')
+      assert.equal(await page.locator('.ctp-note.is-warn').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('шаблона нет (не прикреплён), заявки нет или отклонена — строки нет; без доступа маршрут не вызывается', async () => {
+    const none = await open('s=participant')
+    try {
+      await openBlock(none.page, 'docs')
+      assert.deepEqual(await names(none.page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      assert.equal((await none.page.evaluate(() => window.__templateCalls)).length, 1)
+      assert.deepEqual(none.errors, [])
+    } finally { await none.close() }
+    for (const query of ['s=open&template=1', 's=rejected&template=1']) {
+      const { page, errors, close } = await open(query)
+      try {
+        await page.locator('[data-note], .ctp-none, .tsc-head [data-chip]').first().waitFor()
+        assert.equal(await page.locator('.ctp-block').count(), 0, query)
+        assert.deepEqual(await page.evaluate(() => window.__templateCalls), [], query)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+  })
+
+  it('учётка с регистрации без ведомостей и с шаблоном: «Документы · 1 файл» (только шаблон), сводка «ВОР 2 · документов 1»', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1&template=1')
+    try {
+      await openBlock(page, 'docs')
+      assert.equal(await text(block(page, 'docs').locator('summary')), 'Документы · 1 файл')
+      assert.deepEqual(await names(page, 'docs'), ['Шаблон договора подряда.docx'])
+      assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · документов 1$/)
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'), 's3_documents учётке с регистрации не читаются')
+      assert.ok(!(await requestedTables(page)).includes('section_templates'), 'таблица шаблонов подрядчику не читается')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы»: над блоками, ZIP по папкам с шаблоном договора в «Документах», ход «N из M» и итог', async () => {
+    const { page, errors, close } = await open('s=participant&template=1')
+    try {
+      await zipButton(page).waitFor()
+      assert.equal(await text(zipButton(page)), 'Скачать все документы')
+      assert.equal(await zipStatus(page).isVisible(), false, 'до скачивания строки итога не видно')
+      const [bar, first] = await Promise.all([zipButton(page).boundingBox(), page.locator('.ctp-block').first().boundingBox()])
+      assert.ok(bar.y + bar.height <= first.y, 'кнопка над блоками')
+      assert.ok(Math.abs(bar.x + bar.width - (first.x + first.width)) <= 1, 'и прижата вправо')
+      await page.evaluate(() => {
+        const labels = window.__zipLabels = []
+        const button = document.querySelector('.ctp-zip')
+        new MutationObserver(() => labels.push([button.textContent, button.getAttribute('aria-busy')]))
+          .observe(button, { subtree: true, childList: true, characterData: true, attributes: true })
+      })
+      const { name, files } = await downloadZip(page)
+      assert.match(name, /^451 .+ — тендерный пакет\.zip$/)
+      assert.deepEqual(files, [
+        'ВОР/ВОР Корпус 1.xlsx', 'ВОР/ВОР Корпус 2.xlsx',
+        'Документы/График производства работ.pdf', 'Документы/Техническое задание.pdf', 'Документы/Шаблон договора подряда.docx',
+        'Рабочая документация/Ведомость по корпусам.pdf', 'Рабочая документация/РД КЖ лист 1.pdf', 'Рабочая документация/РД КЖ лист 2.pdf',
+        'Рабочая документация/РД КЖ лист 3.pdf',
+      ])
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив скачан: 9 файлов')
+      assert.equal(await zipStatus(page).getAttribute('role'), 'status')
+      const labels = await page.evaluate(() => window.__zipLabels)
+      assert.ok(labels.some(([label, busy]) => /^Собираем архив: \d из 9…/.test(label) && busy === 'true'), JSON.stringify(labels))
+      assert.equal(await text(zipButton(page)), 'Скачать все документы')
+      assert.equal(await zipButton(page).getAttribute('aria-busy'), null)
+      assert.deepEqual((await page.evaluate(() => window.__templateCalls)).map((c) => !!c.meta), [true, false], 'ссылка на шаблон — одна')
+      assert.equal(await page.evaluate(() => window.__opened), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы»: не скачавшийся файл — «Архив неполный» и список внутри архива', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await zipButton(page).waitFor()
+      await page.evaluate(() => {
+        const key = Object.keys(window.__fakeFiles).find((k) => k.startsWith('tenders/t-part/') && k.endsWith('Техническое задание.pdf'))
+        delete window.__fakeFiles[key]
+      })
+      const { files, zip } = await downloadZip(page)
+      assert.ok(files.includes('Не скачано.txt') && !files.includes('Документы/Техническое задание.pdf'), JSON.stringify(files))
+      const list = Buffer.from(zip.file('Не скачано.txt').asUint8Array()).toString('utf8')
+      assert.match(list, /в «Тендерном пакете»:[\s\S]*Документы — Техническое задание\.pdf: \S/)
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив неполный: не скачано 1 из 8')
+      assert.match(await text(zipStatus(page)), /Список — в файле «Не скачано\.txt» внутри архива\./)
+      assert.equal(await zipStatus(page).evaluate((el) => el.classList.contains('is-warn')), true)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы»: больше 500 МБ — сперва вопрос; отказ — ни ссылок, ни архива', async () => {
+    const { page, errors, close } = await open('s=participant&big=1')
+    try {
+      await zipButton(page).waitFor()
+      page.removeAllListeners('dialog')
+      const asked = []
+      page.on('dialog', (d) => { asked.push([d.type(), d.message()]); d.dismiss() })
+      let downloads = 0
+      page.on('download', () => { downloads += 1 })
+      await zipButton(page).click()
+      await page.waitForFunction(() => document.querySelector('.ctp-zip')?.textContent.trim() === 'Скачать все документы')
+      await page.waitForTimeout(200)
+      assert.deepEqual(asked, [['confirm', 'Файлов: 8, общий размер 1600 МБ. Архив собирается в памяти браузера — это займёт время. Скачать?']])
+      assert.equal(downloads, 0)
+      assert.equal(await zipStatus(page).isVisible(), false)
+      assert.equal(await page.evaluate(() => !!window.__fakeLastPresign), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы» у учётки с регистрации: ведомости по id и шаблон — ключей файлов и s3_documents нет', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1&template=1')
+    try {
+      await zipButton(page).waitFor()
+      const { files } = await downloadZip(page)
+      assert.deepEqual(files, ['ВОР/ВОР Корпус 1.xlsx', 'ВОР/ВОР Корпус 2.xlsx', 'Документы/Шаблон договора подряда.docx'])
+      assert.deepEqual((await page.evaluate(() => window.__vorFileCalls)).map((c) => c.file_id).sort(), ['t-part-vor1', 't-part-vor2'])
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'))
+      assert.equal(await page.evaluate(() => !!window.__fakeLastPresign), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('учётка с регистрации: ведомости .xls и .xlsm в архиве — под настоящими именами, одинаковые разведены', async () => {
     const { page, errors, close } = await open('s=participant&selfReg=1')
     try {
-      await page.locator('.ctp-files').waitFor()
-      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок (РД, документы) нет')
-      assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
+      await zipButton(page).waitFor()
+      await page.evaluate(() => { window.__vorNames = { 't-part-vor1': 'ВОР кровля.xls', 't-part-vor2': 'ВОР фасад.xlsm' } })
+      assert.deepEqual((await downloadZip(page)).files, ['ВОР/ВОР кровля.xls', 'ВОР/ВОР фасад.xlsm'])
+      await page.evaluate(() => { window.__vorNames = { 't-part-vor1': 'ВОР.xls', 't-part-vor2': 'ВОР.xls' } })
+      assert.deepEqual((await downloadZip(page)).files, ['ВОР/ВОР (2).xls', 'ВОР/ВОР.xls'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Список не прочитан: ни «ещё не опубликовано», ни архива из одного шаблона, выдающего себя за полный.
+  for (const [name, query, init] of [
+    ['участнику (s3_documents)', 's=participant&template=1', () => { window.__fakeErrors = { s3_documents: { code: 'XX000', message: 'Сбой чтения файлов' } } }],
+    ['учётке с регистрации (bid_positions)', 's=participant&selfReg=1&template=1', () => { window.__fail = { bid_positions: { times: 99, code: 'XX000', message: 'Сбой чтения файлов' } } }],
+  ]) {
+    it(`список файлов не загрузился ${name}: кнопки архива нет, пустые блоки — «не удалось загрузить»`, async () => {
+      const { page, close } = await open(query, { init })
+      try {
+        await page.locator('.ctp-note.is-warn', { hasText: 'Сбой чтения файлов' }).waitFor()
+        await page.waitForFunction(() => document.querySelector('.ctp-block[data-block="docs"] summary'))
+        assert.equal(await zipButton(page).count(), 0)
+        assert.equal(await text(block(page, 'vor')), 'ВОР · не удалось загрузить')
+        assert.equal(await text(block(page, 'docs').locator('summary')), 'Документы · 1 файл')
+        assert.equal(await text(tab(page, 'package').locator('small')), 'файлы не загрузились')
+      } finally { await close() }
+    })
+  }
+
+  for (const status of ['500', '429']) {
+    it(`шаблон договора не прочитался (${status}): пометка, а не «шаблона нет»; архив — «неполный», шаблон в «Не скачано.txt»`, async () => {
+      const { page, errors, close } = await open(`s=participant&template=1&templateFail=99&templateStatus=${status}`)
+      try {
+        await page.locator('[data-note="template"]').waitFor()
+        assert.equal(await text(page.locator('[data-note="template"]')), 'Шаблон договора не загрузился — обновите страницу')
+        await zipButton(page).waitFor()
+        const { files, zip } = await downloadZip(page)
+        assert.ok(files.includes('Не скачано.txt') && !files.some((f) => f.includes('Шаблон')), JSON.stringify(files))
+        assert.match(Buffer.from(zip.file('Не скачано.txt').asUint8Array()).toString('utf8'), /Документы — Шаблон договора подряда: \S/)
+        await zipStatus(page).locator('b').waitFor()
+        assert.equal(await text(zipStatus(page).locator('b')), 'Архив неполный: не скачано 1 из 9')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  it('шаблон не прочитался один раз: «Скачать все документы» спрашивает ещё раз и кладёт его в архив', async () => {
+    const { page, errors, close } = await open('s=participant&template=1&templateFail=1')
+    try {
+      await page.locator('[data-note="template"]').waitFor()
+      const { files } = await downloadZip(page)
+      assert.ok(files.includes('Документы/Шаблон договора подряда.docx') && !files.includes('Не скачано.txt'), JSON.stringify(files))
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив скачан: 9 файлов')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сервер без маршрута шаблона (прежний портал, 404 / 405) — ни строки, ни пометки', async () => {
+    for (const status of ['404', '405']) {
+      const { page, errors, close } = await open(`s=participant&template=1&templateFail=99&templateStatus=${status}`)
+      try {
+        await zipButton(page).waitFor()
+        assert.equal(await page.locator('[data-note="template"]').count(), 0, status)
+        await openBlock(page, 'docs')
+        assert.equal((await names(page, 'docs')).length, 2, status)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+  })
+
+  it('маршрут шаблона не отвечает: через 20 с — пометка, кнопка архива появляется', async () => {
+    const { page, errors, close } = await open('s=participant&template=1&templateFail=99&templateStatus=hang', { clock: true })
+    try {
+      await page.locator('.ctp-block').first().waitFor()
+      await page.waitForFunction(() => window.__templateCalls.length === 1)
+      assert.equal(await zipButton(page).count(), 0, 'пока имя шаблона читается, кнопки нет')
+      await page.clock.fastForward(21000)
+      await page.locator('[data-note="template"]').waitFor()
+      await zipButton(page).waitFor()
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('просмотр «как подрядчик»: шаблон читается путём сотрудника — виден, скачивается и входит в архив; маршрут подрядчика не зовётся', async () => {
+    const { page, errors, close } = await open('s=participant&preview=1')
+    try {
+      await openBlock(page, 'docs')
+      await page.waitForFunction(() => document.querySelectorAll('.ctp-block[data-block="docs"] tbody tr').length === 3)
+      assert.equal((await names(page, 'docs')).at(-1), 'Шаблон договора подряда.docx')
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      const { files } = await downloadZip(page)
+      assert.ok(files.includes('Документы/Шаблон договора подряда.docx') && !files.includes('Не скачано.txt'), JSON.stringify(files))
+      assert.deepEqual(await page.evaluate(() => window.__templateCalls), [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('пустые блоки: «ещё не опубликовано» без раскрытия', async () => {
+    const { page, errors, close } = await open('s=open')
+    try {
+      // Заявка без файлов: у № 741 в базе ничего нет.
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      await tab(page, 'package').click()
+      await page.locator('.ctp-block').first().waitFor()
+      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
+        ['ВОР · ещё не опубликовано', 'Рабочая документация · ещё не опубликовано', 'Документы · ещё не опубликовано'])
+      assert.equal(await page.locator('.ctp-block summary').count(), 0, 'раскрывать нечего')
+      assert.equal(await zipButton(page).count(), 0, 'и скачивать нечего')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('учётка с регистрации: в пакете блоки «ВОР» (отдельным маршрутом) и «Документы», РД нет, s3_documents не читаются, расценка читает ведомости службы', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1')
+    try {
+      await openBlock(page, 'vor')
+      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.dataset.block)), ['vor', 'docs'], 'РД нет')
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 1, 'раскрыт только тот, что раскрыли сами')
+      assert.deepEqual(await names(page, 'vor'), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
       assert.equal(await text(tab(page, 'package').locator('small')), 'ВОР 2')
       assert.ok(!(await requestedTables(page)).includes('s3_documents'), 's3_documents учётке с регистрации не открыты — и не запрашиваются')
       const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «ВОР Корпус 1.xlsx»' }).click()])
@@ -653,7 +1030,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
         try {
           await page.locator('.tsc-tab.active').waitFor()
           if (tabKey === 'offer') await page.locator('.bid-ws').waitFor({ timeout: 60000 })
-          else await page.locator('.ctp-files, .ctp-empty, [data-note]').first().waitFor({ timeout: 30000 })
+          else await page.locator('.ctp-block, .ctp-empty, [data-note]').first().waitFor({ timeout: 30000 })
           assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme)
           assert.equal(await activeTab(page), tabKey)
           const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
@@ -672,6 +1049,11 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
           if (width === 390) {
             const title = await page.locator('.tsc-title h1').boundingBox()
             assert.ok(title.x + title.width <= width, 'заголовок не вылезает за окно')
+          }
+          if (tabKey === 'package' && await page.locator('.ctp-block summary').count()) {
+            await page.locator('.ctp-zip').waitFor()
+            const zip = await page.locator('.ctp-zip').boundingBox()
+            if (width === 390) assert.ok(zip.width > width * 0.7 && zip.height >= 39, `«Скачать все документы» на телефоне — во всю ширину: ${zip.width}×${zip.height}`)
           }
           assert.deepEqual(errors, [])
         } finally { await close() }

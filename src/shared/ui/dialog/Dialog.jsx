@@ -12,7 +12,7 @@ const MODAL = '[aria-modal="true"]'
 /**
  * Модальное окно в `<body>`: `role="dialog"`, `aria-modal`, доступное имя из заголовка, Tab ходит по кругу внутри окна,
  * Escape закрывает (пока не `busy`), фокус после закрытия возвращается тому, кто открыл окно, прокрутка страницы под ним выключена.
- * Клик по подложке окно не закрывает: кнопка закрытия и Escape — единственные пути.
+ * Клик по подложке окно не закрывает (кнопка закрытия и Escape — единственные пути), если не задан `dismissOnBackdrop`.
  * Клавиши обрабатываются, только если событие — внутри этого окна или окно верхнее в слое, а поверх него нет другого модального
  * окна (`aria-modal`, например входа после истёкшей сессии): клавиши чужого окна окно не перехватывает.
  *
@@ -25,13 +25,17 @@ const MODAL = '[aria-modal="true"]'
  * @param {string} [props.closeLabel] Доступное имя кнопки закрытия.
  * @param {'md' | 'wide'} [props.size] Ширина на широком экране: 40rem или 56rem.
  * @param {string} [props.className] Класс хозяина окна на самом окне (для его собственных стилей содержимого).
+ * @param {boolean} [props.dismissOnBackdrop] Клик по подложке закрывает окно (пока не `busy`). Только для окон без ввода:
+ *   случайный щелчок мимо не должен стирать набранное.
  */
-export default function Dialog({ title, onClose, busy = false, footer = null, opener = null, closeLabel = 'Закрыть', size = 'md', className = '', children }) {
+export default function Dialog({ title, onClose, busy = false, footer = null, opener = null, closeLabel = 'Закрыть', size = 'md', className = '', dismissOnBackdrop = false, children }) {
   const titleId = useId()
   const ref = useRef(null)
   const openerRef = useRef(opener || (typeof document !== 'undefined' ? document.activeElement : null))
   const closeRef = useRef(onClose)
   const busyRef = useRef(busy)
+  // Нажатие началось на подложке: выделение текста, отпущенное за окном, его не закрывает.
+  const pressedOutside = useRef(false)
   closeRef.current = onClose
   busyRef.current = busy
 
@@ -93,7 +97,14 @@ export default function Dialog({ title, onClose, busy = false, footer = null, op
   }, [])
 
   return createPortal(
-    <div className="sh-dialog-overlay">
+    <div
+      className="sh-dialog-overlay"
+      onMouseDown={dismissOnBackdrop ? (event) => { pressedOutside.current = event.target === event.currentTarget } : undefined}
+      onClick={dismissOnBackdrop ? (event) => {
+        if (event.target === event.currentTarget && pressedOutside.current && !busy) onClose()
+        pressedOutside.current = false
+      } : undefined}
+    >
       <div
         className={`sh-dialog sh-dialog--${size}${className ? ` ${className}` : ''}`}
         role="dialog"
