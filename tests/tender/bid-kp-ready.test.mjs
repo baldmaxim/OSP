@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { blankFields, fieldsText, kpConfirmArgs, kpGaps, kpHashes, kpKeys, kpMarkText, kpSkippedText, kpView } from '../../src/utils/bidKpReady.js'
+import { blankFields, fieldsText, kpConfirmArgs, kpGaps, kpHashes, kpKeys, kpMarkText, kpSkippedText, KP_STALE_TEXT, kpStaleNotes, kpView } from '../../src/utils/bidKpReady.js'
 import { buildBidView, vorTotals } from '../../src/utils/bidSitePricing.js'
 
 const pos = (kind, name, volume = 1) => ({ kind, key: `${kind}|${name}|шт`, itemKey: name, unitKey: 'шт', name, unit: 'шт', volume })
@@ -78,6 +78,18 @@ describe('Готовность КП', () => {
     assert.equal(view(null, false), 'closed')
     assert.equal(view(null, true, false), 'legacy')
     assert.equal(view(ok, false, false), 'legacy')
+  })
+
+  it('почему «подтвердите снова»: своя правка — прежний текст; обновлённый ВОР или позиции без цены; новые поля анкеты', () => {
+    const base = { reset_at: null, stale_vor: false, stale_form: false }
+    const notes = (state, incomplete = false) => kpStaleNotes({ state: { ...base, ...state }, incomplete })
+    assert.match(KP_STALE_TEXT.vor, /Отдел обновил ВОР — проверьте цены и подтвердите КП снова/)
+    assert.match(KP_STALE_TEXT.form, /В анкете появились новые поля — заполните и подтвердите КП снова/)
+    assert.deepEqual(notes({ reset_at: '2026-10-29T00:00:00Z', stale_vor: true }, true), [KP_STALE_TEXT.edit])
+    assert.deepEqual(notes({ stale_vor: true }), [KP_STALE_TEXT.vor])
+    assert.deepEqual(notes({}, true), [KP_STALE_TEXT.vor])
+    assert.deepEqual(notes({ stale_form: true }), [KP_STALE_TEXT.form])
+    assert.deepEqual(notes({ stale_vor: true, stale_form: true }), [KP_STALE_TEXT.vor, KP_STALE_TEXT.form])
   })
 
   it('подпись для отдела: дата, что устарело, снято правкой, не подтверждали', () => {

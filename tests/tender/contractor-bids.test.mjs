@@ -477,6 +477,22 @@ describe('Ведомости: только актуальная версия', a
     assert.deepEqual(currentVorFiles(vors, [{ file_id: 'k2', current_file_id: 'gone' }]).current.map((v) => v.id), ['old', 'new', 'k2'])
   })
 
+  it('замены цепочкой: «замена» заменила прежнюю и сама получила новую версию — прежняя скрыта, хоть самой «замены» в списке уже нет', () => {
+    // A → B (отметка снабжения), B → C (новая версия): loadTenderFiles убрал B как прежнюю версию C.
+    const list = [{ id: 'a', file_name: 'Прежняя.xlsx' }, { id: 'c', file_name: 'Замена.xlsx' }]
+    const chain = [{ file_id: 'a', current_file_id: 'b' }, { file_id: 'b', current_file_id: 'c' }]
+    const { current, priorOf } = currentVorFiles(list, chain)
+    assert.deepEqual(current.map((v) => v.id), ['c'])
+    assert.deepEqual([priorOf.get('a'), priorOf.get('b')], ['c', 'c'], 'расценка к A и к B — у C')
+    // Конца цепочки в списке нет, а середина есть — прежняя всё равно скрыта, середина остаётся.
+    assert.deepEqual(currentVorFiles([{ id: 'a' }, { id: 'b' }], chain).current.map((v) => v.id), ['b'])
+    // Ни одного заменившего в списке нет — ведомость остаётся.
+    assert.deepEqual(currentVorFiles([{ id: 'a' }], chain).current.map((v) => v.id), ['a'])
+    // Отметки кругом не зацикливают.
+    const loop = [{ file_id: 'b', current_file_id: 'c' }, { file_id: 'c', current_file_id: 'b' }]
+    assert.deepEqual(currentVorFiles([{ id: 'c' }], loop).current.map((v) => v.id), ['c'])
+  })
+
   it('расценка к прежней версии — у новой (по отметке версий, хоть имя другое), в итог не входит; есть своя к новой — прежняя в сиротах', () => {
     const { current, priorOf } = currentVorFiles(vors, [{ file_id: 'old', current_file_id: 'new' }])
     const sum = { v: 1, materials: 10, works: 0, total: 10, items: { material: 1, work: 0 }, priced: { material: 1, work: 0 } }

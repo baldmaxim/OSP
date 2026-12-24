@@ -61,6 +61,21 @@ export function kpView({ state, editable, supported = true, failed = false, inco
   return state ? 'stale' : 'confirm'
 }
 
+// Почему КП надо подтвердить снова (mode 'stale'). Отметку снял сам подрядчик (reset_at) — прежний текст; иначе — что изменилось:
+// ВОР отдела (или прибавились позиции без цены) и (или) поля анкеты.
+export const KP_STALE_TEXT = {
+  edit: 'Цены или анкета изменились после подтверждения — подтвердите КП снова',
+  vor: 'Отдел обновил ВОР — проверьте цены и подтвердите КП снова',
+  form: 'В анкете появились новые поля — заполните и подтвердите КП снова',
+}
+export function kpStaleNotes({ state, incomplete = false }) {
+  if (state?.reset_at) return [KP_STALE_TEXT.edit]
+  const notes = []
+  if (state?.stale_vor || incomplete) notes.push(KP_STALE_TEXT.vor)
+  if (state?.stale_form) notes.push(KP_STALE_TEXT.form)
+  return notes
+}
+
 // Ведомости, не вошедшие в подтверждённое КП: titles — их названия на момент подтверждения.
 export const kpSkippedText = (titles) => (titles || []).map((title) => `Ведомость «${title}» не разобрана и в КП не вошла.`)
 

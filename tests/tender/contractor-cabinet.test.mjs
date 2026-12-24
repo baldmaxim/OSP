@@ -652,10 +652,37 @@ describe('Кабинет подрядчика: расценка на сайте'
       try {
         await joinAndRead(page)
         const summary = page.locator('.bid-vs-wrap')
-        await summary.getByText('изменились после подтверждения').waitFor({ timeout: 30000 })
+        await summary.getByText('Отдел обновил ВОР — проверьте цены и подтвердите КП снова').waitFor({ timeout: 30000 })
+        assert.equal(await summary.getByText('изменились после подтверждения').count(), 0, 'подрядчик ничего не правил')
         assert.equal(await summary.getByText(/КП подтверждено/).count(), 0)
         assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
         assert.equal(await summary.getByRole('button', { name: /заполненное КП/i }).count(), 0)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+    {
+      // База говорит «устарело» по анкете и по ВОР — причины названы.
+      const { page, errors, close } = await open('&formDone=1&kpDone=1')
+      try {
+        await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+        await page.evaluate(() => { window.__fakeKp['t-open'].stale_form = true })
+        await joinAndRead(page)
+        const summary = page.locator('.bid-vs-wrap')
+        await summary.getByText('В анкете появились новые поля — заполните и подтвердите КП снова').waitFor({ timeout: 30000 })
+        assert.equal(await summary.getByText(/Отдел обновил ВОР|изменились после подтверждения/).count(), 0)
+        // Всё расценено и заполнено, а КП надо подтвердить снова — окно открывается само; закрываем.
+        await kpDialog(page).waitFor({ timeout: 15000 })
+        await page.keyboard.press('Escape')
+        await kpDialog(page).waitFor({ state: 'detached' })
+        await page.evaluate(() => { Object.assign(window.__fakeKp['t-open'], { stale_form: false, stale_vor: true }) })
+        await tabCard(page, 'package').click()
+        await goTenders(page)
+        await openTender(page, 857)
+        await openOffer(page)
+        await summary.getByText('Отдел обновил ВОР — проверьте цены и подтвердите КП снова').waitFor({ timeout: 30000 })
+        assert.equal(await summary.getByText('появились новые поля').count(), 0)
         assert.deepEqual(errors, [])
       } finally {
         await close()
@@ -728,6 +755,26 @@ describe('Кабинет подрядчика: расценка на сайте'
       // И ссылка самой подсказки у кнопки.
       await link.click()
       await page.getByRole('heading', { name: /^Для тендера № 857/ }).waitFor()
+      assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('карточка компании не читается: поля из карточки — только чтение, остальные поля о компании заполняются', async () => {
+    const { page, errors, close } = await open('&cardFail=1&formLinks=1')
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      await goCompany(page)
+      const section = page.locator('.cab-section', { has: page.getByRole('heading', { name: 'Для анкеты тендеров' }) })
+      const row = (label) => section.locator('.cab-org-row', { hasText: label })
+      for (const label of ['Наименование контрагента', 'Ставка НДС', 'Ссылка на сайт компании']) {
+        await row(label).getByText('сведения карточки не загрузились').waitFor({ timeout: 30000 })
+        assert.equal(await row(label).locator('input, textarea, select').count(), 0, label)
+      }
+      assert.equal(await section.getByText('в карточке компании не указано').count(), 0)
+      assert.equal(await row('Наличие СРО').locator('textarea').count(), 1, 'поле без связи с карточкой — как раньше')
+      assert.deepEqual(await calls(page, 'bid_company_save'), [])
       assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
     } finally {
       await close()

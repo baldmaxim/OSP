@@ -77,7 +77,7 @@ function ContactPersons({ contacts }) {
 }
 
 // Поля анкеты о компании: ответ из карточки — показ, остальное — правка (сохраняется при уходе из поля, выбор — сразу).
-function CompanyFormFields({ fields, card, answers, canEdit, onAnswers }) {
+function CompanyFormFields({ fields, card, cardFailed = false, answers, canEdit, onAnswers }) {
   const [draft, setDraft] = useState({})
   const [status, setStatus] = useState({})
   const [error, setError] = useState('')
@@ -107,6 +107,8 @@ function CompanyFormFields({ fields, card, answers, canEdit, onAnswers }) {
         {fields.map((f) => {
           const st = companyFieldState(f, card, answers)
           const state = status[f.id]
+          // Карточка не прочиталась — что в ней, неизвестно: ответ «вместо неё» переписал бы анкеты и снял подтверждение КП.
+          const unknown = cardFailed && !!sourceOf(f)
           return (
             <div key={f.id} className={`cab-org-row${!st.value && !st.locked ? ' is-empty' : ''}`}>
               <dt>
@@ -114,10 +116,11 @@ function CompanyFormFields({ fields, card, answers, canEdit, onAnswers }) {
                 {f.hint && <span className="cab-org-hint">{f.hint}</span>}
               </dt>
               <dd>
-                {st.locked || !canEdit ? (
+                {st.locked || !canEdit || unknown ? (
                   <>
                     <span>{st.value || '—'}</span>
                     {st.locked && <span className="cab-org-from">из карточки компании{sourceOf(f) ? ` · ${sourceOf(f).label}` : ''}</span>}
+                    {unknown && <span className="cab-org-from">сведения карточки не загрузились</span>}
                   </>
                 ) : f.kind === 'select' ? (
                   <select className="cab-org-input" value={valueOf(f, st)} aria-label={f.label}
@@ -136,7 +139,7 @@ function CompanyFormFields({ fields, card, answers, canEdit, onAnswers }) {
                   </span>
                 )}
                 {!state && st.cardRaw && <span className="cab-org-from">в карточке: {st.cardRaw} — в анкете такого варианта нет</span>}
-                {!state && !st.cardRaw && sourceOf(f) && canEdit && <span className="cab-org-from">в карточке компании не указано — укажите здесь</span>}
+                {!state && !st.cardRaw && sourceOf(f) && canEdit && !unknown && <span className="cab-org-from">в карточке компании не указано — укажите здесь</span>}
               </dd>
             </div>
           )
@@ -242,7 +245,7 @@ export default function ContractorCompanyTab({
               ? 'Эти поля пока заполняются в анкете каждого тендера.'
               : 'Заполните один раз — ответы сами встанут в анкету каждого тендера (и тех, где вы уже участвуете). Поменять можно здесь.'}
           </p>
-          <CompanyFormFields fields={ownFields} card={card} answers={companyAnswers || {}}
+          <CompanyFormFields fields={ownFields} card={card} cardFailed={!!error} answers={companyAnswers || {}}
             canEdit={companyAnswers !== null} onAnswers={onCompanyAnswers} />
         </section>
       )}

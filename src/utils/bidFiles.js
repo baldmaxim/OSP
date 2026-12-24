@@ -32,14 +32,25 @@ export const summaryIncomplete = (s, kind) => summaryCounted(s) && (s.items?.[ki
 
 // Ведомости, которые видит подрядчик: без заменённых новой версией (миграция 20270114, тендер № 847: «ЗИЛ лот 33 ВОР ЭН» и «… версия 2»).
 // superseded — ответ bid_vor_superseded ([{ file_id, current_file_id }]) или null (функции нет — все файлы, как раньше).
-// Прежний файл скрывается, только если тот, что его заменил, среди файлов тендера: иначе подрядчик остался бы без ведомости.
-// → { current: ведомости, priorOf: Map(id прежней → id той, что её заменила) }.
+// Замены идут цепочкой: снабжение отметило «B заменила A», затем у B вышла версия C — тогда самой B в списке уже нет
+// (loadTenderFiles убирает прежние версии), а A всё равно прежняя. Прежний файл скрывается, только если кто-то из заменивших его
+// по цепочке есть среди файлов тендера: иначе подрядчик остался бы без ведомости. Набор обязан совпасть с базовым
+// (bid_kp_vor_docs) — по нему она сверяет подтверждение КП.
+// → { current: ведомости, priorOf: Map(id прежней → id последней в цепочке из списка) }.
 export function currentVorFiles(vorFiles, superseded) {
   const list = vorFiles || []
   const ids = new Set(list.map((v) => v.id))
-  const priorOf = new Map()
+  const next = new Map()
   for (const r of superseded || []) {
-    if (r?.file_id && r.current_file_id && ids.has(r.current_file_id) && r.file_id !== r.current_file_id) priorOf.set(r.file_id, r.current_file_id)
+    if (r?.file_id && r.current_file_id && r.file_id !== r.current_file_id) next.set(r.file_id, r.current_file_id)
+  }
+  const priorOf = new Map()
+  for (const fileId of next.keys()) {
+    const seen = new Set([fileId]) // отметки, замыкающие круг, не зацикливают обход
+    for (let id = next.get(fileId); id && !seen.has(id); id = next.get(id)) {
+      seen.add(id)
+      if (ids.has(id)) priorOf.set(fileId, id)
+    }
   }
   return { current: list.filter((v) => !priorOf.has(v.id)), priorOf }
 }

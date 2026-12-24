@@ -9,7 +9,7 @@ import {
 import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { effectiveAnswers } from '../../utils/bidFormLinks'
-import { blankFields, fieldsText, kpGaps, kpKeys, kpSkippedText, kpView } from '../../utils/bidKpReady'
+import { blankFields, fieldsText, kpGaps, kpKeys, kpSkippedText, kpStaleNotes, kpView } from '../../utils/bidKpReady'
 import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
 import { ownDbEnabled } from '../../api/db'
 import { rateKey, BID_KIND_LABEL, bidPositions, sameBidPositions } from '../../utils/bidPrice'
@@ -899,9 +899,9 @@ export default function BidWorkspace({
               : ratesState !== 'ok' || formFields === null || !companyReady || kpState === null ? 'Загружаем ваши цены и анкету…'
                 : !okFiles.length ? 'Нет разобранных ведомостей ВОР' : ''
   const full = !waitHint && gaps.ready
-  const kpMode = kpState ? kpView({
-    state: kpState.state, editable: canEdit, supported: kpState.supported, failed: kpState.failed, incomplete: !waitHint && gaps.unpriced > 0,
-  }) : null
+  // Отметка действует, а у позиций нет цены (состав расценки вырос) — тоже «подтвердите снова».
+  const incomplete = !waitHint && gaps.unpriced > 0
+  const kpMode = kpState ? kpView({ state: kpState.state, editable: canEdit, supported: kpState.supported, failed: kpState.failed, incomplete }) : null
   const confirmedText = kpMode === 'confirmed' ? confirmedAtText(kpState.state.confirmed_at) : ''
   const needConfirm = kpMode === 'confirm' || kpMode === 'stale'
   // Ведомости, не вошедшие в КП: до подтверждения — неразобранные на странице, после — записанные при нём.
@@ -1059,9 +1059,9 @@ export default function BidWorkspace({
             busy: confirming, onConfirm: confirm,
           }}
         >
-          {kpMode === 'stale' && (
-            <div className="bid-note is-warn kp-stale" role="status">Цены или анкета изменились после подтверждения — подтвердите КП снова</div>
-          )}
+          {kpMode === 'stale' && kpStaleNotes({ state: kpState.state, incomplete }).map((note) => (
+            <div key={note} className="bid-note is-warn kp-stale" role="status">{note}</div>
+          ))}
           {skippedNotes.map((note, i) => <div key={i} className="bid-note is-warn kp-stale">{note}</div>)}
           {kpError && !dialogOpen && <div className="bid-note is-warn kp-stale" role="alert">{kpError}</div>}
           {tender.participationStatus !== 'declined' && (

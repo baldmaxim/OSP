@@ -23,6 +23,8 @@ import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
 import { kpHashes } from '../../src/utils/bidKpReady.js'
+import { currentVorFiles } from '../../src/utils/bidFiles.js'
+import { withoutOlderVersions } from '../../src/utils/docVersions.js'
 
 const NAME = '20270413_bid_kp_confirm'
 const MIGRATION = path.join(ROOT, 'migration', 'yandex', `${NAME}.sql`)
@@ -39,7 +41,7 @@ const CP = Object.fromEntries(ORGS.map((k, i) => [k, id('b', i + 1)]))
 const USER = Object.fromEntries(ORGS.map((k, i) => [k, id('a', i + 1)]))
 const U = { admin: id('a', 100), staff: id('a', 101), noorg: id('a', 102) }
 const OBJ = id('f', 1)
-const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone', 'seen', 'held', 'skipped', 'locks']
+const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone', 'seen', 'held', 'skipped', 'locks', 'chain']
 const T = Object.fromEntries(TENDERS.map((k, i) => [k, id('c', i + 1)]))
 const F = { term: id('e', 1), vat: id('e', 2), inn: id('e', 3), late: id('e', 4), lateClosed: id('e', 5), afterClose: id('e', 6) }
 
@@ -388,6 +390,29 @@ describe('Подтверждение КП — база Яндекса (слеп�
     assert.equal(confirm('A', 'docs', ['новая версия', 'замена'].map((k) => keyOf(only(k)))), '2|false|false|false')
     assert.equal(sql(`select array_to_string(vor_docs, ',') from public.tender_bid_confirmations where tender_id = '${T.docs}'`)
       .split(',').sort().join(), [cur, next].sort().join())
+  })
+
+  it('замены цепочкой (отметка снабжения, затем версия): набор страницы — тот же, что у базы, подтверждение проходит', () => {
+    const group = id('8', 7)
+    const a = vorFile('chain', { name: 'Прежняя.xlsx', at: "now() - interval '9 days'" })
+    const b = vorFile('chain', { name: 'Замена.xlsx', at: "now() - interval '8 days'", group })
+    sql(`insert into public.tender_supply_sources (tender_id, estimate_name, source, s3_document_id)
+      values ('${T.chain}', 'ВОР', 'vor_file', '${a}')`)
+    sql(`update public.tender_supply_sources set s3_document_id = '${b}' where tender_id = '${T.chain}'`)
+    const c = vorFile('chain', { name: 'Замена.xlsx', at: "now() - interval '7 days'", group })
+    // Страница: список файлов без прежних версий (loadTenderFiles) и отметки замен, как их видит подрядчик.
+    const rows = JSON.parse(sql(`select json_agg(d order by d.created_at) from (select id, file_name, version_group_id, created_at
+      from public.s3_documents where owner_type = 'tender' and owner_id = '${T.chain}') d`))
+    const superseded = as(USER.A, `select coalesce(string_agg(file_id || '>' || current_file_id, ','), '') from public.bid_vor_superseded('${T.chain}')`)
+      .split(',').filter(Boolean).map((pair) => ({ file_id: pair.split('>')[0], current_file_id: pair.split('>')[1] }))
+    const docs = currentVorFiles(withoutOlderVersions(rows), superseded).current.map((f) => f.id)
+    // Кроме цепочки, у тендера — своя «ВОР.xlsx»: в наборе она и конец цепочки, без A и B.
+    assert.equal(docs.length, 2)
+    assert.ok(docs.includes(c) && !docs.includes(a) && !docs.includes(b), docs.join())
+    assert.deepEqual([...docs].sort(), pageOf('chain').docs.sort(), 'тот же набор, что bid_kp_vor_docs')
+    priced('A', 'chain')
+    answered('A', 'chain')
+    assert.equal(confirm('A', 'chain', KEYS, { docs, priced: docs, skipped: [] }), '2|false|false|false')
   })
 
   it('подтверждается только показанное: ведомость добавили или заменили более полной после открытия страницы — отказ', () => {
