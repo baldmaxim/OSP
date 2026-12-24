@@ -420,8 +420,43 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  it('цены снабжения без разрешения: просьба скрыта (решение 24.12.2026 № 6)', async () => {
+    // Открыть «Отправку КП» № 857 и дождаться чтения разрешения и кадра после него — иначе «0 блоков» мог бы значить «ещё не дорисовано».
+    const openSupply = async (query) => {
+      const view = await open(query)
+      const { page } = view
+      await openTender(page, 857)
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => window.__supabaseStats.requests.some((r) => r.table === 'tender_bid_supply_access'))
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      return view
+    }
+    for (const status of ['none', 'requested', 'denied']) {
+      const { page, errors, close } = await openSupply(`&supply=${status}`)
+      try {
+        assert.equal(await page.locator('.bid-supply').count(), 0, status)
+        assert.equal(await page.getByRole('button', { name: /Попросить (разрешение|снова)/ }).count(), 0, status)
+        assert.equal(await page.locator('th', { hasText: 'Цена СУ-10' }).count(), 0, status)
+        assert.equal((await calls(page, 'bid_supply_request')).length, 0, status)
+        assert.equal((await calls(page, 'bid_supply_prices')).length, 0, status)
+        assert.deepEqual(errors, [], status)
+      } finally {
+        await close()
+      }
+    }
+    // Положительный контроль с тем же ожиданием: с включённой просьбой блок на месте.
+    const { page, errors, close } = await openSupply('&supply=requested&supplyRequest=1')
+    try {
+      await page.locator('.bid-supply.is-wait').waitFor({ timeout: 10000 })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('цены снабжения: попросить → ждёт отдела; разрешено — колонка «Цена СУ-10», взять для позиций без цены и заменить свою; цену пишет база', async () => {
-    let { page, errors, close } = await open('&supply=none')
+    let { page, errors, close } = await open('&supply=none&supplyRequest=1')
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
