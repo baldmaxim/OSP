@@ -11,6 +11,7 @@
 //   ?openDocs=1 — у № 741 (без заявки) в базе лежат файлы: проверка, что экран их не читает.
 //   ?template=1 — администратор прикрепил «Шаблон договора подряда»: маршрут /api/fn/bid-contract-template отдаёт его тому, у кого есть
 //     доступ к тендеру (без параметра — «Шаблона нет»). Вызовы — window.__templateCalls.
+//   ?big=1 — у файлов тендеров большие размеры (по 200 МБ): проверка предупреждения перед «Скачать все документы».
 // Журналы: window.__bidCalls (вызовы функций), window.__tenderChanges (onTenderChange), window.__summaries (onSummary), window.__declined.
 // Сбои и задержки (тест ставит их на лету): window.__fail = { bid_rates_save: { times: 1, code: '42501', message: '…' }, bid_form_save: {…} } — первые
 // times вызовов отвечают отказом (window.__refused — имена функций по порядку отказов); window.__hold = { bid_rates_save: промис } — запись ждёт его выполнения.
@@ -110,7 +111,7 @@ const docs = []
 const files = {}
 const addDoc = (tenderId, id, category, name, mime) => {
   const key = `tenders/${tenderId}/${id}-${name}`
-  docs.push({ id, owner_type: 'tender', owner_id: tenderId, doc_category: category, file_name: name, s3_key: key, mime_type: mime, size_bytes: 9000, created_at: '2026-10-20T10:00:00Z' })
+  docs.push({ id, owner_type: 'tender', owner_id: tenderId, doc_category: category, file_name: name, s3_key: key, mime_type: mime, size_bytes: params.get('big') === '1' ? 200 * 1024 * 1024 : 9000, created_at: '2026-10-20T10:00:00Z' })
   files[key] = mime === 'application/pdf' ? pdf(id) : vorBook()
 }
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

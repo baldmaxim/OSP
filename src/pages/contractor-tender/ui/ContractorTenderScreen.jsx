@@ -14,6 +14,7 @@ import {
 } from '../model/contractorTenderModel'
 import { usePackageBlocks, useTenderFiles, useTenderResult } from '../model/useContractorTenderData'
 import PackageBlocks from './PackageBlocks'
+import PackageZipButton from './PackageZipButton'
 import { IconSend } from './icons'
 import '../../../components/Tenders.css'
 import '../../../components/tender-screen/TenderScreen.css'
@@ -201,7 +202,15 @@ function ContractorTenderBody({
       {files.error && <p className="ctp-note is-warn" role="alert">{files.error}</p>}
       {files.downloadError && <p className="ctp-note is-warn" role="alert">{files.downloadError}</p>}
       {hasAccess(access) && (packageBlocks
-        ? <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
+        ? (
+          <>
+            {/* Пока имя шаблона читается, кнопки нет: архив без него был бы неполным молча. */}
+            {!files.templateLoading && packageBlocks.some((block) => block.files.length) && (
+              <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} />
+            )}
+            <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
+          </>
+        )
         : <p className="ctp-empty">Загрузка файлов…</p>)}
       {link && (
         <a className="ctp-pkg-link" href={link} target="_blank" rel="noopener noreferrer">Тендерный пакет целиком (ссылка отдела)</a>

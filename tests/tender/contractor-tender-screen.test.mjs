@@ -7,13 +7,17 @@
 //   • один экземпляр рабочего места на тендер; цены и анкета не теряются при смене вкладки во время записи; отказ сервера → повтор;
 //   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
 //   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
+//   • «Скачать все документы» — ZIP по папкам блоков с шаблоном договора: ход, итог, неполный архив, предупреждение о большом объёме;
 //   • 1280 и 390, обе темы, страница не шире окна.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import PizZipNs from 'pizzip'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
+const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
 
 describe('Экран тендера подрядчика', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
   let stand
@@ -69,6 +73,14 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     await block(page, key).locator('.ctp-files').waitFor()
   }
   const names = (page, key) => block(page, key).locator('.ctp-fname-text').allTextContents()
+  const zipButton = (page) => page.locator('.ctp-zip')
+  const zipStatus = (page) => page.locator('.ctp-zip-status')
+  // Скачивание всего пакета → { name, zip, files: пути внутри архива по алфавиту }.
+  const downloadZip = async (page) => {
+    const [download] = await Promise.all([page.waitForEvent('download'), zipButton(page).click()])
+    const zip = new PizZip(await readFile(await download.path()))
+    return { name: download.suggestedFilename(), zip, files: Object.values(zip.files).filter((f) => !f.dir).map((f) => f.name).sort() }
+  }
 
   it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, свёрнутые блоки с числом файлов, без служебного', async () => {
     const { page, errors, close } = await open('s=participant')
@@ -714,6 +726,95 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
+  it('«Скачать все документы»: над блоками, ZIP по папкам с шаблоном договора в «Документах», ход «N из M» и итог', async () => {
+    const { page, errors, close } = await open('s=participant&template=1')
+    try {
+      await zipButton(page).waitFor()
+      assert.equal(await text(zipButton(page)), 'Скачать все документы')
+      assert.equal(await zipStatus(page).isVisible(), false, 'до скачивания строки итога не видно')
+      const [bar, first] = await Promise.all([zipButton(page).boundingBox(), page.locator('.ctp-block').first().boundingBox()])
+      assert.ok(bar.y + bar.height <= first.y, 'кнопка над блоками')
+      assert.ok(Math.abs(bar.x + bar.width - (first.x + first.width)) <= 1, 'и прижата вправо')
+      await page.evaluate(() => {
+        const labels = window.__zipLabels = []
+        const button = document.querySelector('.ctp-zip')
+        new MutationObserver(() => labels.push([button.textContent, button.getAttribute('aria-busy')]))
+          .observe(button, { subtree: true, childList: true, characterData: true, attributes: true })
+      })
+      const { name, files } = await downloadZip(page)
+      assert.match(name, /^451 .+ — тендерный пакет\.zip$/)
+      assert.deepEqual(files, [
+        'ВОР/ВОР Корпус 1.xlsx', 'ВОР/ВОР Корпус 2.xlsx',
+        'Документы/График производства работ.pdf', 'Документы/Техническое задание.pdf', 'Документы/Шаблон договора подряда.docx',
+        'Рабочая документация/Ведомость по корпусам.pdf', 'Рабочая документация/РД КЖ лист 1.pdf', 'Рабочая документация/РД КЖ лист 2.pdf',
+        'Рабочая документация/РД КЖ лист 3.pdf',
+      ])
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив скачан: 9 файлов')
+      assert.equal(await zipStatus(page).getAttribute('role'), 'status')
+      const labels = await page.evaluate(() => window.__zipLabels)
+      assert.ok(labels.some(([label, busy]) => /^Собираем архив: \d из 9…/.test(label) && busy === 'true'), JSON.stringify(labels))
+      assert.equal(await text(zipButton(page)), 'Скачать все документы')
+      assert.equal(await zipButton(page).getAttribute('aria-busy'), null)
+      assert.deepEqual((await page.evaluate(() => window.__templateCalls)).map((c) => !!c.meta), [true, false], 'ссылка на шаблон — одна')
+      assert.equal(await page.evaluate(() => window.__opened), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы»: не скачавшийся файл — «Архив неполный» и список внутри архива', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      await zipButton(page).waitFor()
+      await page.evaluate(() => {
+        const key = Object.keys(window.__fakeFiles).find((k) => k.startsWith('tenders/t-part/') && k.endsWith('Техническое задание.pdf'))
+        delete window.__fakeFiles[key]
+      })
+      const { files, zip } = await downloadZip(page)
+      assert.ok(files.includes('Не скачано.txt') && !files.includes('Документы/Техническое задание.pdf'), JSON.stringify(files))
+      const list = Buffer.from(zip.file('Не скачано.txt').asUint8Array()).toString('utf8')
+      assert.match(list, /в «Тендерном пакете»:[\s\S]*Документы — Техническое задание\.pdf: \S/)
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив неполный: не скачано 1 из 8')
+      assert.match(await text(zipStatus(page)), /Список — в файле «Не скачано\.txt» внутри архива\./)
+      assert.equal(await zipStatus(page).evaluate((el) => el.classList.contains('is-warn')), true)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы»: больше 500 МБ — сперва вопрос; отказ — ни ссылок, ни архива', async () => {
+    const { page, errors, close } = await open('s=participant&big=1')
+    try {
+      await zipButton(page).waitFor()
+      page.removeAllListeners('dialog')
+      const asked = []
+      page.on('dialog', (d) => { asked.push([d.type(), d.message()]); d.dismiss() })
+      let downloads = 0
+      page.on('download', () => { downloads += 1 })
+      await zipButton(page).click()
+      await page.waitForFunction(() => document.querySelector('.ctp-zip')?.textContent.trim() === 'Скачать все документы')
+      await page.waitForTimeout(200)
+      assert.deepEqual(asked, [['confirm', 'Файлов: 8, общий размер 1600 МБ. Архив собирается в памяти браузера — это займёт время. Скачать?']])
+      assert.equal(downloads, 0)
+      assert.equal(await zipStatus(page).isVisible(), false)
+      assert.equal(await page.evaluate(() => !!window.__fakeLastPresign), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Скачать все документы» у учётки с регистрации: ведомости по id и шаблон — ключей файлов и s3_documents нет', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1&template=1')
+    try {
+      await zipButton(page).waitFor()
+      const { files } = await downloadZip(page)
+      assert.deepEqual(files, ['ВОР/ВОР Корпус 1.xlsx', 'ВОР/ВОР Корпус 2.xlsx', 'Документы/Шаблон договора подряда.docx'])
+      assert.deepEqual((await page.evaluate(() => window.__vorFileCalls)).map((c) => c.file_id).sort(), ['t-part-vor1', 't-part-vor2'])
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'))
+      assert.equal(await page.evaluate(() => !!window.__fakeLastPresign), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('пустые блоки: «ещё не опубликовано» без раскрытия', async () => {
     const { page, errors, close } = await open('s=open')
     try {
@@ -725,6 +826,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
         ['ВОР · ещё не опубликовано', 'Рабочая документация · ещё не опубликовано', 'Документы · ещё не опубликовано'])
       assert.equal(await page.locator('.ctp-block summary').count(), 0, 'раскрывать нечего')
+      assert.equal(await zipButton(page).count(), 0, 'и скачивать нечего')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -783,6 +885,11 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
           if (width === 390) {
             const title = await page.locator('.tsc-title h1').boundingBox()
             assert.ok(title.x + title.width <= width, 'заголовок не вылезает за окно')
+          }
+          if (tabKey === 'package' && await page.locator('.ctp-block summary').count()) {
+            await page.locator('.ctp-zip').waitFor()
+            const zip = await page.locator('.ctp-zip').boundingBox()
+            if (width === 390) assert.ok(zip.width > width * 0.7 && zip.height >= 39, `«Скачать все документы» на телефоне — во всю ширину: ${zip.width}×${zip.height}`)
           }
           assert.deepEqual(errors, [])
         } finally { await close() }

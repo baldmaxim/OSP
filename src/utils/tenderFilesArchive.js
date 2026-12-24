@@ -182,10 +182,11 @@ export async function buildTenderArchive(entries, fetchBytes, {
   let done = 0
 
   const fetchWithRetry = async (entry) => {
-    if (!entry.s3Key) throw new Error('файл не найден в хранилище')
+    // entry.fetch — свой способ получить байты: у файла ВОР учётки с регистрации и у общего шаблона договора ключа нет.
+    if (!entry.s3Key && !entry.fetch) throw new Error('файл не найден в хранилище')
     for (let attempt = 0; ; attempt++) {
       try {
-        return toBytes(await fetchBytes(entry))
+        return toBytes(await (entry.fetch ? entry.fetch() : fetchBytes(entry)))
       } catch (e) {
         if (attempt >= retries) throw e
         await pause(retryDelayMs)
