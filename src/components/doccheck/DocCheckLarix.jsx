@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { db } from '../../api'
-import { safeHttpUrl } from '../../utils/publicTenders'
-import { IconLink } from '../icons/ActionIcons'
+import { IconCheck, IconClose, IconPencil, IconPlus, IconTrash } from '../icons/ActionIcons'
 
 // Блок «Larix» карточки заявки: одна строка со ссылкой, правится прямо здесь (миграция 20270416). Читает и пишет свою колонку
 // сам: без миграции блока нет, остальная карточка работает.
@@ -36,27 +35,42 @@ export default function DocCheckLarix({ requestId, canEdit, refreshKey }) {
     setDraft('')
     setEditing(false)
   }
-  const link = safeHttpUrl(url)
+  const submit = () => { if (!busy && draft.trim()) save(draft.trim()) }
+  // Ссылка кликабельна всегда: без «http(s)://» — дописываем https (другая схема, в том числе javascript:, не исполнится).
+  const href = /^https?:\/\//i.test(url) ? url : `https://${url}`
   const showInput = canEdit && (editing || !url)
 
   return (
     <section className="dc-box dc-larix">
       <h4 className="dc-box-head">Larix</h4>
       {showInput ? (
-        <form className="dc-larix-row" onSubmit={(e) => { e.preventDefault(); if (draft.trim()) save(draft.trim()) }}>
-          <input type="text" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Вставьте ссылку" aria-label="Ссылка Larix" />
-          <button type="submit" className="btn-secondary" disabled={busy || !draft.trim()}>{url ? 'Сохранить' : 'Добавить'}</button>
-          {url && <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setEditing(false); setError('') }}>Отмена</button>}
-        </form>
+        <div className="dc-larix-row">
+          <input type="text" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Вставьте ссылку" aria-label="Ссылка Larix"
+            onKeyDown={(e) => { if (e.key === 'Enter') submit() }} />
+          <button type="button" onClick={submit} className="dc-icon-btn dc-file-btn" disabled={busy || !draft.trim()} title={url ? 'Сохранить' : 'Добавить'} aria-label={url ? 'Сохранить ссылку' : 'Добавить ссылку'}>
+            {url ? <IconCheck size={15} /> : <IconPlus size={15} />}
+          </button>
+          {url && (
+            <button type="button" className="dc-icon-btn dc-file-btn" disabled={busy} title="Отмена" aria-label="Отмена" onClick={() => { setEditing(false); setError('') }}>
+              <IconClose size={15} />
+            </button>
+          )}
+        </div>
       ) : (
         <div className="dc-larix-row">
-          {link ? (
-            <a className="dc-detail-mail dc-larix-link" href={link} target="_blank" rel="noopener noreferrer" title={url}>
-              <IconLink size={14} /><span>{url}</span>
-            </a>
-          ) : <span className="dc-larix-link" title={url}><span>{url}</span></span>}
-          {canEdit && <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDraft(url); setEditing(true) }}>Заменить</button>}
-          {canEdit && <button type="button" className="btn-danger-soft" disabled={busy} onClick={() => save('')}>Удалить</button>}
+          <span className="dc-larix-link">
+            <a href={href} target="_blank" rel="noopener noreferrer" title={url}>{url}</a>
+          </span>
+          {canEdit && (
+            <button type="button" className="dc-icon-btn dc-file-btn" disabled={busy} title="Заменить" aria-label="Заменить ссылку" onClick={() => { setDraft(url); setEditing(true) }}>
+              <IconPencil size={15} />
+            </button>
+          )}
+          {canEdit && (
+            <button type="button" className="dc-icon-btn dc-file-btn dc-file-del" disabled={busy} title="Удалить" aria-label="Удалить ссылку" onClick={() => save('')}>
+              <IconTrash size={15} />
+            </button>
+          )}
         </div>
       )}
       {error && <p className="dc-box-text dc-larix-error" role="alert">{error}</p>}
