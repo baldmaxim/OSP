@@ -28,7 +28,7 @@ import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocu
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
 import {
   compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingFocusList,
-  isMissingSiteAccounts,
+  isMissingSiteAccounts, activeNumberSort, nextNumberSort, shownNumberSort, sortByNumber,
 } from '../utils/counterpartyFilters'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
@@ -37,7 +37,7 @@ import {
   matchesDivisions, mergeDivisions, splitWorkTypes, workTypeDivisionSaveError, workTypesDivisions,
 } from '../utils/workTypeDivisions'
 import { counterpartyFocus, counterpartyFocusAvailable } from '../api/counterpartyFocus'
-import { IconArrowUpRight, IconClose, IconFile, IconFileCheck } from '../components/icons/ActionIcons'
+import { IconArrowUpRight, IconChevronDown, IconClose, IconFile, IconFileCheck } from '../components/icons/ActionIcons'
 import './CounterpartiesPage.css'
 import '../components/GeneralInfo.css'
 
@@ -321,6 +321,8 @@ function CounterpartiesPage() {
   const cpSavingRef = useRef(false)
   // Инкрементальный рендер большого списка: показываем срез, «Показать ещё» наращивает.
   const [visibleCount, setVisibleCount] = useState(RENDER_STEP)
+  // Щелчок по заголовку «№»: { dir, query } (utils/counterpartyFilters.js); null — не щёлкали.
+  const [numberSort, setNumberSort] = useState(null)
 
   // Виды работ (множественный выбор; task 321 — подтягиваются только из справочника)
   const [workTypes, setWorkTypes] = useState([])
@@ -1218,7 +1220,7 @@ function CounterpartiesPage() {
       return status || ''
     }
 
-    // Порядок берём как есть: filteredCounterparties уже отсортирован по «№».
+    // Порядок берём как есть — тот же, что в списке на экране.
     const rows = []
     exportList.forEach((cp) => {
       const baseRow = [
@@ -1514,10 +1516,18 @@ function CounterpartiesPage() {
     () => filterCounterparties(counterparties, filters).sort(compareByNumber(numbersById)),
     [counterparties, filters, numbersById],
   )
-  const { items: filteredCounterparties, fix: searchFix } = useMemo(
+  const { items: foundCounterparties, fix: searchFix } = useMemo(
     () => searchIn(filteredBeforeSearch),
     [searchIn, filteredBeforeSearch],
   )
+  // Запрос из одних знаков список не отбирает и возвращает тот же массив — это не поиск.
+  const searching = foundCounterparties !== filteredBeforeSearch
+  const sortDir = activeNumberSort(numberSort, searching, deferredSearchQuery)
+  const filteredCounterparties = useMemo(
+    () => sortByNumber(foundCounterparties, numbersById, sortDir),
+    [foundCounterparties, numbersById, sortDir],
+  )
+  const shownSort = shownNumberSort(sortDir, searching)
   // Что каждый фильтр предлагает при всех остальных: число на кнопке и в списке подразделений — сколько будет строк после
   // нажатия, в списке видов работ — только те, с которыми что-то останется.
   const facets = useMemo(
@@ -1543,7 +1553,7 @@ function CounterpartiesPage() {
   // При смене вкладки/фильтра/поиска показываем список с начала (лёгкий первый экран).
   useEffect(() => {
     setVisibleCount(RENDER_STEP)
-  }, [activeTab, workTypeFilter, contractFilterOn, siteFilterOn, focusFilterOn, deferredSearchQuery, filterDivisions])
+  }, [activeTab, workTypeFilter, contractFilterOn, siteFilterOn, focusFilterOn, deferredSearchQuery, filterDivisions, sortDir])
 
   const tabCounts = useMemo(() => {
     const counts = { active: 0, blacklist: 0, inactive: 0, deleted: 0 }
@@ -2107,7 +2117,17 @@ function CounterpartiesPage() {
               <table className="compact-table cp-registry-table">
                 <thead>
                   <tr>
-                    <th className="col-num">№</th>
+                    <th className="col-num cp-th-sort" aria-sort={shownSort ? (shownSort === 'asc' ? 'ascending' : 'descending') : 'none'}>
+                      <button
+                        type="button"
+                        className="cp-sort-btn"
+                        title="Сортировать по номеру"
+                        onClick={() => setNumberSort({ dir: nextNumberSort(sortDir, searching), query: deferredSearchQuery })}
+                      >
+                        <span>№</span>
+                        <span className={`cp-sort-mark is-${shownSort ?? 'off'}`}><IconChevronDown size={11} /></span>
+                      </button>
+                    </th>
                     <th className="col-name">Наименование</th>
                     <th className="col-contract" title="Есть заключённые договоры с компанией">Договор</th>
                     {siteShown && <th className="col-site-account" title="Есть регистрация на сайте: действующая учётка кабинета подрядчика">Регистрация</th>}

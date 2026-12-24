@@ -30,8 +30,25 @@ export function counterpartyNumbers(list) {
 }
 
 // Строки реестра на всех вкладках — по «№», от меньшего к большему (05.11.2026, решение пользователя: по названию номера шли
-// вразнобой). numbers — Map из counterpartyNumbers.
-export const compareByNumber = (numbers) => (a, b) => numbers.get(a.id) - numbers.get(b.id) || compareCounterparties(a, b)
+// вразнобой); щелчок по заголовку «№» меняет направление (23.12.2026). numbers — Map из counterpartyNumbers.
+export const compareByNumber = (numbers, dir = 'asc') => {
+  const sign = dir === 'desc' ? -1 : 1
+  return (a, b) => sign * (numbers.get(a.id) - numbers.get(b.id) || compareCounterparties(a, b))
+}
+
+// Порядок по «№», выбранный щелчком: { dir: 'asc' | 'desc', query } — query это запрос в поиске в момент щелчка. Без поиска
+// действует последний выбор; найденное остаётся в порядке поиска (по близости совпадения, точный номер первым), пока по
+// «№» не щёлкнули при этом же запросе. → действующее направление или null (не выбрано).
+export const activeNumberSort = (choice, searching, query) => (choice && (!searching || choice.query === query) ? choice.dir : null)
+
+// → что на экране на самом деле: 'asc' | 'desc' | null (порядок поиска).
+export const shownNumberSort = (sort, searching) => sort ?? (searching ? null : 'asc')
+
+// Щелчок по «№» всегда переставляет строки: из порядка поиска — по возрастанию, дальше — в обратную сторону.
+export const nextNumberSort = (sort, searching) => (shownNumberSort(sort, searching) === 'asc' ? 'desc' : 'asc')
+
+// Найденное поиском — в выбранном порядке. Список не меняется на месте: при пустом запросе это сам отобранный массив.
+export const sortByNumber = (items, numbers, sort) => (sort ? [...items].sort(compareByNumber(numbers, sort)) : items)
 
 // Функции ещё нет (база раньше миграции, шлюз её не знает): фильтра нет, страница работает как раньше.
 export function isMissingSiteAccounts(err) {

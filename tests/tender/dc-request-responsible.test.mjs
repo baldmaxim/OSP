@@ -199,6 +199,82 @@ describe('Заявки на ДС: выбор ответственного', { sk
     } finally { await close() }
   })
 
+  // 24.12.2026 (просьба пользователя): фильтр по ответственному заявки — в заголовке «Объект», с вариантом «Не назначен».
+  const visibleIds = (page) => page.locator('.dcr-table tbody tr').evaluateAll(rows => rows
+    .map(r => (r.textContent.match(/ДС-(d\d)/) || [])[1]).filter(Boolean).sort())
+  const option = (page, text) => panel(page).locator('.fdrop-option', { hasText: text })
+
+  it('фильтр в заголовке «Объект»: человек, «Не назначен», оба сразу; сброс крестиком и «Сбросить»; помнится после обновления', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const all = await visibleIds(page)
+      const unassigned = await page.evaluate(() => window.__fakeDb.dc_requests
+        .filter(r => r.deleted_at == null && !r.responsible_contact_id).map(r => r.id).sort())
+      assert.ok(unassigned.includes('d3') && unassigned.length < all.length, 'на стенде есть и назначенные, и нет')
+      const th = page.locator('.dcr-table thead th', { hasText: 'Объект' })
+      const trigger = th.locator('.fdrop-trigger')
+      assert.equal(await trigger.count(), 1)
+      assert.match(await trigger.getAttribute('title'), /по ответственному за заявку/)
+      assert.equal((await th.innerText()).trim(), 'Объект')
+      assert.equal(await page.locator('.dcr-toolbar .fdrop-trigger', { hasText: 'Все ответственные' }).count(), 0, 'в панели второго такого нет')
+
+      await trigger.click()
+      const options = (await panel(page).locator('.fdrop-option').allInnerTexts()).map(s => s.trim())
+      assert.equal(options[0], `Не назначен (${unassigned.length})`)
+      assert.ok(options.includes('Архипов Антон Михайлович (2)'), options.join(' | '))
+      assert.equal(options.filter(o => o.startsWith('Архипов')).length, 1, 'две строки справочника — один человек')
+
+      await option(page, 'Не назначен').click()
+      assert.deepEqual(await visibleIds(page), unassigned)
+      await option(page, 'Архипов').click()
+      assert.deepEqual(await visibleIds(page), [...unassigned, 'd1', 'd2'].sort())
+      await option(page, 'Не назначен').click()
+      await page.keyboard.press('Escape')
+      assert.deepEqual(await visibleIds(page), ['d1', 'd2'])
+      assert.equal(await th.evaluate(el => el.classList.contains('dcr-th-filtered')), true)
+      assert.match(await th.locator('.dcr-th-sub-chosen').innerText(), /Архипов А\.\s*М\./)
+
+      await th.getByRole('button', { name: 'Сбросить фильтр по ответственному за заявку' }).click()
+      assert.deepEqual(await visibleIds(page), all)
+
+      await trigger.click()
+      await option(page, 'Не назначен').click()
+      await page.keyboard.press('Escape')
+      await page.reload()
+      await page.locator('.dcr-table td.ui-rownum').first().waitFor({ timeout: 120000 })
+      assert.deepEqual(await visibleIds(page), unassigned, 'после обновления страницы')
+      assert.match(await th.locator('.dcr-th-sub-chosen').innerText(), /Не назначен/)
+      await page.locator('.dcr-filter-clear').click()
+      assert.deepEqual(await visibleIds(page), all)
+
+      // Граница столбца рядом со значком: её перетаскивание фильтр не открывает.
+      const icon = await trigger.boundingBox()
+      const grip = await th.locator('.col-resize').boundingBox()
+      assert.ok(icon.x + icon.width <= grip.x, `значок ${icon.x + icon.width}, граница ${grip.x}`)
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(grip.x + 40, grip.y + grip.height / 2, { steps: 4 })
+      await page.mouse.up()
+      assert.equal(await panel(page).count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон: шапки нет — фильтр по ответственному в панели, с «Не назначен»', async () => {
+    const { page, errors, close } = await open('', { width: 390, height: 800 })
+    try {
+      const trigger = page.locator('.dcr-toolbar .fdrop-trigger', { hasText: 'Все ответственные' })
+      assert.equal(await trigger.count(), 1)
+      await trigger.click()
+      await option(page, 'Не назначен').click()
+      await page.keyboard.press('Escape')
+      const cards = await page.locator('.mcard').allInnerTexts()
+      assert.ok(cards.some(t => t.includes('ДС-d3')))
+      assert.ok(!cards.some(t => /ДС-d[12](?!\d)/.test(t)), 'назначенных нет')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('телефон: в карточке — ФИО, ответственного выбирают в форме заявки', async () => {
     const { page, errors, close } = await open('', { width: 390, height: 800 })
     try {

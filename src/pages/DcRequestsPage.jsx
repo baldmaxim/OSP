@@ -716,6 +716,62 @@ function SubStatusChosen({ value, onChange }) {
   )
 }
 
+// Фильтр по ответственному заявки. Ответственный показан в столбце «Объект» — на компьютере (inHeader) фильтр там же, в
+// заголовке (24.12.2026, просьба пользователя): значок человека рядом с названием, выбранное — строкой под ним с крестиком.
+// Название «Объект» — просто текст: фильтр по объекту — в панели. На телефоне шапки нет — фильтр в панели. value — ключи
+// dcResponsibleOf и NO_RESPONSIBLE («Не назначен»); пусто — фильтр не применён.
+function RespFilter({ value, onChange, options, inHeader = false }) {
+  const active = value.length > 0
+  const names = value.map(v => options.find(o => o.value === v)?.name).filter(Boolean)
+  const shown = names.length === 1 ? names[0] : `Ответственных: ${value.length}`
+  const dropdown = (
+    <FilterDropdown
+      className={inHeader ? 'dcr-th-fdrop dcr-th-status-fdrop' : ''}
+      label=""
+      multiple
+      searchable
+      searchPlaceholder="Поиск сотрудника…"
+      allLabel="Все ответственные"
+      icon={inHeader ? null : <IconUser size={15} />}
+      value={value}
+      onChange={onChange}
+      options={options}
+      matchOption={matchPersonOption}
+      triggerTitle={active
+        ? `Фильтр по ответственному за заявку: ${names.join(', ')}`
+        : 'Фильтр по ответственному за заявку: нажмите, чтобы отобрать заявки'}
+      formatTrigger={() => (inHeader
+        ? <IconUser size={12} />
+        : active ? <><span className="ui-sr-only">Ответственный: </span>{shown}</> : 'Все ответственные')}
+    />
+  )
+  if (!inHeader) return dropdown
+  return (
+    <span className="dcr-th-sub dcr-th-sub-plain dcr-th-resp">
+      <span className="dcr-th-sub-line">
+        <span className="dcr-th-sub-title">Объект</span>
+        {dropdown}
+      </span>
+      {active && (
+        <span className="dcr-th-sub-chosen">
+          <span className="dcr-th-sub-who" title={names.join(', ')}>
+            {names.length === 1 && value[0] !== NO_RESPONSIBLE ? <PersonName full={names[0]} /> : shown}
+          </span>
+          <button
+            type="button"
+            className="dcr-th-sub-clear"
+            onClick={() => onChange([])}
+            aria-label="Сбросить фильтр по ответственному за заявку"
+            title="Сбросить фильтр: все ответственные"
+          >
+            <IconClose size={10} />
+          </button>
+        </span>
+      )}
+    </span>
+  )
+}
+
 function DcRequestsPage() {
   const { user, userProfile, canEdit, isAdmin, isSuperAdmin, role, roleLabels, scopedObjectIds } = useRole()
   // Всплывающие списки фильтров и окошко срока рисуются в <body>.
@@ -2146,16 +2202,21 @@ function DcRequestsPage() {
     return SUBMISSION_OPTIONS.map(o => ({ value: o.value, label: `${o.label} (${counts.get(o.value) || 0})` }))
   })()
 
-  // Фильтр ответственных — только те, кто реально назначен хотя бы на одну заявку (пользователь или прежний контакт).
+  // Фильтр ответственных: «Не назначен» — первым, дальше только те, кто реально назначен хотя бы на одну заявку
+  // (пользователь или прежний контакт); число — заявок вкладки без этого фильтра.
   // Сохранённый в браузере выбор, которого больше нет (до 20270313 там были id контактов), не применяется.
   const responsibleFilterOptions = useMemo(() => {
     const byKey = new Map()
+    const counts = new Map()
     for (const r of requests) {
       const resp = dcResponsibleOf(r)
       if (resp.key !== NO_RESPONSIBLE && !byKey.has(resp.key)) byKey.set(resp.key, resp.name)
+      if (isDeletedTab ? r.deleted_at != null : r.deleted_at == null) counts.set(resp.key, (counts.get(resp.key) || 0) + 1)
     }
-    return [...byKey].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label, 'ru'))
-  }, [requests])
+    const people = [...byKey].sort((a, b) => a[1].localeCompare(b[1], 'ru'))
+    return [[NO_RESPONSIBLE, 'Не назначен'], ...people]
+      .map(([value, name]) => ({ value, name, label: `${name} (${counts.get(value) || 0})` }))
+  }, [requests, isDeletedTab])
   const respFilterKeys = new Set(responsibleFilterOptions.map(o => o.value))
   const activeRespFilter = filterResponsibleIds.filter(k => respFilterKeys.has(k))
 
@@ -3098,20 +3159,12 @@ function DcRequestsPage() {
             disabled={counterpartyFilterOptions.length === 0}
           />
         </div>
-        <div className={`dcr-filter-drop${activeRespFilter.length ? ' is-active' : ''}`}>
-          <FilterDropdown
-            label=""
-            multiple
-            searchable
-            searchPlaceholder="Поиск сотрудника…"
-            allLabel="Все ответственные"
-            icon={<IconUser size={15} />}
-            value={activeRespFilter}
-            onChange={setFilterResponsibleIds}
-            options={responsibleFilterOptions}
-            disabled={responsibleFilterOptions.length === 0}
-          />
-        </div>
+        {/* Ответственный за заявку: на компьютере — в заголовке столбца «Объект», на телефоне шапки нет — здесь. */}
+        {isPhone && (
+          <div className={`dcr-filter-drop${activeRespFilter.length ? ' is-active' : ''}`}>
+            <RespFilter value={activeRespFilter} onChange={setFilterResponsibleIds} options={responsibleFilterOptions} />
+          </div>
+        )}
         {/* Подразделение — те же подразделения, что у тендеров (подразделения ВОР). */}
         {linkEnabled && (
           <div className={`dcr-filter-drop${filterDivisions.length ? ' is-active' : ''}`}>
@@ -3329,7 +3382,11 @@ function DcRequestsPage() {
             <thead>
               <tr>
                 <th style={{ textAlign: 'center' }}>№{resizer('num')}</th>
-                <th>Объект{resizer('object')}</th>
+                {/* Под названием объекта — статус и ответственный заявки: фильтр по ответственному здесь же. */}
+                <th className={activeRespFilter.length ? 'dcr-th-filtered' : undefined}>
+                  <RespFilter inHeader value={activeRespFilter} onChange={setFilterResponsibleIds} options={responsibleFilterOptions} />
+                  {resizer('object')}
+                </th>
                 <th>Контрагент{resizer('cp')}</th>
                 <th>{linkEnabled ? 'Договор и № ДС' : '№ ДС'}{resizer(linkEnabled ? 'contract' : 'dsnum')}</th>
                 <th>Описание ДС{resizer('desc')}</th>

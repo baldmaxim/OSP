@@ -290,10 +290,10 @@ describe('Ответственные на стенде: /admin и /dc-requests',
       await page.locator('.dcr-table td.ui-rownum').first().waitFor({ timeout: 120000 })
       await withResponsibleColumns(page)
       assert.deepEqual((await visibleIds(page)).sort(), ['d1', 'd2', 'd3', 'd4', 'd5'], 'id контакта из прежнего вида не применяется')
-      const drop = page.locator('.dcr-filter-drop', { has: page.locator('.fdrop-trigger', { hasText: 'Все ответственные' }) })
-      await drop.locator('.fdrop-trigger').click()
+      // Фильтр — в заголовке столбца «Объект» (24.12.2026), «Не назначен» — первым.
+      await page.locator('.dcr-table thead th', { hasText: 'Объект' }).locator('.fdrop-trigger').click()
       assert.deepEqual((await page.locator('.fdrop-panel .fdrop-option').allTextContents()).map(s => s.trim()),
-        ['Инженерова Ирина Игоревна', 'Юристов Ю. Ю.'])
+        ['Не назначен (1)', 'Инженерова Ирина Игоревна (1)', 'Юристов Ю. Ю. (3)'])
       await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Инженерова' }).click()
       await page.keyboard.press('Escape')
       assert.deepEqual(await visibleIds(page), ['d1'])

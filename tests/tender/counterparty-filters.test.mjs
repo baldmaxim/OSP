@@ -14,7 +14,7 @@ import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   compareByNumber, compareCounterparties, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingFocusList,
-  isMissingSiteAccounts,
+  isMissingSiteAccounts, activeNumberSort, nextNumberSort, shownNumberSort, sortByNumber,
 } from '../../src/utils/counterpartyFilters.js'
 import { counterpartySearchIndex, searchCounterparties } from '../../src/utils/counterpartySearch.js'
 
@@ -58,6 +58,34 @@ describe('Реестр контрагентов: правила номера и 
     assert.equal(order(LIST), 'hgfedcba')
     const legacy = [{ id: '3', name: 'Удалённая', deleted_at: '2026-01-01' }, { id: '1', name: 'Бета' }, { id: '2', name: 'альфа' }]
     assert.equal(order(legacy), '213')
+  })
+
+  it('щелчок по «№»: каждый переставляет строки; при поиске до щелчка — порядок поиска', () => {
+    const numbers = counterpartyNumbers(LIST)
+    const ids = (items) => items.map((c) => c.id).join('')
+    assert.equal(ids([...LIST].sort(compareByNumber(numbers, 'desc'))), 'abcdefgh')
+
+    // Без поиска: не щёлкали — уже по возрастанию, поэтому первый щелчок даёт убывание.
+    assert.equal(shownNumberSort(null, false), 'asc')
+    assert.equal(nextNumberSort(null, false), 'desc')
+    assert.equal(nextNumberSort('desc', false), 'asc')
+    // При поиске: не щёлкали — порядок поиска, первый щелчок — по возрастанию.
+    assert.equal(shownNumberSort(null, true), null)
+    assert.equal(nextNumberSort(null, true), 'asc')
+    assert.equal(nextNumberSort('asc', true), 'desc')
+
+    // Щелчок при поиске действует на свой запрос; без поиска — последний выбор.
+    const choice = { dir: 'desc', query: 'мон' }
+    assert.equal(activeNumberSort(null, false, ''), null)
+    assert.equal(activeNumberSort(choice, true, 'мон'), 'desc')
+    assert.equal(activeNumberSort(choice, true, '97'), null, 'новый запрос — снова порядок поиска')
+    assert.equal(activeNumberSort(choice, false, ''), 'desc')
+
+    const found = [LIST[2], LIST[0], LIST[1]]
+    assert.equal(sortByNumber(found, numbers, null), found, 'без щелчка порядок поиска не трогаем')
+    assert.equal(ids(sortByNumber(found, numbers, 'asc')), 'cba')
+    assert.equal(ids(sortByNumber(found, numbers, 'desc')), 'abc')
+    assert.equal(ids(found), 'cab', 'исходный список не меняется на месте')
   })
 
   it('вкладка: удаление важнее статуса', () => {
@@ -535,6 +563,35 @@ describe('Реестр контрагентов: страница', { skip: !lau
       assert.deepEqual(failed.errors, [])
     } finally {
       await failed.close()
+    }
+  })
+
+  it('щелчок по «№» меняет порядок строк — и без поиска, и в найденном; новый поиск — снова по совпадению', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await waitLoaded(page)
+      const header = page.locator('table.cp-registry-table th.cp-th-sort')
+      const sortBtn = page.getByTitle('Сортировать по номеру')
+      const reversed = (...n) => p(...n).reverse()
+      assert.equal(await header.getAttribute('aria-sort'), 'ascending')
+      await sortBtn.click()
+      await waitNames(page, reversed(1, 2, 3, 4, 5, 6))
+      assert.equal(await header.getAttribute('aria-sort'), 'descending')
+      await contractBtn(page).click()
+      await waitNames(page, reversed(1, 2, 4, 6))
+      await contractBtn(page).click()
+      await page.getByPlaceholder('Поиск...').fill('Подрядчик')
+      await waitNames(page, p(1, 2, 3, 4, 5, 6))
+      assert.equal(await header.getAttribute('aria-sort'), 'none')
+      await sortBtn.click()
+      await page.locator('table.cp-registry-table th.cp-th-sort[aria-sort="ascending"]').waitFor()
+      await sortBtn.click()
+      await waitNames(page, reversed(1, 2, 3, 4, 5, 6))
+      assert.equal(await header.getAttribute('aria-sort'), 'descending')
+      for (const [name, no] of Object.entries(await shown(page))) assert.equal(no, NUMBERS[name], name)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 

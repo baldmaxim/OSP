@@ -3098,6 +3098,11 @@
 .dc-requests-page .fdrop.dcr-th-status-fdrop .fdrop-trigger { padding: 0.125rem; }
 .dc-requests-page .fdrop.dcr-th-status-fdrop.is-active .fdrop-trigger { color: var(--ui-link, var(--primary-color)); }
 .dc-requests-page .fdrop.dcr-th-status-fdrop.is-active .fdrop-value svg { opacity: 1; }
+/* «Объект»: фильтр по ответственному заявки — значок человека у правого края заголовка (24.12.2026). */
+/* Отступ справа — чтобы значок не заходил на границу столбца (.col-resize), за которую тянут. */
+.dc-requests-page .dcr-th-resp { align-items: stretch; padding-right: 0.25rem; }
+.dc-requests-page .dcr-th-resp > .dcr-th-sub-line { display: flex; justify-content: space-between; }
+.dc-requests-page .dcr-th-resp > .dcr-th-sub-chosen { align-self: flex-start; }
 .dc-requests-page .dcr-th-sub-chosen {
   display: inline-flex;
   align-items: center;

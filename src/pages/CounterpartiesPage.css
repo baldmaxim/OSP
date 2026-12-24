@@ -278,6 +278,27 @@
   white-space: nowrap;
 }
 
+/* Заголовок «№» — кнопка сортировки на всю ячейку. Бледная стрелка — идёт порядок поиска, а не номера. */
+.cp-registry-table .cp-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  width: 100%;
+  min-height: 1.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cp-registry-table .cp-sort-btn:hover { color: var(--text-primary); background: var(--hover-bg); }
+.cp-registry-table .cp-sort-mark { display: inline-flex; line-height: 0; }
+.cp-registry-table .cp-sort-mark.is-asc { transform: rotate(180deg); }
+.cp-registry-table .cp-sort-mark.is-off { opacity: 0.35; }
+
 /* Значения этих столбцов по центру — подпись над ними тоже. */
 .compact-table th.col-contract,
 .compact-table th.col-site-account,
