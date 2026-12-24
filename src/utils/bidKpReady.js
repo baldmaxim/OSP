@@ -43,3 +43,12 @@ export function kpView({ state, editable, supported = true }) {
   if (!editable) return 'closed'
   return state ? 'stale' : 'confirm'
 }
+
+// Подпись подтверждения для отдела («Расценки подрядчиков»). mark — строка bid_admin_kp_confirmations; нет строки — «—».
+const shortAt = (value) => new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+export function kpMarkText(mark) {
+  if (!mark) return '—'
+  if (mark.reset_at) return `снято правкой ${shortAt(mark.reset_at)}`
+  const stale = [mark.stale_vor && 'ВОР', mark.stale_form && 'анкета'].filter(Boolean)
+  return `подтверждено ${shortAt(mark.confirmed_at)}${stale.length ? ` · устарело: ${stale.join(', ')}` : ''}`
+}

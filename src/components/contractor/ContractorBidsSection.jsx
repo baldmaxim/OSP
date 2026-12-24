@@ -3,8 +3,9 @@ import { Link } from 'react-router-dom'
 import { useRole } from '../../contexts/RoleContext'
 import {
   loadBidOverview, loadBidRates, loadBidForm, loadFormFields, createFormField, updateFormField, deleteFormField,
-  loadCurrentBidRates, loadAllBidFiles, bidFileUrlAdmin, BIDS_MIGRATION_HINT, BID_TENDER_DONE,
+  loadCurrentBidRates, loadAllBidFiles, bidFileUrlAdmin, loadKpConfirmations, BIDS_MIGRATION_HINT, BID_TENDER_DONE,
 } from '../../services/contractorBids'
+import { kpMarkText } from '../../utils/bidKpReady'
 import { summaryCounted, SUMMARY_ERROR_TEXT } from '../../utils/bidFiles'
 import { downloadSignedFile } from '../FileDownload'
 import { formatAmount } from '../../utils/money'
@@ -21,6 +22,8 @@ import './ContractorBidsSection.css'
 //   • только администратору — «Тендеры и подрядчики» (кто в каком тендере что расценил, суммы, НДС, анкета; подробности и
 //     выгрузка; свои ВОР с расценками, миграция 20270113) и «Поля анкеты» (анкета подрядчика в кабинете): анкеты, файлы и
 //     сводка по-прежнему закрыты правами администратора.
+// Столбец «КП» (миграция 20270413): подтвердил ли подрядчик КП в кабинете — «подтверждено …», «устарело: ВОР / анкета», «снято
+// правкой …»; без функции базы столбца нет.
 
 const fmtDateTime = (v) => {
   if (!v) return '—'
@@ -35,6 +38,15 @@ const PARTICIPATION = {
   proposal_provided: 'Участник · КП',
   accepted_for_work: 'Участник · принят в работу',
   declined: 'Участник · отказался',
+}
+// Подтверждение КП (bid_admin_kp_confirmations): подпись и подсказка с числом позиций. Неактуальное — тоном «ждёт».
+function KpMark({ mark }) {
+  const current = !!mark && !mark.reset_at && !mark.stale_vor && !mark.stale_form
+  return (
+    <span className={mark && !current ? 'cbp-wait' : undefined} title={mark ? `Позиций при подтверждении: ${mark.items}` : undefined}>
+      {kpMarkText(mark)}
+    </span>
+  )
 }
 const REQUEST = { pending: 'Заявка: ждёт решения', accepted: 'Заявка принята', rejected: 'Заявка отклонена' }
 const SOURCE = { manual: 'вручную', import: 'из файла', history: 'из прошлого тендера', supply: 'цена снабжения (с разрешения отдела)' }
@@ -101,14 +113,20 @@ function BidsOverview() {
   const [scope, setScope] = useState('all') // all | open | priced | pending
   const [open, setOpen] = useState(null)
   const [files, setFiles] = useState(() => new Map())
+  const [marks, setMarks] = useState(null) // Map пары → подтверждение КП; null — функции нет, столбца нет
 
   const load = useCallback(async () => {
     setError('')
     try {
       // Файлы ВОР — без миграции 20270113 их нет (null), сводка работает как раньше.
-      const [data, fileRows] = await Promise.all([loadBidOverview(), loadAllBidFiles().catch(() => null)])
+      // Подтверждения КП — так же: сбой или нет функции — без столбца «КП».
+      const [data, fileRows, markRows] = await Promise.all([
+        loadBidOverview(), loadAllBidFiles().catch(() => null),
+        loadKpConfirmations().catch((e) => { console.error('Подтверждения КП:', e); return null }),
+      ])
       if (data === null) { setMissing(true); setRows([]); return }
       setFiles(filesByPair(fileRows))
+      setMarks(markRows ? new Map(markRows.map((m) => [pairKey(m.tender_id, m.counterparty_id), m])) : null)
       setRows(data)
     } catch (e) {
       setError(e.message || String(e))
@@ -172,6 +190,7 @@ function BidsOverview() {
                 <th>Тендер</th>
                 <th>Организация</th>
                 <th>Участие</th>
+                {marks && <th>КП</th>}
                 <th className="num">Материалы</th>
                 <th className="num">Работы</th>
                 <th className="num">Итого, ₽</th>
@@ -195,6 +214,7 @@ function BidsOverview() {
                     {r.counterparty_inn && <span className="cbp-sub">ИНН {r.counterparty_inn}</span>}
                   </td>
                   <td className={r.request_status === 'pending' && !r.invite_status ? 'cbp-wait' : undefined}>{participationText(r)}</td>
+                  {marks && <td className="cbp-date"><KpMark mark={marks.get(pairKey(r.tender_id, r.counterparty_id))} /></td>}
                   <td className="num">{r.materials_priced}<span className="cbp-sub">{money(r.materials_total)}</span></td>
                   <td className="num">{r.works_priced}<span className="cbp-sub">{money(r.works_total)}</span></td>
                   <td className="num cbp-strong">{money(r.total)}</td>
@@ -213,12 +233,15 @@ function BidsOverview() {
           </table>
         </div>
       )}
-      {open && <BidDetail row={open} files={files.get(pairKey(open.tender_id, open.counterparty_id))?.files || []} onClose={() => setOpen(null)} />}
+      {open && (
+        <BidDetail row={open} files={files.get(pairKey(open.tender_id, open.counterparty_id))?.files || []} onClose={() => setOpen(null)}
+          mark={marks ? marks.get(pairKey(open.tender_id, open.counterparty_id)) || null : undefined} />
+      )}
     </>
   )
 }
 
-function BidDetail({ row, files = [], onClose }) {
+function BidDetail({ row, files = [], onClose, mark }) {
   const [rates, setRates] = useState(null)
   const [form, setForm] = useState(null)
   const [kind, setKind] = useState(files.length ? 'files' : 'material')
@@ -259,6 +282,7 @@ function BidDetail({ row, files = [], onClose }) {
             <p className="cbp-muted">
               Материалы: {row.materials_priced} · {money(row.materials_total)} ₽ · Работы: {row.works_priced} · {money(row.works_total)} ₽ ·
               Итого: <b>{money(row.total)} ₽</b> · НДС: {row.vat || 'не указан'}
+              {mark !== undefined && <> · КП: <KpMark mark={mark} /></>}
             </p>
           </div>
           <div className="cbp-drawer-actions">
@@ -517,7 +541,8 @@ function FormFieldsEditor() {
   return (
     <div className="cbp-fields">
       <p className="cbp-muted">
-        Подрядчик видит поля в кабинете, в разделе «Анкета» расценки тендера. Скрытое поле не показывается, а уже данные
+        Подрядчик заполняет поля в кабинете, в «Моей компании»: поля тендера — в разделе «Для тендера», поля о компании — в «Для анкеты
+        тендеров». Скрытое поле не показывается, а уже данные
         ответы на него сохраняются. Переименование не меняет ответов, данных раньше: у них остаётся прежняя подпись.
         Поле «выбор из списка» — как выпадающий список в Excel: подрядчик выбирает один из вариантов. Ставка НДС
         участвует в итогах расценки — её не удалить и не скрыть, варианты можно поправить.

@@ -1,7 +1,7 @@
 // Готовность КП к подтверждению (src/utils/bidKpReady.js): что осталось до 100 %, ключи расценки и вид состояния. Без браузера.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { blankFields, fieldsText, kpGaps, kpKeys, kpView } from '../../src/utils/bidKpReady.js'
+import { blankFields, fieldsText, kpGaps, kpKeys, kpMarkText, kpView } from '../../src/utils/bidKpReady.js'
 import { buildBidView, vorTotals } from '../../src/utils/bidSitePricing.js'
 
 const pos = (kind, name, volume = 1) => ({ kind, key: `${kind}|${name}|шт`, itemKey: name, unitKey: 'шт', name, unit: 'шт', volume })
@@ -65,5 +65,15 @@ describe('Готовность КП', () => {
     assert.equal(view(null, false), 'closed')
     assert.equal(view(null, true, false), 'legacy')
     assert.equal(view(ok, false, false), 'legacy')
+  })
+
+  it('подпись для отдела: дата, что устарело, снято правкой, не подтверждали', () => {
+    const mark = { confirmed_at: '2026-12-24T10:40:00Z', items: 4, reset_at: null, stale_vor: false, stale_form: false }
+    assert.match(kpMarkText(mark), /^подтверждено 24\.12, \d\d:\d\d$/)
+    assert.match(kpMarkText({ ...mark, stale_vor: true }), / · устарело: ВОР$/)
+    assert.match(kpMarkText({ ...mark, stale_vor: true, stale_form: true }), / · устарело: ВОР, анкета$/)
+    assert.match(kpMarkText({ ...mark, reset_at: '2026-12-24T11:05:00Z', stale_vor: true }), /^снято правкой 24\.12, \d\d:\d\d$/)
+    assert.equal(kpMarkText(null), '—')
+    assert.equal(kpMarkText(undefined), '—')
   })
 })

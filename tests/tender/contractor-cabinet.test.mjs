@@ -2512,7 +2512,7 @@ describe('Кабинет подрядчика: расценка на сайте'
   })
 
   it('администратор: реестр расценок → КП → «Актуальные тендеры»: сводка, подробности, позиции, анкета', async () => {
-    const { page, errors, close } = await open('&page=admin')
+    const { page, errors, close } = await open('&page=admin&kpDone=1')
     try {
       const tab = page.getByRole('tab', { name: 'Актуальные тендеры' })
       await tab.waitFor({ timeout: 120000 })
@@ -2525,8 +2525,13 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await row.textContent(), /Заявка: ждёт решения/)
       assert.match(await row.textContent(), /1\s344\s150,00/)
       assert.match(await row.textContent(), /22 %/)
+      // Подтверждение КП (миграция 20270413) — столбцом «КП» и в шапке подробностей.
+      assert.equal(await page.locator('.cbp-table thead th', { hasText: /^КП$/ }).count(), 1)
+      const mark = row.getByTitle('Позиций при подтверждении: 4')
+      assert.match(await text(mark), /^подтверждено 28\.10, \d\d:\d\d$/)
       await row.click()
       const drawer = page.locator('.cbp-drawer')
+      assert.match(await text(drawer.locator('.cbp-drawer-head')), /КП: подтверждено 28\.10/)
       await drawer.locator('tbody tr', { hasText: 'Бетон В25 W8' }).waitFor()
       assert.match(await drawer.locator('tbody tr', { hasText: 'Бетон В25 W8' }).textContent(), /из файла/)
       await drawer.getByRole('button', { name: /Анкета \(1\)/ }).click()
@@ -2556,6 +2561,15 @@ describe('Кабинет подрядчика: расценка на сайте'
     } finally {
       await close()
     }
+    // Функции подтверждений нет (прежний портал) — столбца «КП» нет.
+    const old = await open('&page=admin&kp=none')
+    try {
+      await old.page.locator('.cbp-table tbody tr', { hasText: 'ООО Альфа' }).waitFor({ timeout: 120000 })
+      assert.equal(await old.page.locator('.cbp-table thead th', { hasText: /^КП$/ }).count(), 0)
+      assert.deepEqual(old.errors, [])
+    } finally {
+      await old.close()
+    }
   })
 
   it('сотрудник с правом «Реестр расценок» (не администратор): «Актуальные тендеры» — позиции, без сводки и анкеты', async () => {
@@ -2580,8 +2594,9 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       const row = page.locator('.cbp-table tbody tr', { hasText: 'ООО Альфа' })
       await row.waitFor({ timeout: 120000 })
-      const cells = row.locator('td')
-      assert.match(await cells.nth(6).textContent(), /^1\s*1\s620\s400,00$/, 'ВОР с расценками: 1 файл на 1 620 400,00')
+      // Столбец — по подписи шапки: перед ним может стоять «КП» (есть только с функцией подтверждений).
+      const column = (await page.locator('.cbp-table thead th').allTextContents()).indexOf('ВОР с расценками')
+      assert.match(await row.locator('td').nth(column).textContent(), /^1\s*1\s620\s400,00$/, 'ВОР с расценками: 1 файл на 1 620 400,00')
       await page.locator('.cbp-stats', { hasText: 'по загруженным ВОР' }).waitFor()
       await row.click()
       const drawer = page.locator('.cbp-drawer')
