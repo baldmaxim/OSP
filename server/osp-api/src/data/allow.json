@@ -965,6 +965,14 @@
       "authenticated": [
         "select"
       ]
+    },
+    "tender_proposal_marks": {
+      "authenticated": [
+        "delete",
+        "insert",
+        "select",
+        "update"
+      ]
     }
   },
   "rpc": {
