@@ -107,6 +107,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
       // Решение 18.12.2026 (отмена решения 11.11.2026): файл ВОР — и в «Тендерном пакете» (скачивание), и в «Отправке КП».
       await tabCard(page, 'package').click()
+      await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-fname-text', { hasText: 'ВОР паркинга.xlsx' }).waitFor()
       await tabCard(page, 'offer').click()
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor()
@@ -352,10 +353,10 @@ describe('Кабинет подрядчика: расценка на сайте'
       const reqs = await page.evaluate((n) => window.__supabaseStats.requests.slice(n).map((r) => r.table), before)
       assert.ok(reqs.includes('rpc:bid_positions'))
       assert.equal(await page.locator('.bid-pairs, .bid-files').count(), 0, 'своего ВОР рядом с ведомостью больше нет')
-      // Файлы тендера — в «Тендерном пакете» (решение 18.12.2026): ВОР — и здесь, и в расценке; РД — отдельной подвкладкой.
+      // Файлы тендера — в «Тендерном пакете» (решение 18.12.2026): ВОР — и здесь, и в расценке; РД — отдельным блоком.
       await tabCard(page, 'package').click()
       assert.match(await text(tabCard(page, 'package').locator('small')), /^ВОР 2 · РД 2 · документов 1$/)
-      assert.deepEqual((await page.locator('.ctp-fname-text').allTextContents()).sort(), ['ВОР корпус 2.xlsx', 'ВОР паркинга.xlsx'])
+      assert.deepEqual((await page.locator('.ctp-block[data-block="vor"] .ctp-fname-text').allTextContents()).sort(), ['ВОР корпус 2.xlsx', 'ВОР паркинга.xlsx'])
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1822,10 +1823,11 @@ describe('Кабинет подрядчика: расценка на сайте'
         assert.equal(await text(chip), 'Вы на 2-м месте победитель дешевле на 7 %')
         assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0, 'завершённый тендер заново не подают')
         // Файлы пакета — скачиванием (без предпросмотра): ВОР и документы.
+        await page.locator('.ctp-block[data-block="vor"] summary').click({ timeout: 60000 })
         await page.locator('.ctp-fname-text', { hasText: 'ВОР кровли.xlsx' }).waitFor({ timeout: 60000 })
-        assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР кровли.xlsx'])
-        await page.locator('.tsc-seg [data-sub="docs"]').click()
-        assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['Условия тендера.pdf'])
+        assert.deepEqual(await page.locator('.ctp-block[data-block="vor"] .ctp-fname-text').allTextContents(), ['ВОР кровли.xlsx'])
+        await page.locator('.ctp-block[data-block="docs"] summary').click()
+        assert.deepEqual(await page.locator('.ctp-block[data-block="docs"] .ctp-fname-text').allTextContents(), ['Условия тендера.pdf'])
         assert.equal(await page.locator('.s3-doc-preview').count(), 0, 'предпросмотра документов нет')
         // «Отправка КП» — только чтение: ни отказа, ни загрузки цен.
         await openOffer(page)
@@ -1982,6 +1984,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Завершённый тендер: из реестра — экран, итог по учётке, файлы пакета.
       await openTender(page, 641)
       await page.locator('.tsc-head [data-chip="place"]').waitFor()
+      await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-fname-text', { hasText: 'ВОР кровли.xlsx' }).waitFor()
       assert.equal(await page.locator('[data-note="join"]').count(), 0)
       assert.deepEqual(errors, [])
@@ -2014,6 +2017,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal((await resultCalls(page)).length, 0)
       // Идущий тендер — как у учётки с регистрации: пакет — только файлы ВОР по ведомостям службы, документов s3_documents нет.
       await openTender(page, 905)
+      await page.locator('.ctp-block[data-block="vor"] summary').click({ timeout: 60000 })
       await page.locator('.ctp-fname-text', { hasText: 'ВОР фасада.xlsx' }).waitFor({ timeout: 60000 })
       assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок пакета нет')
       const tables = await page.evaluate(() => [...new Set(window.__supabaseStats.requests.map((r) => r.table))])
