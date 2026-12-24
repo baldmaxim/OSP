@@ -66,7 +66,8 @@ describe('Конфликты отмены: служебные имена → р�
     }
     // Таблицы, которые отмена называет: FK из каталога базы (список — по миграциям) и ссылки без ключа (user_roles, signal_nodes, s3_documents).
     for (const name of ['user_roles', 'signal_nodes', 's3_documents', 'kp_manual_rates', 'supply_registry_rates', 'tender_winners', 'tenders', 'contracts', 'gpr_contracts', 'org_links',
-      'object_gsr_items', 'object_gsr_contractors', 'object_gsr_log', 'tender_work_rates', 'tender_work_position_notes']) {
+      'object_gsr_items', 'object_gsr_contractors', 'object_gsr_log', 'tender_work_rates', 'tender_work_position_notes',
+      'tender_bid_confirmations', 'tender_proposal_marks']) {
       assert.ok(TABLE_LABELS[name], name)
     }
   })
