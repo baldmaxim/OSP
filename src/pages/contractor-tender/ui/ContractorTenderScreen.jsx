@@ -184,7 +184,10 @@ function ContractorTenderBody({
   // Блоки пакета: у учётки с регистрации — без «Рабочей документации» (ей открыты только файлы ВОР).
   const packageBlocks = files.groups
     ? PACKAGE_BLOCKS.filter((key) => !selfRegistered || key !== 'rd')
-      .map((key) => ({ key, files: files.groups[key], loading: key === 'docs' && files.templateLoading }))
+      .map((key) => ({
+        key, files: files.groups[key], loading: key === 'docs' && files.templateLoading,
+        failed: !!files.error || (key === 'docs' && files.templateFailed),
+      }))
     : null
   const renderPackage = () => (
     <>
@@ -201,12 +204,15 @@ function ContractorTenderBody({
       {joinError && <p className="ctp-note is-warn" role="alert">{joinError}</p>}
       {files.error && <p className="ctp-note is-warn" role="alert">{files.error}</p>}
       {files.downloadError && <p className="ctp-note is-warn" role="alert">{files.downloadError}</p>}
+      {hasAccess(access) && files.templateFailed && (
+        <p className="ctp-note is-warn" role="alert" data-note="template">Шаблон договора не загрузился — обновите страницу</p>
+      )}
       {hasAccess(access) && (packageBlocks
         ? (
           <>
-            {/* Пока имя шаблона читается, кнопки нет: архив без него был бы неполным молча. */}
-            {!files.templateLoading && packageBlocks.some((block) => block.files.length) && (
-              <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} />
+            {/* Пока имя шаблона читается или список файлов не прочитан, кнопки нет: архив был бы неполным молча. */}
+            {!files.error && !files.templateLoading && packageBlocks.some((block) => block.files.length) && (
+              <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} templateFailed={files.templateFailed} />
             )}
             <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
           </>
@@ -262,7 +268,7 @@ function ContractorTenderBody({
       key: PACKAGE_TAB,
       title: 'Тендерный пакет',
       icon: <IconDocsStack size={18} />,
-      summary: packageSummary(tender, { counts, selfRegistered }),
+      summary: packageSummary(tender, { counts, selfRegistered, failed: !!files.error }),
       subs: [],
       render: renderPackage,
     },

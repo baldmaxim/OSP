@@ -5,9 +5,10 @@ import { useState } from 'react'
 import { saveAs } from 'file-saver'
 import { ActionButton } from '../../../shared/ui/action-button'
 import { IconDownload } from '../../../components/icons/ActionIcons'
-import { fetchContractTemplateBytes, fetchFileBytes, fetchVorFileBytes } from '../../../services/s3'
+import { fetchContractTemplateFile, fetchContractTemplateInfo, fetchFileBytes, fetchVorFile } from '../../../services/s3'
 import { releaseArchiveTransform } from '../../../utils/estimatReleaseView'
 import { pluralRu } from '../../../utils/tenderScreenModel'
+import { contractTemplateRow, CONTRACT_TEMPLATE_FALLBACK_NAME } from '../model/contractorTenderModel'
 
 // Сборка ZIP (pizzip) — только по нажатию: экран тендера открывается без неё.
 const loadArchive = () => import('../model/packageArchive')
@@ -15,7 +16,20 @@ const loadArchive = () => import('../model/packageArchive')
 // Архив собирается в памяти браузера — о большом объёме предупреждаем заранее.
 const LARGE_ARCHIVE_BYTES = 500 * 1024 * 1024
 
-export default function PackageZipButton({ tenderId, tender, groups }) {
+// Шаблон на экране не прочитался — спрашиваем ещё раз: есть — берём в архив, нет — архив полон и без него, снова сбой — пометка в
+// «Не скачано.txt».
+async function withTemplate(groups, tenderId) {
+  let row
+  try {
+    const info = await fetchContractTemplateInfo(tenderId)
+    row = info && contractTemplateRow(info)
+  } catch (e) {
+    row = contractTemplateRow({ file_name: CONTRACT_TEMPLATE_FALLBACK_NAME }, { unavailable: e?.message || String(e) })
+  }
+  return row ? { ...groups, docs: [...groups.docs, row] } : groups
+}
+
+export default function PackageZipButton({ tenderId, tender, groups, templateFailed = false }) {
   // null — свободна; { done, total } — идёт сборка (total = 0 — ещё готовим список).
   const [progress, setProgress] = useState(null)
   // { tone: 'ok' | 'warn', title, hint } — итог последнего скачивания.
@@ -28,9 +42,10 @@ export default function PackageZipButton({ tenderId, tender, groups }) {
     setProgress({ done: 0, total: 0 })
     try {
       const archive = await loadArchive()
-      const { entries, totalBytes } = archive.planPackageArchive(groups, {
-        fetchVor: fetchVorFileBytes,
-        fetchTemplate: () => fetchContractTemplateBytes(tenderId),
+      const source = templateFailed ? await withTemplate(groups, tenderId) : groups
+      const { entries, totalBytes } = archive.planPackageArchive(source, {
+        fetchVor: fetchVorFile,
+        fetchTemplate: () => fetchContractTemplateFile(tenderId),
       })
       if (totalBytes > LARGE_ARCHIVE_BYTES && !window.confirm(
         `Файлов: ${entries.length}, общий размер ${(totalBytes / 1024 / 1024).toFixed(0)} МБ. `

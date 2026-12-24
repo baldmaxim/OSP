@@ -73,6 +73,31 @@ describe('Скачать все документы пакета: план арх
     assert.equal(zip.file(FAILED_LIST_NAME), null)
   })
 
+  it('настоящее имя из ответа сервера: .xls и .xlsm не становятся .xlsx; совпадения — «(2)», без затирания', async () => {
+    const rows = [{ id: 'a', file_name: 'Кровля.xlsx', viaServer: true }, { id: 'b', file_name: 'Фасад.xlsx', viaServer: true },
+      { id: 'c', file_name: 'Стены.xlsx', viaServer: true }, { id: 'd', file_name: 'Стены 2.xlsx', viaServer: true }]
+    const real = { a: 'Кровля.xls', b: 'Фасад.xlsm', c: 'Стены: этап 1/2.xls', d: "стены этап 1 2.xls" }
+    const { entries } = planPackageArchive({ vor: rows }, { fetchVor: async (id) => ({ bytes: bytesOf(id), name: real[id] }) })
+    const seen = []
+    const { bytes, failed } = await buildTenderArchive(entries, async () => { throw new Error('по ключу не качаем') },
+      { concurrency: 1, transform: (entry) => { seen.push(entry.path); return null } })
+    assert.deepEqual(failed, [])
+    const zip = new PizZip(bytes)
+    assert.deepEqual(Object.values(zip.files).filter((f) => !f.dir).map((f) => f.name),
+      ['ВОР/Кровля.xls', 'ВОР/Фасад.xlsm', 'ВОР/Стены этап 1 2.xls', 'ВОР/стены этап 1 2 (2).xls'])
+    assert.equal(textOf(zip, 'ВОР/стены этап 1 2 (2).xls'), 'd')
+    assert.deepEqual(seen, ['ВОР/Кровля.xls', 'ВОР/Фасад.xlsm', 'ВОР/Стены этап 1 2.xls', 'ВОР/стены этап 1 2 (2).xls'], 'замена файла видит настоящее имя')
+  })
+
+  it('шаблон с ключом (просмотр администратором) идёт по ключу; непрочитанный — в «Не скачано.txt»', async () => {
+    const { entries } = planPackageArchive({ docs: [{ ...template(), contractTemplate: false, s3_key: 'general/tpl.docx' },
+      { ...template('Шаблон договора подряда'), unavailable: 'Сервер не ответил за 20 с' }] }, { fetchTemplate: async () => { throw new Error('не звать') } })
+    const { bytes, added, failed } = await buildTenderArchive(entries, async (entry) => bytesOf(entry.s3Key), { retries: 0 })
+    assert.equal(added, 1)
+    assert.equal(textOf(new PizZip(bytes), 'Документы/Шаблон договора подряда.docx'), 'general/tpl.docx')
+    assert.deepEqual(failed.map((f) => f.error), ['Сервер не ответил за 20 с'])
+  })
+
   it('не скачавшийся файл — в «Не скачано.txt» со своей первой строкой; запись без ключа и без своего способа — пропуск', async () => {
     const { entries } = planPackageArchive({ docs: [doc('ТЗ.pdf'), template(), { id: 'x', file_name: 'Без ключа.pdf' }] },
       { fetchTemplate: async () => { throw new Error('Шаблона нет') } })

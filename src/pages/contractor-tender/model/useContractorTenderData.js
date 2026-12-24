@@ -1,35 +1,47 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadTenderFiles, loadServerPositions, VOR_CATEGORIES } from '../../../services/contractorBids'
 import { fetchContractTemplateInfo } from '../../../services/s3'
+import { fetchContractWorksTemplate } from '../../../services/sectionTemplates'
+import { isWorksTender } from '../../../utils/tenderScreenModel'
 import { fetchTenderResult } from '../../../services/contractorTenderResult'
 import { downloadContractTemplate, downloadS3File, downloadVorFile } from '../../../components/FileDownload'
 import { releaseDownloadTransform, releaseTransformFor } from '../../../utils/estimatReleaseView'
-import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen, readOpenBlocks, writeOpenBlocks, CONTRACT_TEMPLATE_ID } from './contractorTenderModel'
+import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen, readOpenBlocks, writeOpenBlocks, contractTemplateRow, previewSeesTemplate } from './contractorTenderModel'
 
 // Файлы «Тендерного пакета». Читаются, когда у организации есть доступ (участник или заявка, не отклонённая): правило строк
 // s3_documents без доступа ничего не отдаёт, и запрос не нужен. Список — тот же запрос, что у расценки (loadTenderFiles с организацией:
 // сервис отдаёт обоим один ответ). Учётке с регистрации s3_documents не открыты вовсе: её файлы ВОР — по ведомостям службы
 // (bid_positions) и отдельному маршруту скачивания (downloadVorFile), документов и РД у неё нет.
 // Последней строкой «Документов» — общий «Шаблон договора подряда», если его отдаёт маршрут bid-contract-template (тендер на работы, файл
-// прикреплён, доступ есть). В просмотре от имени подрядчика (previewing) маршрут не вызывается: он только для самого подрядчика.
-// → { groups: { vor, rd, docs } | null, counts | null, error, download(файл), downloadError, templateLoading }; groups null — ещё читаются.
+// прикреплён, доступ есть). В просмотре от имени подрядчика (previewing) маршрут не зовётся (он только для самого подрядчика): файл читается
+// путём сотрудника — тем же, что в окне пакета, — и только там, где его отдал бы маршрут.
+// → { groups: { vor, rd, docs } | null, counts | null, error, download(файл), downloadError, templateLoading, templateFailed };
+// groups null — ещё читаются.
 export function useTenderFiles({ tender, contractorId, selfRegistered, previewing = false }) {
   const tenderId = tender.id
   const wanted = hasAccess(tender.access)
   const [state, setState] = useState({ groups: null, error: '' })
   const [downloadError, setDownloadError] = useState('')
-  // undefined — читается, null — шаблона нет.
-  const [template, setTemplate] = useState(undefined)
+  // { row } — строка шаблона или null; loading — читается; failed — не прочитался (это не «нет шаблона»).
+  const [template, setTemplate] = useState({ row: null, loading: true, failed: false })
+  const previewWanted = previewing && isWorksTender(tender) && previewSeesTemplate(tender, { selfRegistered })
 
   useEffect(() => {
-    if (!wanted || previewing) { setTemplate(null); return undefined }
+    if (!wanted || (previewing && !previewWanted)) { setTemplate({ row: null, loading: false, failed: false }); return undefined }
     let cancelled = false
-    setTemplate(undefined)
-    fetchContractTemplateInfo(tenderId).then((info) => {
-      if (!cancelled) setTemplate(info ? { id: CONTRACT_TEMPLATE_ID, file_name: info.file_name, size_bytes: info.size_bytes, contractTemplate: true } : null)
-    })
+    setTemplate({ row: null, loading: true, failed: false })
+    const read = previewing
+      // Ключ файла есть только у сотрудника: скачивается и попадает в архив как обычный файл.
+      ? fetchContractWorksTemplate().then((file) => file && contractTemplateRow(file, { contractTemplate: false, s3_key: file.s3_key }))
+      : fetchContractTemplateInfo(tenderId).then((info) => info && contractTemplateRow(info))
+    read
+      .then((row) => { if (!cancelled) setTemplate({ row: row || null, loading: false, failed: false }) })
+      .catch((e) => {
+        console.warn('Шаблон договора подряда:', e?.message || e)
+        if (!cancelled) setTemplate({ row: null, loading: false, failed: true })
+      })
     return () => { cancelled = true }
-  }, [tenderId, contractorId, wanted, previewing])
+  }, [tenderId, contractorId, wanted, previewing, previewWanted])
 
   useEffect(() => {
     if (!wanted) { setState({ groups: { vor: [], rd: [], docs: [] }, error: '' }); return undefined }
@@ -61,9 +73,9 @@ export function useTenderFiles({ tender, contractorId, selfRegistered, previewin
     }
   }, [tenderId])
 
-  const groups = useMemo(() => (state.groups && template ? { ...state.groups, docs: [...state.groups.docs, template] } : state.groups), [state.groups, template])
+  const groups = useMemo(() => (state.groups && template.row ? { ...state.groups, docs: [...state.groups.docs, template.row] } : state.groups), [state.groups, template.row])
   const counts = useMemo(() => (groups ? fileCounts(groups) : null), [groups])
-  return { groups, counts, error: state.error, download, downloadError, templateLoading: template === undefined }
+  return { groups, counts, error: state.error, download, downloadError, templateLoading: template.loading, templateFailed: template.failed }
 }
 
 // Раскрытые блоки «Тендерного пакета»: всё свёрнуто, кроме раскрытых прежде (память тендера в браузере) и блока из прежней ссылки

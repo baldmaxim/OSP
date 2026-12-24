@@ -7,19 +7,19 @@ const FILE_WORDS = ['файл', 'файла', 'файлов']
 
 // Блоки «Тендерного пакета» (вид — утверждённое превью П2): «ВОР · 2 файла», «Рабочая документация · N файлов», «Документы · N файлов».
 // Все свёрнуты (решения 24.12.2026, В3.1 — и единственный блок учётки с регистрации), раскрытие — <details>/<summary> (с клавиатуры).
-// Пустой блок — только заголовок «ещё не опубликовано», раскрывать нечего. blocks: [{ key, files, loading }]; loading — список ещё
-// читается (файлов пока нет).
+// Пустой блок — только заголовок «ещё не опубликовано», раскрывать нечего. blocks: [{ key, files, loading, failed }]; loading — список ещё
+// читается (файлов пока нет), failed — не прочитался («не удалось загрузить»: это не «не опубликовано»).
 export default function PackageBlocks({ blocks, open, onToggle, onDownload }) {
   return (
     <div className="ctp-blocks">
-      {blocks.map(({ key, files, loading }) => {
+      {blocks.map(({ key, files, loading, failed }) => {
         const title = PACKAGE_BLOCK_TITLES[key]
         if (!files.length) {
           return (
             <div key={key} className="ctp-block is-empty" data-block={key}>
               <div className="ctp-block-head">
                 <span className="ctp-chev" aria-hidden="true" />
-                <span className="ctp-block-title">{title}</span> <span className="ctp-block-count">· {loading ? 'загрузка…' : 'ещё не опубликовано'}</span>
+                <span className="ctp-block-title">{title}</span> <span className="ctp-block-count">· {loading ? 'загрузка…' : failed ? 'не удалось загрузить' : 'ещё не опубликовано'}</span>
               </div>
             </div>
           )

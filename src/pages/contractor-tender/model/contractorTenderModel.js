@@ -84,8 +84,10 @@ const summary = (text) => ({ text, parts: [{ text }] })
 
 // «Тендерный пакет»: с файлами — «ВОР 2 · РД 4 · документов 2»; у учётки с регистрации — «ВОР N», а с шаблоном договора —
 // «ВОР N · документов 1»; без доступа файлов нет.
-export function packageSummary(tender, { counts = null, selfRegistered = false } = {}) {
+export function packageSummary(tender, { counts = null, selfRegistered = false, failed = false } = {}) {
   if (!hasAccess(tender?.access)) return summary(tender?.access === 'rejected' ? 'сведения о тендере' : 'файлы — после заявки')
+  // Список не прочитан — нули в сводке читались бы как «файлов нет».
+  if (failed) return summary('файлы не загрузились')
   if (!counts) return summary('загрузка…')
   if (selfRegistered) return summary(counts.docs ? `ВОР ${counts.vor} · документов ${counts.docs}` : `ВОР ${counts.vor}`)
   return summary(`ВОР ${counts.vor} · РД ${counts.rd} · документов ${counts.docs}`)
@@ -123,6 +125,16 @@ export const fileCounts = (groups) => ({ vor: groups.vor.length, rd: groups.rd.l
 export const PACKAGE_BLOCK_TITLES = { vor: 'ВОР', rd: 'Рабочая документация', docs: 'Документы' }
 // Строка общего «Шаблона договора подряда» среди документов пакета: не строка s3_documents, ключа файла у неё нет.
 export const CONTRACT_TEMPLATE_ID = 'contract-template'
+// info — { file_name, size_bytes } маршрута; extra — ключ файла (просмотр администратором) или причина, почему шаблон не прочитан.
+export const contractTemplateRow = (info, extra = null) => ({
+  id: CONTRACT_TEMPLATE_ID, file_name: info.file_name, size_bytes: info.size_bytes, contractTemplate: true, ...extra,
+})
+// Имя записи в «Не скачано.txt», когда настоящее имя файла так и не узнали.
+export const CONTRACT_TEMPLATE_FALLBACK_NAME = 'Шаблон договора подряда'
+// Просмотр «от имени подрядчика»: кому шаблон отдал бы маршрут (функция bid_contract_template) — участнику или заявке, пока идёт приём;
+// учётке с регистрации — только пока идёт приём.
+export const previewSeesTemplate = (tender, { selfRegistered = false } = {}) => hasAccess(tender?.access)
+  && (isTenderOpen(tender) || (!selfRegistered && tender.access === 'invited'))
 
 // Раскрытые блоки тендера запоминаются в браузере (решение В3.2): при следующем входе раскрыты те же.
 export const packageOpenKey = (tenderId) => `osp:contractor-package-open:${tenderId}`

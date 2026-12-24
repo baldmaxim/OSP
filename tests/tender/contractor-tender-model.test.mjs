@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   isTenderOpen, hasAccess, canOpenOffer, canEditOffer, canJoin, canDecline, offerDisabledReason, headChip, resultChip, packageSummary,
-  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageOpenKey, readOpenBlocks, writeOpenBlocks,
+  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageOpenKey, readOpenBlocks, writeOpenBlocks, previewSeesTemplate,
 } from '../../src/pages/contractor-tender/model/contractorTenderModel.js'
 import { isMissingResultFn, parseTenderResult, TENDER_RESULT_KINDS } from '../../src/utils/tenderResult.js'
 
@@ -202,5 +202,24 @@ describe('Блоки пакета: память раскрытых по тенд
     const broken = { getItem: () => { throw new Error('запрещено') }, setItem: () => { throw new Error('запрещено') } }
     assert.deepEqual(readOpenBlocks(broken, 't1'), [])
     assert.doesNotThrow(() => writeOpenBlocks(broken, 't1', ['vor']))
+  })
+})
+
+describe('Шаблон договора в просмотре «как подрядчик» и сводка при сбое', () => {
+  it('просмотр видит шаблон там, где его отдал бы маршрут: участнику и заявке в идущем тендере, участнику и в закрытом', () => {
+    const see = (access, isOpen, selfRegistered = false) => previewSeesTemplate({ access, isOpen }, { selfRegistered })
+    assert.equal(see('invited', true), true)
+    assert.equal(see('invited', false), true)
+    assert.equal(see('pending', true), true)
+    assert.equal(see('accepted', false), false)
+    assert.equal(see('invited', false, true), false)
+    assert.equal(see('pending', true, true), true)
+    assert.equal(see('rejected', true), false)
+    assert.equal(see(null, true), false)
+  })
+  it('список не прочитан — сводка так и говорит, а не «ВОР 0»', () => {
+    const counts = { vor: 0, rd: 0, docs: 1 }
+    assert.equal(packageSummary({ access: 'invited' }, { counts, failed: true }).text, 'файлы не загрузились')
+    assert.equal(packageSummary({ access: null }, { counts, failed: true }).text, 'файлы — после заявки')
   })
 })

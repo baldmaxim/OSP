@@ -14,7 +14,9 @@ export const PACKAGE_FAILED_HINT = 'В архив не попали файлы �
 export const packageArchiveName = (tender) => archiveBaseName(tender, 'Тендер', { suffix: ' — тендерный пакет' })
 
 // groups — { vor, rd, docs } экрана (useTenderFiles). У файла учётки с регистрации (viaServer) и у общего шаблона (contractTemplate) ключа
-// нет: байты приходят своим способом — fetchVor(id) и fetchTemplate(), права те же, что у скачивания одного файла.
+// нет: файл приходит своим способом — fetchVor(id) и fetchTemplate() → { bytes, name } (name — настоящее имя: у ведомости учётки с
+// регистрации в списке расширение угадано), права те же, что у скачивания одного файла. Шаблон с ключом (просмотр администратором) идёт по
+// ключу; непрочитанный (unavailable) — в «Не скачано.txt», чтобы архив не выглядел полным.
 // totalBytes — сумма известных размеров (у файлов учётки с регистрации размера нет).
 export function planPackageArchive(groups, { fetchVor, fetchTemplate } = {}) {
   const entries = []
@@ -27,7 +29,9 @@ export function planPackageArchive(groups, { fetchVor, fetchTemplate } = {}) {
       const name = uniqueName(safeFileName(file.file_name, ENTRY_PATH_MAX - prefix.length), used, { isFile: true })
       const size = Number(file.size_bytes) || 0
       totalBytes += size
-      const fetch = file.contractTemplate ? () => fetchTemplate() : file.viaServer ? () => fetchVor(file.id) : null
+      const fetch = file.unavailable ? () => Promise.reject(new Error(file.unavailable))
+        : file.contractTemplate && !file.s3_key ? () => fetchTemplate()
+          : file.viaServer ? () => fetchVor(file.id) : null
       entries.push({
         path: prefix + name,
         s3Key: file.s3_key || null,

@@ -37,6 +37,8 @@ function Host() {
       <ContractorTenderScreen
         tender={tender}
         contractor={CONTRACTOR}
+        // ?preview=1 — просмотр «от имени подрядчика» (его включает страница кабинета).
+        previewCounterpartyId={new URLSearchParams(window.location.search).get('preview') === '1' ? CONTRACTOR.id : null}
         tenderNumbers={numbers}
         companyCard={null}
         companyAnswers={null}

@@ -33,8 +33,9 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
 
   // Ошибки консоли браузера — отказ теста (expectErrors — те, что тест вызывает сам: сбой чтения итога).
   // clock — часы страницы подменены (page.clock): паузы автоповтора проверяются прокруткой времени, без ожидания.
-  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false } = {}) {
+  async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false, init = null } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
+    if (init) await context.addInitScript(init) // до приложения: отказы базы с самого начала
     if (theme) await context.addInitScript((t) => localStorage.setItem('theme', t), theme)
     await context.addInitScript(() => {
       window.__opened = 0
@@ -811,6 +812,106 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.deepEqual((await page.evaluate(() => window.__vorFileCalls)).map((c) => c.file_id).sort(), ['t-part-vor1', 't-part-vor2'])
       assert.ok(!(await requestedTables(page)).includes('s3_documents'))
       assert.equal(await page.evaluate(() => !!window.__fakeLastPresign), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('учётка с регистрации: ведомости .xls и .xlsm в архиве — под настоящими именами, одинаковые разведены', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1')
+    try {
+      await zipButton(page).waitFor()
+      await page.evaluate(() => { window.__vorNames = { 't-part-vor1': 'ВОР кровля.xls', 't-part-vor2': 'ВОР фасад.xlsm' } })
+      assert.deepEqual((await downloadZip(page)).files, ['ВОР/ВОР кровля.xls', 'ВОР/ВОР фасад.xlsm'])
+      await page.evaluate(() => { window.__vorNames = { 't-part-vor1': 'ВОР.xls', 't-part-vor2': 'ВОР.xls' } })
+      assert.deepEqual((await downloadZip(page)).files, ['ВОР/ВОР (2).xls', 'ВОР/ВОР.xls'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Список не прочитан: ни «ещё не опубликовано», ни архива из одного шаблона, выдающего себя за полный.
+  for (const [name, query, init] of [
+    ['участнику (s3_documents)', 's=participant&template=1', () => { window.__fakeErrors = { s3_documents: { code: 'XX000', message: 'Сбой чтения файлов' } } }],
+    ['учётке с регистрации (bid_positions)', 's=participant&selfReg=1&template=1', () => { window.__fail = { bid_positions: { times: 99, code: 'XX000', message: 'Сбой чтения файлов' } } }],
+  ]) {
+    it(`список файлов не загрузился ${name}: кнопки архива нет, пустые блоки — «не удалось загрузить»`, async () => {
+      const { page, close } = await open(query, { init })
+      try {
+        await page.locator('.ctp-note.is-warn', { hasText: 'Сбой чтения файлов' }).waitFor()
+        await page.waitForFunction(() => document.querySelector('.ctp-block[data-block="docs"] summary'))
+        assert.equal(await zipButton(page).count(), 0)
+        assert.equal(await text(block(page, 'vor')), 'ВОР · не удалось загрузить')
+        assert.equal(await text(block(page, 'docs').locator('summary')), 'Документы · 1 файл')
+        assert.equal(await text(tab(page, 'package').locator('small')), 'файлы не загрузились')
+      } finally { await close() }
+    })
+  }
+
+  for (const status of ['500', '429']) {
+    it(`шаблон договора не прочитался (${status}): пометка, а не «шаблона нет»; архив — «неполный», шаблон в «Не скачано.txt»`, async () => {
+      const { page, errors, close } = await open(`s=participant&template=1&templateFail=99&templateStatus=${status}`)
+      try {
+        await page.locator('[data-note="template"]').waitFor()
+        assert.equal(await text(page.locator('[data-note="template"]')), 'Шаблон договора не загрузился — обновите страницу')
+        await zipButton(page).waitFor()
+        const { files, zip } = await downloadZip(page)
+        assert.ok(files.includes('Не скачано.txt') && !files.some((f) => f.includes('Шаблон')), JSON.stringify(files))
+        assert.match(Buffer.from(zip.file('Не скачано.txt').asUint8Array()).toString('utf8'), /Документы — Шаблон договора подряда: \S/)
+        await zipStatus(page).locator('b').waitFor()
+        assert.equal(await text(zipStatus(page).locator('b')), 'Архив неполный: не скачано 1 из 9')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  it('шаблон не прочитался один раз: «Скачать все документы» спрашивает ещё раз и кладёт его в архив', async () => {
+    const { page, errors, close } = await open('s=participant&template=1&templateFail=1')
+    try {
+      await page.locator('[data-note="template"]').waitFor()
+      const { files } = await downloadZip(page)
+      assert.ok(files.includes('Документы/Шаблон договора подряда.docx') && !files.includes('Не скачано.txt'), JSON.stringify(files))
+      await zipStatus(page).locator('b').waitFor()
+      assert.equal(await text(zipStatus(page).locator('b')), 'Архив скачан: 9 файлов')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сервер без маршрута шаблона (прежний портал, 404 / 405) — ни строки, ни пометки', async () => {
+    for (const status of ['404', '405']) {
+      const { page, errors, close } = await open(`s=participant&template=1&templateFail=99&templateStatus=${status}`)
+      try {
+        await zipButton(page).waitFor()
+        assert.equal(await page.locator('[data-note="template"]').count(), 0, status)
+        await openBlock(page, 'docs')
+        assert.equal((await names(page, 'docs')).length, 2, status)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+  })
+
+  it('маршрут шаблона не отвечает: через 20 с — пометка, кнопка архива появляется', async () => {
+    const { page, errors, close } = await open('s=participant&template=1&templateFail=99&templateStatus=hang', { clock: true })
+    try {
+      await page.locator('.ctp-block').first().waitFor()
+      await page.waitForFunction(() => window.__templateCalls.length === 1)
+      assert.equal(await zipButton(page).count(), 0, 'пока имя шаблона читается, кнопки нет')
+      await page.clock.fastForward(21000)
+      await page.locator('[data-note="template"]').waitFor()
+      await zipButton(page).waitFor()
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('просмотр «как подрядчик»: шаблон читается путём сотрудника — виден, скачивается и входит в архив; маршрут подрядчика не зовётся', async () => {
+    const { page, errors, close } = await open('s=participant&preview=1')
+    try {
+      await openBlock(page, 'docs')
+      await page.waitForFunction(() => document.querySelectorAll('.ctp-block[data-block="docs"] tbody tr').length === 3)
+      assert.equal((await names(page, 'docs')).at(-1), 'Шаблон договора подряда.docx')
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      const { files } = await downloadZip(page)
+      assert.ok(files.includes('Документы/Шаблон договора подряда.docx') && !files.includes('Не скачано.txt'), JSON.stringify(files))
+      assert.deepEqual(await page.evaluate(() => window.__templateCalls), [])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

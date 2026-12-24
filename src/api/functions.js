@@ -34,8 +34,10 @@ export const requestBidVorFile = (fileId) => callOspFunction('bid-vor-file', { b
 
 // «Шаблон договора подряда» в пакете тендера (миграция 20270414) — только свой API: строки s3_documents и section_templates подрядчику
 // закрыты. meta: true — имя и размер для строки списка, без ссылки; иначе ссылка на скачивание.
+// Предел ожидания: пока имя шаблона не прочитано, в пакете нет «Скачать все документы».
+export const CONTRACT_TEMPLATE_TIMEOUT_MS = 20 * 1000
 export const requestContractTemplate = (tenderId, meta = false) => callOspFunction('bid-contract-template',
-  { body: { tender_id: tenderId, ...(meta ? { meta: true } : {}) } },
+  { body: { tender_id: tenderId, ...(meta ? { meta: true } : {}) }, timeoutMs: CONTRACT_TEMPLATE_TIMEOUT_MS },
   { getToken: ospToken, fetchImpl: sessionFetch })
 
 // Счёт снабжения к цене, взятой подрядчиком у снабжения (миграция 20270302) — только свой API: строки s3_documents подрядчику закрыты.
