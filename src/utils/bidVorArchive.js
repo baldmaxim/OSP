@@ -32,8 +32,11 @@ const listText = (head, lines) => `\uFEFF${[head, '', ...lines].join('\r\n')}\r\
 // Опубликованный выпуск живого ВОР EstiMat — оформленной книгой EstiMat с ценами подрядчика и посчитанными итогами
 // (estimatReleaseView.js, решение владельца 2026-12-21); анкеты в нём нет, как и в машинной книге.
 export async function pricedVor(file, bytes, fill, company) {
-  if (fill?.expected && !sameBidPositions(fill.expected.get(file.id), bidPositions(readBidFileBytes(bytes)))) {
-    return { error: 'changed', text: 'Ведомость изменилась. Обновите страницу.' }
+  // fill.expected — состав, показанный на странице, по ведомостям, где он прочитан и не расходится с сервером.
+  if (fill?.expected) {
+    const expected = fill.expected.get(file.id)
+    if (!expected) return { error: 'unread', text: 'состав ведомости не прочитан или не подтверждён — обновите страницу' }
+    if (!sameBidPositions(expected, bidPositions(readBidFileBytes(bytes)))) return { error: 'changed', text: 'Ведомость изменилась. Обновите страницу.' }
   }
   const view = await releaseView(bytes, { prices: fill?.rates })
   if (view) return { bytes: new Uint8Array(view.bytes), name: pricedFileName(view.name, company), stats: { prices: view.prices } }

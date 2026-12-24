@@ -12,7 +12,9 @@ import PizZip from 'pizzip'
 import { fillBidVorBytes, labelScore, priceColumns } from '../../src/utils/bidVorFill.js'
 import { patchSheetXml, setFullCalcOnLoad, stripFormulaValues, setFormulaValues, sheetPaths } from '../../src/utils/xlsxXml.js'
 import { workbookEvaluator, isXlError } from '../../src/utils/xlsxFormula.js'
-import { bidKey } from '../../src/utils/bidPrice.js'
+import { bidKey, bidPositions, lineKopecks } from '../../src/utils/bidPrice.js'
+import { buildBidView, vorTotals } from '../../src/utils/bidSitePricing.js'
+import { vatFromAnswers, vatIncluded } from '../../src/utils/bidForm.js'
 import { buildVorArchive, pricedFileName, NOT_FILLED_NAME } from '../../src/utils/bidVorArchive.js'
 import { readBidFileBytes } from '../../src/utils/bidVor.js'
 import { isGeneratedEstimatVorBook } from '../../src/utils/estimatVorBook.js'
@@ -92,6 +94,23 @@ describe('ВОР отдела с ценами подрядчика', () => {
       assert.deepEqual(['D6', 'D7', 'D8', 'D9'].map((c) => ws[c]?.v), ['ООО Альфа', '7701234567', want, 'нет'], answer)
       assert.equal(res.stats.answers, 4)
     }
+  })
+
+  it('одно наименование в двух единицах с разными ценами: прямые ссылки «КП» на список — вписываются, подбор по наименованию — отказ', () => {
+    const edition = (first, second) => book({
+      'Материалы': [VOR['Материалы'][0], [1, 'Кабель', 'м', 100, 0, '', ''], [2, 'Кабель', 'бухта', 2, 0, '', '']],
+      'КП': [VOR['КП'][0], ['', 'мат.', 'Кабель', 'м', 100, 100, { f: first, v: 0 }, ''], ['', 'мат.', 'Кабель', 'бухта', 2, 2, { f: second, v: 0 }, '']],
+    })
+    const byUnit = (b) => ratesOf(b, (p) => (p.unit === 'м' ? 10 : 900))
+    const direct = edition("'Материалы'!E2", "'Материалы'!E3")
+    const res = fillBidVorBytes(direct, { rates: byUnit(direct) })
+    assert.ok(res.bytes, JSON.stringify(res))
+    const ws = XLSX.read(res.bytes, { type: 'array' }).Sheets['КП']
+    assert.deepEqual([ws.G2.v, ws.G3.v], [10, 900])
+    const byName = edition('VLOOKUP(C2,Материалы!B:E,4,0)', 'VLOOKUP(C3,Материалы!B:E,4,0)')
+    assert.match(fillBidVorBytes(byName, { rates: byUnit(byName) }).message, /по единицам для «Кабель»/)
+    // Цена только у одной единицы: вторая строка не должна получить чужую.
+    assert.equal(fillBidVorBytes(byName, { rates: ratesOf(byName, (p) => (p.unit === 'м' ? 10 : null)) }).error, 'incompatible')
   })
 
   it('в архиве книги меняются только листы с правками и workbook.xml (пересчёт при открытии)', () => {
@@ -267,6 +286,11 @@ describe('Правка XML книги', () => {
 // это обычная книга отдела: машинной книгой ОСП (isGeneratedEstimatVorBook) она не узнаётся и идёт путём неузнанной книги.
 // Цены — в «Цена…» (E) листов «РАБОТЫ» / «МАТЕРИАЛЫ», примечания — в G; в «КП» цены — формулы (I/J, LOOKUP), их не трогаем;
 // анкета — блок «Квалификационная и контактная информация» «Главного листа» (ответы в C), НДС — C26; «ДАННЫЕ» и «_ESTIMAT» остаются как были.
+// Формулы «КП», которые переписываются: стоимости и НДС с округлением, средняя цена материалов работы, подписи шапок.
+const ROUNDED = (ref, f) => /^[LM]\d+$/.test(ref) && /^[IJ]\d+\*G\d+$/.test(f)
+  || /^I\d+$/.test(ref) && f.startsWith('IFERROR(SUMPRODUCT(')
+  || f.includes("'Главный лист'!$C$26")
+
 describe('ВОР с ценами по книге EstiMat', () => {
   const FORM = [
     { id: 'n', label: 'Наименование контрагента' }, { id: 'i', label: 'ИНН' }, { id: 'v', label: 'Ставка НДС', code: 'vat' },
@@ -319,7 +343,7 @@ describe('ВОР с ценами по книге EstiMat', () => {
     }
     assert.equal(res.stats.prices, priced)
     assert.equal(res.stats.notes, rates.size - [...rates.values()].filter((r) => !r.note).length)
-    // «КП»: цены — формулы шаблона (LOOKUP по справочникам); ничего не переписано, чужих значений в колонках A:H нет.
+    // «КП»: цены — формулы шаблона (LOOKUP по справочникам); переписаны только стоимости (ROUND), чужих значений в колонках A:H нет.
     const kpBefore = before.Sheets['КП']
     const kpAfter = after.Sheets['КП']
     let formulas = 0
@@ -327,14 +351,17 @@ describe('ВОР с ценами по книге EstiMat', () => {
       const a = kpBefore[ref]
       const b = kpAfter[ref]
       if (a.f) {
-        assert.equal(b?.f, a.f, `КП!${ref}: формула не перебита`)
+        assert.ok(b?.f, `КП!${ref}: осталась формулой`)
+        if (!ROUNDED(ref, a.f)) assert.equal(b.f, a.f, `КП!${ref}: формула не перебита`)
         formulas += 1
       } else if (/^[A-H]\d+$/.test(ref)) {
         assert.equal(b?.v, a.v, `КП!${ref}`)
       }
     }
     assert.ok(formulas > 30, `формул «КП»: ${formulas}`)
-    assert.equal(kpAfter.I14.f.startsWith('IFERROR(SUMPRODUCT('), true)
+    assert.equal(kpAfter.L14.f, 'SUM(IFERROR(ROUND(G15:G17*I15:I17,2),0))', 'материалы работы — сумма округлённых вхождений')
+    assert.equal(kpAfter.I14.f, 'IFERROR(L14/G14,0)')
+    assert.equal(kpAfter.M14.f, 'ROUND(J14*G14,2)')
     assert.equal(kpAfter.J14.f.startsWith('IFERROR(LOOKUP('), true)
     // Лист «КП» по-прежнему читается кабинетом теми же позициями.
     const reread = readBidFileBytes(res.bytes)
@@ -432,7 +459,9 @@ describe('Копия «ВОР с ценами» по книге EstiMat: обр�
     for (const sheet of ['КП', 'МАТЕРИАЛЫ', 'РАБОТЫ']) {
       for (const [ref, cell] of Object.entries(before.Sheets[sheet])) {
         if (ref[0] === '!') continue
-        if (cell.f) assert.equal(after.Sheets[sheet][ref].f, cell.f, `${sheet}!${ref}`)
+        if (cell.f && sheet === 'КП' && /^[IJ]\d+$/.test(ref) && cell.f.includes('LOOKUP(')) assert.equal(after.Sheets[sheet][ref].f, cell.f, `${sheet}!${ref}`)
+        else if (cell.f && /^D\d+$/.test(ref) && sheet !== 'КП') assert.equal(after.Sheets[sheet][ref].f, cell.f, `${sheet}!${ref}`)
+        else if (cell.f) assert.ok(after.Sheets[sheet][ref].f, `${sheet}!${ref}`)
         else if (!/^[EG]\d+$/.test(ref) || sheet === 'КП') assert.equal(after.Sheets[sheet][ref]?.v, cell.v, `${sheet}!${ref}`)
       }
     }
@@ -441,6 +470,78 @@ describe('Копия «ВОР с ценами» по книге EstiMat: обр�
     assert.equal(doc.blank, false)
     const all = await readBidPriceDoc(res.bytes, 'ВОР.xlsx', { keepBlank: true })
     assert.equal(all.items.length, positions.length)
+  })
+
+  it('итоги «КП» и НДС в копии — те же, что на сайте: по вхождениям, с округлением до копейки', () => {
+    const fields = [{ id: 'v', label: 'Ставка НДС', code: 'vat' }]
+    // Суммы при цене 10 за единицу — по составу образцов; при 1,07 сверяются копейки.
+    const targets = { regular: 11570, 'no-materials': 1767.5, 'empty-names': 4625, names: 14625, 'small-1': 2300, 'small-2': 4600, 'no-revision': 1625 }
+    for (const [name, target] of Object.entries(targets)) {
+      const bytes = new Uint8Array(bookSample(name).bytes)
+      const parsed = readBidFileBytes(bytes)
+      const positions = bidPositions(parsed)
+      const view = buildBidView([{ id: 'f', title: name, positions, structure: parsed.structure }])
+      const site = (price) => vorTotals(view, new Map(positions.map((p) => [p.key, { price }]))).total.total
+      assert.equal(site(10), target, `${name}: сумма на сайте`)
+      if (name === 'names') continue // одно наименование в двух единицах — копию не отдаём
+      for (const price of [10, 1.07, 0.07, 1.005]) {
+        const res = fillBidVorBytes(bytes, { rates: new Map(positions.map((p) => [p.key, { price }])), fields, answers: { v: '22 %' } })
+        const ws = XLSX.read(res.bytes, { type: 'array' }).Sheets['КП']
+        const row = (re) => Object.keys(ws).find((k) => /^D\d+$/.test(k) && re.test(String(ws[k].v))).slice(1)
+        const total = ws[`N${row(/^ИТОГО/)}`].v
+        assert.equal(total, site(price), `${name}: цена ${price}`)
+        assert.equal(ws[`N${row(/^в т\.ч\. НДС/)}`].v, vatIncluded(total, vatFromAnswers(fields, { v: '22 %' })), `${name}: НДС, цена ${price}`)
+      }
+    }
+  })
+
+  it('ставка НДС без ответа анкеты — пустая, подписи говорят об этом; «Без НДС» — ноль налога', () => {
+    const bytes = new Uint8Array(bookSample('small-1').bytes)
+    const rates = new Map(positionsOf(bytes).map((p) => [p.key, { price: 10 }]))
+    const fields = [{ id: 'v', label: 'Ставка НДС', code: 'vat' }]
+    const open = (answers) => XLSX.read(fillBidVorBytes(bytes, { rates, fields, answers }).bytes, { type: 'array', cellFormula: true, sheetStubs: true })
+    const none = open({})
+    assert.equal(none.Sheets['Главный лист'].C26?.v, undefined, 'ставку шаблона за ставку подрядчика не выдаём')
+    assert.equal(none.Sheets['КП'].I8.v, 'Цена за единицу, руб. ставка НДС не указана')
+    assert.equal(open({ v: 'Без НДС' }).Sheets['КП'].I8.v, 'Цена за единицу, руб. без НДС')
+    assert.equal(open({ v: '0 %' }).Sheets['Главный лист'].C26.v, 0)
+  })
+
+  it('копию с ценами можно заполнить заново: итоги, НДС и подписи — по новым ценам', () => {
+    const bytes = new Uint8Array(bookSample('small-1').bytes)
+    const keys = positionsOf(bytes).map((p) => p.key)
+    const fill = (input, price, answers) => fillBidVorBytes(input, { rates: new Map(keys.map((k) => [k, { price }])),
+      fields: [{ id: 'v', label: 'Ставка НДС', code: 'vat' }], answers })
+    for (const answers of [{ v: '22 %' }, {}]) {
+      const again = fill(fill(bytes, 10, answers).bytes, 20, answers)
+      const direct = fill(bytes, 20, answers)
+      assert.ok(again.bytes, JSON.stringify(again))
+      const sheets = (res) => XLSX.read(res.bytes, { type: 'array', cellFormula: true, sheetStubs: true }).Sheets
+      for (const [ref, cell] of Object.entries(sheets(direct)['КП'])) {
+        if (ref[0] === '!' || !cell.f) continue
+        const got = sheets(again)['КП'][ref]
+        assert.deepEqual([got.f, got.v], [cell.f, cell.v], `КП!${ref}`)
+      }
+    }
+  })
+
+  it('формула стоимости в «КП» не той формы — копию не отдаём (иначе итоги без этой работы)', () => {
+    const bytes = new Uint8Array(bookSample('small-1').bytes)
+    const zip = new PizZip(bytes)
+    const path = sheetPaths(zip).get('КП')
+    const xml = zip.file(path).asText()
+    const changed = xml.replace(/<f>J(\d+)\*G\1<\/f>/, '<f>G$1*J$1</f>')
+    assert.notEqual(changed, xml)
+    zip.file(path, changed)
+    const res = fillBidVorBytes(zip.generate({ type: 'uint8array' }), { rates: new Map(positionsOf(bytes).map((p) => [p.key, { price: 10 }])) })
+    assert.equal(res.error, 'incompatible')
+    assert.match(res.message, /листа «КП» не распознаны/)
+  })
+
+  it('объём с «хвостом» двоичного счёта (1,03 × 1,15) округляется как в Excel', () => {
+    assert.equal(lineKopecks(50, 1.03 * 1.15), 5923)
+    assert.equal(lineKopecks(1.005, 1), 101)
+    assert.equal(lineKopecks(-1.005, 1), -101)
   })
 
   it('подписи шапок пересчитываются по ставке НДС из анкеты и читаются без пересчёта книги', async () => {

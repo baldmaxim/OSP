@@ -20,7 +20,8 @@ export { SUPPLIER_DOC_ACCEPT as BID_DOC_ACCEPT } from './supplierDocRead.js'
 function readPriceLayout(XLSX, wb, keepBlank) {
   const invalid = (message = 'Нарушена структура выгрузки ОСП. Скачайте новую копию ВОР.') => ({ error: 'invalid_layout', message })
   const sheets = findBidSheets(visibleBidSheets(wb))
-  if (String(wb.Custprops[PRICE_LAYOUT_PROPERTY]) !== '1' || sheets.kp !== 'КП' || !sheets.materials || !sheets.works) return invalid()
+  // «КП» — книга EstiMat, «ВОР» — копия прежнего выпуска живого ВОР (liveVorXlsx).
+  if (String(wb.Custprops[PRICE_LAYOUT_PROPERTY]) !== '1' || !['КП', 'ВОР'].includes(sheets.kp) || !sheets.materials || !sheets.works) return invalid()
   const parsed = kpPositions(parseKpSheet(wb.Sheets[sheets.kp]).rows)
   const expected = new Set(bidPositions(parsed).map((p) => p.key))
   const byKey = new Map()
@@ -40,7 +41,9 @@ function readPriceLayout(XLSX, wb, keepBlank) {
       if (raw != null && (cell.t !== 'n' || !Number.isFinite(raw) || raw < 0)) return invalid(`В ${at} не цена.`)
       const price = raw == null ? null : Math.round(raw * 100) / 100
       const key = bidKey(kind, name, unit)
-      if (!expected.has(key)) return invalid(`Строки ${r} листа «${sheet}» нет в составе книги. Скачайте новую копию ВОР.`)
+      // Строка, которой нет среди позиций «КП» (разбор пропускает «Всего…», повтор шапки и т. п.): с ценой — в предпросмотре без
+      // позиции, без цены — не нужна.
+      if (!expected.has(key) && price == null) continue
       const item = { name, unit, qty: ws[`D${r}`]?.v ?? null, kindHint: kind, price, note: ws[`G${r}`]?.v || '', sheet, row: r, layoutKey: key }
       // Одна позиция в двух строках списка (написание через «ё» и «е») — одна цена.
       const prev = byKey.get(key)
@@ -48,7 +51,7 @@ function readPriceLayout(XLSX, wb, keepBlank) {
       if (!prev || prev.price == null) byKey.set(key, item)
     }
   }
-  if (byKey.size !== expected.size) return invalid()
+  if ([...expected].some((key) => !byKey.has(key))) return invalid()
   const items = [...byKey.values()].filter((it) => keepBlank || it.price != null)
   return { kind: 'excel', items, sheetName: `${sheets.materials} + ${sheets.works}`, vat: null, blank: !items.some((it) => it.price != null) }
 }

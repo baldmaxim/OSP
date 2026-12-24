@@ -189,7 +189,8 @@ function cellXml(p, ref, style, value) {
     const cached = value.cached
     const type = typeof cached === 'string' ? ' t="str"' : ''
     const result = cached == null ? '' : `<${p}v>${xmlEscape(cached)}</${p}v>`
-    return `<${p}c r="${ref}"${s}${type}><${p}f>${xmlEscape(value.formula)}</${p}f>${result}</${p}c>`
+    const array = value.array ? ` t="array" ref="${ref}"` : ''
+    return `<${p}c r="${ref}"${s}${type}><${p}f${array}>${xmlEscape(value.formula)}</${p}f>${result}</${p}c>`
   }
   if (typeof value === 'number') return `<${p}c r="${ref}"${s}><${p}v>${numberText(value)}</${p}v></${p}c>`
   return `<${p}c r="${ref}"${s} t="inlineStr"><${p}is><${p}t xml:space="preserve">${xmlEscape(value)}</${p}t></${p}is></${p}c>`

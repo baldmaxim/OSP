@@ -6,6 +6,7 @@
 // Ставки — те же, что у контрагентов (utils/counterpartyVat.js): 22, 7, 5, 0 %. «Без НДС», 20 и 10 % из выбора убраны
 // (23.10.2026), но прежний ответ «Без НДС» по-прежнему понимается: цены без НДС.
 import { VAT_RATES } from './counterpartyVat.js'
+import { vatKopecks } from './bidPrice.js'
 
 export const VAT_FIELD_CODE = 'vat'
 export const VAT_EXEMPT_TEXT = 'Без НДС'
@@ -26,8 +27,11 @@ export function parseVatAnswer(value) {
 // Сколько НДС внутри суммы с НДС: сумма × ставка / (100 + ставка), до копеек. Без НДС или ставка 0 — 0.
 export function vatIncluded(total, vat) {
   if (!vat || vat.exempt || !vat.rate || total == null) return 0
-  return Math.round((total * vat.rate) / (100 + vat.rate) * 100) / 100
+  return vatKopecks(Math.round(total * 100), vat.rate) / 100
 }
+
+// Подпись цен и сумм по ответу анкеты: «с НДС 22 %» / «без НДС» / «ставка НДС не указана».
+export const vatSuffix = (vat) => (!vat ? 'ставка НДС не указана' : vat.exempt ? 'без НДС' : `с НДС ${vatLabel(vat)}`)
 
 // «22 %» / «Без НДС» / «не указан».
 export const vatLabel = (vat) => (!vat ? 'не указан' : vat.exempt ? VAT_EXEMPT_TEXT : `${String(vat.rate).replace('.', ',')} %`)

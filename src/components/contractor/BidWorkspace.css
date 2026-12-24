@@ -348,6 +348,8 @@
 /* Не расценено: в таблице позиций — только поле цены (выше), в сводке и счётчиках — тёплым тоном (переменные --bid-warn-* выше; до
    25.11.2026 — жёлтым «Сравнения КП», пользователь счёл его токсичным). */
 .bid-filters-total.is-incomplete { color: var(--bid-warn-text); }
+.bid-vat-missing { color: var(--bid-warn-text); font-size: 0.8125rem; }
+.bid-kp-missing { margin-left: 0.5rem; font-weight: 400; font-size: 0.75rem; color: var(--bid-warn-text); white-space: nowrap; }
 .bid-tab-missing {
   margin-left: 0.35rem;
   padding: 0 0.4rem;

@@ -235,16 +235,6 @@ function formLabelEdits(ws, fields, answers, fromRow, toRow, usedFields) {
 // ── Результаты формул ────────────────────────────────────────────────────────────────────────────────
 // Вычислитель книги с вписанными значениями: edits — Map(лист → Map(строка с 1 → Map(колонка с 1 → значение))). → (лист, «L18») →
 // число | null (не посчитано наверняка или ошибка Excel — тогда решает прежнее правило).
-function overridesOf(edits) {
-  const overrides = new Map()
-  for (const [sheet, rows] of edits) {
-    const m = new Map()
-    for (const [r, cols] of rows) for (const [c, v] of cols) m.set(`${r - 1},${c - 1}`, v)
-    overrides.set(sheet, m)
-  }
-  return overrides
-}
-
 function formulaResults(wb, edits, zip, paths) {
   const overrides = overridesOf(edits)
   const hiddenRows = new Map()
@@ -262,6 +252,32 @@ function formulaResults(wb, edits, zip, paths) {
     const v = res.value == null ? 0 : res.value
     return typeof v === 'number' && Number.isFinite(v) ? v : null
   }
+}
+
+// Формулы цен «КП» по одному наименованию в нескольких единицах, посчитанные по вписанным в списки ценам: → первая позиция, строка
+// которой получит чужую цену, или undefined. Формулу, которую посчитать нельзя, принимаем, только если она читает ед. изм. строки.
+function lostPrice(wb, sheet, unitColumn, edits, groups) {
+  if (!groups.length) return undefined
+  const filled = workbookEvaluator(XLSX, wb, { overrides: overridesOf(edits) })
+  const source = workbookEvaluator(XLSX, wb)
+  const number = (res) => (!res.ok || isXlError(res.value) ? null : Number(res.value) || 0)
+  return groups.find((group) => group.cells.some(({ r, c, price }) => {
+    const got = number(filled.value(sheet, r, c))
+    const want = price ?? number(source.value(sheet, r, c)) ?? 0
+    if (got != null) return Math.abs(got - want) > 0.005
+    const formula = wb.Sheets[sheet][XLSX.utils.encode_cell({ r, c })]?.f || ''
+    return unitColumn == null || !new RegExp(`(^|[^A-Z$!'])\\$?${XLSX.utils.encode_col(unitColumn)}\\$?${r + 1}(?!\\d)`).test(formula)
+  }))
+}
+
+function overridesOf(edits) {
+  const overrides = new Map()
+  for (const [sheet, rows] of edits) {
+    const m = new Map()
+    for (const [r, cols] of rows) for (const [c, v] of cols) m.set(`${r - 1},${c - 1}`, v)
+    overrides.set(sheet, m)
+  }
+  return overrides
 }
 
 // ── Книга ────────────────────────────────────────────────────────────────────────────────────────────
@@ -374,16 +390,17 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
       if (hasFormula(ws, row.row - 1, col)) {
         if (!listed[row.type] || parsed.v12) continue
         const id = `${row.type}|${bidItemKey(row.name)}`
-        if (!looked.has(id)) looked.set(id, { name: row.name, prices: new Map() })
+        if (!looked.has(id)) looked.set(id, { name: row.name, prices: new Map(), cells: [] })
         looked.get(id).prices.set(bidKey(row.type, row.name, row.unit), rate?.price ?? null)
+        looked.get(id).cells.push({ r: row.row - 1, c: col, price: rate?.price ?? null })
         continue
       }
       if (!rate) continue
       put(kpName, row.row - 1, col, rate.price)
       stats.prices += 1
     }
-    // Одно наименование в нескольких единицах с разными ценами формула по наименованию не различит.
-    const mixed = [...looked.values()].find((x) => new Set(x.prices.values()).size > 1)
+    // Одно наименование в нескольких единицах с разными ценами: каждая формула «КП» должна получить цену своей строки.
+    const mixed = lostPrice(wb, kpName, kpDet.columns.unit, edits, [...looked.values()].filter((x) => new Set(x.prices.values()).size > 1))
     if (mixed) return { error: 'incompatible', message: `Нельзя проверить связь цен по единицам для «${mixed.name}»` }
     // Анкета: блок после таблицы (ВОР прежнего вида) и подписи над таблицей («Наименование контрагента», «ИНН»).
     const block = formBlockEdits(ws, fields, answers, validationsOf(kpName))
@@ -414,8 +431,7 @@ export function fillBidVorBytes(input, { rates = new Map(), fields = [], answers
       zip.file(path, res.xml)
     }
     if (parsed.v12) {
-      const evaluator = workbookEvaluator(XLSX, wb, { overrides: overridesOf(edits) })
-      const refusal = writePricedV12({ XLSX, zip, paths, wb, parsed, rates, evaluator, stats })
+      const refusal = writePricedV12({ XLSX, zip, paths, wb, parsed, rates, fields, answers, stats })
       if (refusal) return refusal
       return { bytes: zip.generate({ type: 'uint8array', compression: 'DEFLATE' }), stats }
     }

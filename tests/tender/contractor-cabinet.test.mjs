@@ -34,6 +34,8 @@
 //   • просьба пользователя 27.11.2026 («слишком много информации — как в „Сравнении КП“»): сводка ВОР — одной таблицей (ИТОГО и НДС
 //     внизу), скачать исходный и расценённый ВОР — значками без текста слева; в таблице позиций жёлтым только поле цены (как в «Тендерах
 //     на материалы»), строка не заливается, строки — через одну подложкой.
+import fs from 'node:fs'
+import PizZip from 'pizzip'
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
@@ -287,7 +289,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Просьба пользователя 27.11.2026: сводка — таблицей, как в «Сравнении КП»: строка на ВОР, ИТОГО внизу; скачать — значками без текста
       // слева (подпись — для диктора и в подсказке).
       assert.deepEqual((await summary.locator('thead th').allTextContents()).map((h) => h.trim()),
-        ['Скачать', 'ВОР', 'Материалы, ₽', 'Работы, ₽', 'Итого с НДС, ₽'])
+        ['Скачать', 'ВОР', 'Материалы, ₽', 'Работы, ₽', 'Итого, ₽'])
+      // Ставка в анкете не выбрана — в подписях сумм НДС не назван, строка под ИТОГО ведёт в анкету.
+      assert.match(await text(summary.locator('tr.bid-vs-vat.is-missing')), /Ставка НДС не указана/)
       const icons = summary.locator('tr.bid-vs-row', { hasText: 'ВОР паркинга' }).locator('td.bid-vs-dl button')
       assert.equal(await icons.count(), 2, 'исходный и расценённый — двумя значками')
       assert.deepEqual(await icons.evaluateAll((els) => els.map((e) => e.innerText.trim())), ['', ''], 'значки — без текста')
@@ -370,7 +374,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         const r = e.getBoundingClientRect()
         return { label: getComputedStyle(e, '::before').content, left: Math.round(r.left), right: Math.round(r.right) }
       }))
-      assert.deepEqual(cells.map((c) => c.label), ['"Материалы"', '"Работы"', '"Итого с НДС"'])
+      assert.deepEqual(cells.map((c) => c.label), ['"Материалы"', '"Работы"', '"Итого"'])
       for (const c of cells) assert.ok(c.left >= 0 && c.right <= 390, `сумма в пределах экрана: ${JSON.stringify(c)}`)
       const icons = await row.locator('td.bid-vs-dl button').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().right)))
       assert.equal(icons.length, 2)
@@ -854,6 +858,45 @@ describe('Кабинет подрядчика: расценка на сайте'
       } finally {
         await close()
       }
+    }
+  })
+
+  it('непрочитанный файл ВОР не задерживает «ВОР с ценами» остальных: в архиве он — как есть и в списке', async () => {
+    const broken = () => {
+      let fdb
+      Object.defineProperty(window, '__fakeDb', {
+        configurable: true,
+        get() { return fdb },
+        set(v) {
+          fdb = v
+          const key = 'tenders/t-open/broken.xlsx'
+          window.__fakeFiles[key] = window.__fakeFiles['tenders/t-open/notes.txt'] || new Uint8Array([80, 75, 3, 4, 0, 0, 0, 0]).buffer
+          v.s3_documents.push({ id: 'doc-broken', owner_type: 'tender', owner_id: 't-open', doc_category: 'vor_statement', file_name: 'ВОР битый.xlsx',
+            s3_key: key, mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size_bytes: 8, created_at: '2026-10-22T10:00:00Z' })
+        },
+      })
+      window.__fakeRemoteFiles = true
+    }
+    const { page, errors, close } = await open('&bidFiles=1', undefined, { init: broken })
+    try {
+      await openTender(page, 857)
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      await concrete.locator('.bid-money-input').fill('7800')
+      await concrete.locator('.bid-money-input').press('Enter')
+      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.waitForFunction(() => !document.body.innerText.includes('Читаем ведомости'), null, { timeout: 60000 })
+
+      const [one] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Расценённый ВОР «ВОР паркинга.xlsx»' }).click()])
+      assert.match(one.suggestedFilename(), /^ВОР паркинга.*\.xlsx$/)
+      const [all] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать все расценённые ВОР' }).click()])
+      const names = Object.keys(new PizZip(fs.readFileSync(await all.path())).files)
+      assert.ok(names.includes('Цены не вписаны.txt'), names.join(', '))
+      assert.equal(names.filter((n) => n.endsWith('.xlsx')).length, 3, names.join(', ')) // паркинг, корпус 2 и битый как есть
+      assert.match(await text(page.locator('.bid-ws')), /цены не вписаны в «ВОР битый»/)
+      assert.deepEqual(errors.filter((m) => !/broken|битый|central directory|zip/i.test(m)), [])
+    } finally {
+      await close()
     }
   })
 

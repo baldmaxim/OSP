@@ -7,7 +7,7 @@
 // Новая версия ведомости, которую отдел ещё не подтвердил (снабжение не ответило «новая версия» / «отдельный ВОР»), в расценку не
 // входит: подрядчик сам изменения ВОР не принимает — они действуют после подтверждения отдела (решение пользователя). Правило — как
 // вопрос снабжению «новая версия?» (versionQuestions): то же имя без отметки редакции, у прежнего ВОР есть цены снабжения.
-import { lineTotal, roundMoney2 } from './bidPrice.js'
+import { lineKopecks, structureCoverage } from './bidPrice.js'
 import { versionlessName } from './supplyVorVersions.js'
 import { nameParts, scoreParts, SIMILAR_MIN, WORDS_MIN } from './supplySimilarity.js'
 
@@ -34,9 +34,10 @@ export function heldBackFiles(files, meta) {
   return out
 }
 
-// Ведомости → позиции расценки. files: [{ id, title, positions: [{ kind, key, itemKey, unitKey, name, unit, volume }] }] — в порядке
-// показа; held — Set(id) ведомостей, не входящих в расценку. Позиция: { key, kind, itemKey, unitKey, name, unit, volume (сумма по
-// ведомостям), vols: { [id ведомости]: объём }, files: [id] }. Объём позиции, повторённой в ведомости, складывается.
+// Ведомости → позиции расценки. files: [{ id, title, positions: [{ kind, key, itemKey, unitKey, name, unit, volume }], structure? }] —
+// в порядке показа; held — Set(id) ведомостей, не входящих в расценку. Позиция: { key, kind, itemKey, unitKey, name, unit, volume
+// (сумма по ведомостям), vols: { [id ведомости]: объём }, files: [id], lines: [{ fileId, volume }] }. lines — расчётные вхождения:
+// строки «КП» ведомости или объём списка (structureCoverage). Объём позиции, повторённой в ведомости, складывается.
 export function buildBidView(files, held = new Set()) {
   const byKey = new Map()
   const vors = []
@@ -45,6 +46,7 @@ export function buildBidView(files, held = new Set()) {
     let materials = 0
     let works = 0
     const seen = new Set()
+    const coverage = isHeld ? null : structureCoverage(f.positions, f.structure)
     for (const p of f.positions || []) {
       if (!p?.key) continue
       if (!seen.has(p.key)) {
@@ -55,7 +57,7 @@ export function buildBidView(files, held = new Set()) {
       if (isHeld) continue
       let cur = byKey.get(p.key)
       if (!cur) {
-        cur = { key: p.key, kind: p.kind, itemKey: p.itemKey, unitKey: p.unitKey, name: p.name, unit: p.unit || null, volume: null, vols: {}, files: [] }
+        cur = { key: p.key, kind: p.kind, itemKey: p.itemKey, unitKey: p.unitKey, name: p.name, unit: p.unit || null, volume: null, vols: {}, files: [], lines: [] }
         byKey.set(p.key, cur)
       }
       const v = num(p.volume)
@@ -65,7 +67,11 @@ export function buildBidView(files, held = new Set()) {
       } else if (!(f.id in cur.vols)) {
         cur.vols[f.id] = null
       }
-      if (!cur.files.includes(f.id)) cur.files.push(f.id)
+      if (!cur.files.includes(f.id)) {
+        cur.files.push(f.id)
+        const c = coverage.get(p.key)
+        for (const volume of c.rows ? c.rows.map((r) => r.volume) : [c.volume]) cur.lines.push({ fileId: f.id, volume: num(volume) })
+      }
     }
     vors.push({ id: f.id, title: f.title, held: isHeld, items: { material: materials, work: works } })
   }
@@ -129,10 +135,25 @@ export function vorChanges(current, prior) {
   return { byKey, removed, counts }
 }
 
-const emptyKind = () => ({ items: 0, priced: 0, total: 0 })
+const emptyKind = () => ({ items: 0, priced: 0, total: 0, computed: 0, unknown: 0 })
 
-// Суммы по ведомостям и итог: цена позиции × её объём в этой ведомости. Позиция без цены — «не расценена» (итог неполный — жёлтым, как в
-// «Сравнении КП»). → { rows: [{ id, title, held, material, work, total, incomplete }], total: { material, work, total, incomplete } }.
+// Сумма позиции по её вхождениям (всех ведомостей или одной) — в копейках. → { kopecks: число | null (считать нечего),
+// unknown: у вхождения нет объёма — сумма неполная }.
+export function positionKopecks(p, price, vorId = '') {
+  let kopecks = null
+  let unknown = false
+  if (price == null) return { kopecks, unknown }
+  for (const line of p.lines) {
+    if (vorId && line.fileId !== vorId) continue
+    const k = lineKopecks(price, line.volume)
+    if (k == null) unknown = true
+    else kopecks = (kopecks ?? 0) + k
+  }
+  return { kopecks, unknown }
+}
+
+// Суммы по ведомостям и итог из вхождений позиций. Позиция без цены — «не расценена» (итог неполный — жёлтым, как в «Сравнении КП»).
+// → { rows: [{ id, title, held, material, work, total, computed, incomplete }], total: { material, work, total, computed, incomplete } }.
 export function vorTotals(view, rates) {
   const rows = new Map(view.vors.map((v) => [v.id, { id: v.id, title: v.title, held: v.held, material: emptyKind(), work: emptyKind(), total: 0 }]))
   const grand = { material: emptyKind(), work: emptyKind(), total: 0 }
@@ -147,15 +168,19 @@ export function vorTotals(view, rates) {
       row[kind].items += 1
       if (price == null) continue
       row[kind].priced += 1
-      const sum = lineTotal(price, p.vols[id])
-      if (sum != null) { row[kind].total += sum; grand[kind].total += sum }
+      const { kopecks, unknown } = positionKopecks(p, price, id)
+      for (const bucket of [row[kind], grand[kind]]) {
+        if (unknown) bucket.unknown += 1
+        if (kopecks != null) { bucket.total += kopecks; bucket.computed += 1 }
+      }
     }
   }
   const finish = (r) => {
-    r.material.total = roundMoney2(r.material.total)
-    r.work.total = roundMoney2(r.work.total)
-    r.total = roundMoney2(r.material.total + r.work.total)
-    r.incomplete = r.material.priced < r.material.items || r.work.priced < r.work.items
+    r.total = (r.material.total + r.work.total) / 100
+    r.material.total /= 100
+    r.work.total /= 100
+    r.computed = r.material.computed + r.work.computed
+    r.incomplete = [r.material, r.work].some((k) => k.priced < k.items || k.unknown > 0)
     return r
   }
   return { rows: [...rows.values()].map(finish), total: finish(grand) }

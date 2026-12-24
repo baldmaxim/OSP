@@ -23,11 +23,11 @@ const dateOf = (v) => {
 // Сумма вида работ ведомости (или всех): s = { items, priced, total }.
 function KindCell({ s, label }) {
   if (!s.items) return <td className="num bid-vs-num is-empty" data-label={label} title={`${label}: позиций нет`}>—</td>
-  const incomplete = s.priced < s.items
+  const incomplete = s.priced < s.items || s.unknown > 0
   return (
     <td className={`num bid-vs-num${incomplete ? ' is-incomplete' : ''}`} data-label={label}
-      title={incomplete ? `${label}: без цены ${s.items - s.priced} из ${s.items} поз. — сумма неполная` : `${label}: расценены все ${s.items} поз.`}>
-      {formatAmount(s.total)}
+      title={incomplete ? `${label}: без цены ${s.items - s.priced} из ${s.items} поз.${s.unknown ? `, без объёма ${s.unknown}` : ''} — сумма неполная` : `${label}: расценены все ${s.items} поз.`}>
+      {s.computed ? formatAmount(s.total) : '—'}
     </td>
   )
 }
@@ -38,7 +38,7 @@ function TotalCell({ s, label }) {
   return (
     <td className={`num bid-vs-num bid-vs-sum${s.incomplete ? ' is-incomplete' : ''}`} data-label={label}
       title={s.incomplete ? `Без цены ${items - priced} из ${items} поз. — итог неполный` : undefined}>
-      {formatAmount(s.total)}
+      {s.computed ? formatAmount(s.total) : '—'}
     </td>
   )
 }
@@ -47,11 +47,11 @@ const progressText = (busy) => (busy?.total ? `Собираем архив ВО�
 
 // vat: null (поля НДС в анкете нет) | { missing: true } | { label, value } — ставка и «в т. ч.» для строки под итогом.
 export default function BidVorSummary({
-  rows, total, selected, onSelect, changes, held, files, vatExempt, vat = null, onPickVat, mailHref = `mailto:${TENDER_MAILBOX}`,
+  rows, total, selected, onSelect, changes, held, files, vatText = '', vat = null, onPickVat, mailHref = `mailto:${TENDER_MAILBOX}`,
   onDownload, onDownloadPriced, onDownloadAll, onDownloadAllPriced, busy = null, pricedReady = false, pricedHint = '',
 }) {
   const fileById = new Map(files.map((f) => [f.id, f]))
-  const totalLabel = vatExempt ? 'Итого без НДС' : 'Итого с НДС'
+  const totalLabel = vatText && !vat?.missing ? `Итого ${vatText}` : 'Итого'
   const anyBusy = !!busy
   const busyOne = busy?.kind === 'one' ? fileById.get(busy.id) : null
   return (

@@ -2,7 +2,8 @@ import { useMemo, useRef, useState } from 'react'
 import SupplyMoneyCell from '../supply/SupplyMoneyCell'
 import VirtualTableBody from '../VirtualTableBody'
 import { formatAmount, parseAmount } from '../../utils/money'
-import { lineTotal } from '../../utils/bidPrice'
+import { positionKopecks } from '../../utils/bidSitePricing'
+import VatMissing from './VatMissing'
 import { IconEye } from '../icons/ActionIcons'
 
 // Список «Материалы» или «Работы» расценки подрядчика: уникальные позиции ведомостей тендера, цена за единицу с НДС и примечание.
@@ -54,7 +55,7 @@ function ChangeMark({ c, withTitle, unit }) {
 
 export default function BidPositionsTable({ blockedKeys,
   kind, positions, rates, history, tenderNumbers, canEdit, vors, vorId = '', onVorChange, titleOf, changes = null,
-  supply = null, supplyDocs = null, onSupplyDoc, onTakeSupply, supplyBusy = false, vatExempt = false, onCommit,
+  supply = null, supplyDocs = null, onSupplyDoc, onTakeSupply, supplyBusy = false, vatText = '', vatMissing = false, onPickVat, onCommit,
 }) {
   const [query, setQuery] = useState('')
   const [onlyEmpty, setOnlyEmpty] = useState(false)
@@ -81,16 +82,21 @@ export default function BidPositionsTable({ blockedKeys,
   const volumeOf = (p) => (vorId ? p.vols[vorId] ?? null : p.volume)
 
   const totals = useMemo(() => {
-    let sum = 0
+    let kopecks = null
     let priced = 0
+    let unknown = 0
     for (const p of list) {
-      const r = rates.get(p.key)
-      if (r?.price == null) continue
+      const price = rates.get(p.key)?.price ?? null
+      if (price == null) continue
       priced += 1
-      sum += lineTotal(r.price, vorId ? p.vols[vorId] : p.volume) || 0
+      const sum = positionKopecks(p, price, vorId)
+      if (sum.kopecks != null) kopecks = (kopecks ?? 0) + sum.kopecks
+      if (sum.unknown) unknown += 1
     }
-    return { sum: Math.round(sum * 100) / 100, priced }
+    return { sum: kopecks == null ? null : kopecks / 100, priced, unknown }
   }, [list, rates, vorId])
+  // «с НДС 22 %» / «без НДС» после подписи цены и суммы; ставка неизвестна — подпись без НДС-приставки и строка со ссылкой на анкету.
+  const vatPart = vatText && !vatMissing ? ` ${vatText}` : ''
 
   const noun = kind === 'material' ? 'материал' : 'работу'
   const renderRow = (i) => {
@@ -99,6 +105,7 @@ export default function BidPositionsTable({ blockedKeys,
     const r = rates.get(p.key)
     const price = r?.price ?? null
     const volume = volumeOf(p)
+    const amount = positionKopecks(p, price, vorId)
     const hist = price == null && history ? history.get(p.key) : null
     const marks = changesOf(p, changes, vorId, titleOf)
     const sp = showSupply ? supply.get(p.key) ?? null : null
@@ -164,7 +171,9 @@ export default function BidPositionsTable({ blockedKeys,
           {fromSupply && <span className="bid-source">цена снабжения</span>}
         </td>
         <td className="num bid-col-sum">
-          {price != null && volume != null ? formatAmount(lineTotal(price, volume)) : <span className="bid-muted-cell" title={price == null ? 'Нет цены — нет суммы' : 'В ВОР нет объёма — нет суммы'}>—</span>}
+          {amount.kopecks != null
+            ? <span title={amount.unknown ? 'У части строк ВОР нет объёма — сумма неполная' : undefined}>{formatAmount(amount.kopecks / 100)}</span>
+            : <span className="bid-muted-cell" title={price == null ? 'Нет цены — нет суммы' : 'В ВОР нет объёма — нет суммы'}>—</span>}
         </td>
         <td className="bid-col-note">
           <NoteInput value={r?.note || ''} disabled={!allowed} label={`Примечание: ${p.name}`} onCommit={(note) => onCommit(p, { note })} />
@@ -180,6 +189,7 @@ export default function BidPositionsTable({ blockedKeys,
   const cols = 7 + (showSupply ? 1 : 0) + (showDocs ? 1 : 0)
   const big = list.length > VIRTUAL_FROM
   const missing = list.length - totals.priced
+  const incomplete = missing > 0 || totals.unknown > 0
   return (
     <div className="bid-table-block">
       <div className="bid-filters">
@@ -199,9 +209,11 @@ export default function BidPositionsTable({ blockedKeys,
             <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} /> только изменения ВОР
           </label>
         )}
-        <span className={`bid-filters-total${missing > 0 ? ' is-incomplete' : ''}`}>
-          с ценой {totals.priced} из {list.length}{missing > 0 ? ` · без цены ${missing}` : ''} · {formatAmount(totals.sum)} ₽
+        <span className={`bid-filters-total${incomplete ? ' is-incomplete' : ''}`}>
+          с ценой {totals.priced} из {list.length}{missing > 0 ? ` · без цены ${missing}` : ''}{totals.unknown > 0 ? ` · без объёма ${totals.unknown}` : ''}
+          {totals.sum == null ? ' · суммы нет' : ` · ${formatAmount(totals.sum)} ₽`}
         </span>
+        {vatMissing && <VatMissing onPick={onPickVat} />}
       </div>
       <div className={`bid-table-wrap${big ? ' is-scroll' : ''}`} ref={scrollRef}>
         <table className={`bid-table${showSupply ? ' has-supply' : ''}${showDocs ? ' has-supply-docs' : ''}`}>
@@ -219,8 +231,8 @@ export default function BidPositionsTable({ blockedKeys,
               <th className="num">{vorId ? 'Объём в ВОР' : 'Объём'}</th>
               {showSupply && <th className="num" title="Цена снабжения СУ-10 с НДС и доставкой — отдел разрешил её взять">Цена СУ-10, ₽</th>}
               {showDocs && <th title="Счёт или КП поставщика, по которому снабжение поставило цену, — у позиций, где вы взяли цену снабжения">Счёт</th>}
-              <th className="num">{vatExempt ? 'Цена за ед. без НДС, ₽' : 'Цена за ед. с НДС, ₽'}</th>
-              <th className="num">{vatExempt ? 'Сумма без НДС, ₽' : 'Сумма с НДС, ₽'}</th>
+              <th className="num">{`Цена за ед.${vatPart}, ₽`}</th>
+              <th className="num">{`Сумма${vatPart}, ₽`}</th>
               <th>Примечание</th>
             </tr>
           </thead>
