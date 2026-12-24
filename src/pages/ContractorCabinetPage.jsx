@@ -14,7 +14,7 @@ import {
 import useCabinetTenderResults from '../hooks/useCabinetTenderResults'
 import { splitCabinetTenders, resultRank, resultScope } from '../utils/cabinetTenderList'
 // Подпись итога завершённого тендера — та же, что у плашки в шапке экрана тендера (модель среза, без экрана).
-import { resultChip } from './contractor-tender/model/contractorTenderModel'
+import { resultChip, canEditOffer } from './contractor-tender/model/contractorTenderModel'
 import { TENDER_MAILBOX } from '../utils/siteContacts'
 import { copyToClipboard } from '../utils/clipboard'
 import '../components/Tenders.css'
@@ -42,7 +42,7 @@ const ContractorCompanyTab = lazy(() => import('../components/contractor/Contrac
 // каркаса (components/ContractorLayout.jsx, Sidebar contractorMode); пункта «Профиль» нет — решение 04.12.2026 «ведёт в „Мою
 // компанию“» отменено 18.12.2026, долг «Профиль подрядчика отдельно от „Моей компании“» остаётся отложенным; номер на сайте — во
 // вкладке «Моя компания». Раздел — в адресе: ?tab=company — «Моя компания», иначе тендеры; ?tender=<id> — тендер; ?list=done — вкладка
-// «Завершённые» реестра.
+// «Завершённые» реестра; ?tab=company&from=<id> — «Моя компания» из тендера: анкета этого тендера и возврат к нему (24.12.2026 № 9).
 // Реестр (решение 18.12.2026, превью П1) — семь столбцов: №, Объект (адрес всегда второй строкой, без «Показать адрес»),
 // Описание работ (до трёх строк), Ваше участие, Приём КП («до дд.мм.гггг», срок работ не показывается), Ответственный инженер
 // (имя и телефон) и кнопка «Перейти к тендеру» в одну строку. Ячейки и сетка — общие, src/components/tender-registry (их же
@@ -194,6 +194,8 @@ function ContractorCabinetPage() {
   const tab = searchParams.get('tab') === 'company' ? 'company' : 'tenders'
   // Открытый тендер — в адресе: кнопка «назад» браузера возвращает к реестру, ссылку можно открыть в новой вкладке.
   const activeTenderId = tab === 'tenders' ? searchParams.get('tender') : null
+  // Из какого тендера пришли в «Мою компанию». Отдельный параметр: ?tender= в этом разделе ничего не значит.
+  const fromTenderId = tab === 'company' ? searchParams.get('from') : null
 
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -337,6 +339,14 @@ function ContractorCabinetPage() {
     () => shownTenders.find(t => t.id === activeTenderId) || null,
     [shownTenders, activeTenderId])
 
+  // Тендер, из которого пришли: только из списка кабинета и со своим доступом — иначе ни ссылки возврата, ни анкеты тендера.
+  const fromTender = useMemo(() => {
+    const t = fromTenderId ? shownTenders.find((x) => x.id === fromTenderId) : null
+    return t?.access
+      ? { id: t.id, number: t.public_tender_number, objectName: t.objects?.name || '', canEdit: canEditOffer(t) }
+      : null
+  }, [shownTenders, fromTenderId])
+
   // ── Действия ──────────────────────────────────────────────────────────────
   // Что экран изменил (заявка подана, отказ) — в строку списка.
   const handleTenderChange = useCallback((patch) => {
@@ -430,7 +440,8 @@ function ContractorCabinetPage() {
       ) : tab === 'company' ? (
         <Suspense fallback={<div className="cab-state">Загрузка…</div>}>
           <ContractorCompanyTab card={orgCard} error={orgCardError} preview={previewActive}
-            companyAnswers={companyAnswers} onCompanyAnswers={setCompanyAnswers} />
+            companyAnswers={companyAnswers} onCompanyAnswers={setCompanyAnswers}
+            fromTender={fromTender} previewCounterpartyId={previewActive ? cpId : null} />
         </Suspense>
       ) : activeTenderId ? (
         !activeTender ? (

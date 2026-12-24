@@ -533,6 +533,19 @@ describe('Анкета участника и «Моя компания»', async
     assert.deepEqual(fieldGroups(fields).tender.map((f) => f.id), ['visit'])
     assert.equal(isCompanyField({ scope: 'tender', source: 'gone' }), true, 'сведения нет в перечне — поле всё равно о компании, ответы не теряются')
   })
+
+  it('«личные» поля (контактное лицо, почта, телефон вошедшего) дописываются только в пустой ответ тендера', () => {
+    const personal = [
+      { id: 'who', label: 'Контактное лицо', kind: 'text', scope: 'company', source: 'contact' },
+      { id: 'mail', label: 'E-mail', kind: 'text', scope: 'company', source: 'email' },
+      { id: 'tel', label: 'Телефон', kind: 'text', scope: 'company', source: 'phone' },
+    ]
+    // Вторая учётка той же организации: в анкете — сведения первой, они не переписываются.
+    const second = { contact_name: 'Второй В. В.', contact_email: 'second@alpha.ru', contact_phone: '+7 916 000-00-22' }
+    const { answers, patch } = effectiveAnswers(personal, { who: 'Первый П. П.', mail: 'first@alpha.ru' }, second, {})
+    assert.deepEqual(patch, { tel: '+7 916 000-00-22' })
+    assert.deepEqual(answers, { who: 'Первый П. П.', mail: 'first@alpha.ru', tel: '+7 916 000-00-22' })
+  })
 })
 
 // ── Книга EstiMat (getVorBook): образцы настоящего генератора v12, integration/osp-tender/book-samples ────────────────────────

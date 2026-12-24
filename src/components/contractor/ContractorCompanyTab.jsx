@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useRole } from '../../contexts/RoleContext'
 import { vatText } from '../../utils/counterpartyVat'
 import { phoneHref } from '../../utils/siteContacts'
-import { companyFieldState, fieldGroups, sourceOf } from '../../utils/bidFormLinks'
-import { loadFormFields, saveCompanyAnswers } from '../../services/contractorBids'
+import { companyFieldState, fieldGroups, isCompanyField, sourceOf } from '../../utils/bidFormLinks'
+import { loadFormFields, loadMyForm, saveCompanyAnswers } from '../../services/contractorBids'
 import ChangePasswordForm from '../ChangePasswordForm'
+import BidFormPanel from './BidFormPanel'
 import { auth } from '../../api'
 import './ContractorCompanyTab.css'
 
@@ -12,10 +14,14 @@ import './ContractorCompanyTab.css'
 // contractor_org_card, поля — перечнем в базе (статус, примечания и служебные пометки сюда не приходят). Карточку правит отдел:
 // название и ИНН — основа всех проверок.
 //
-// «Для анкеты тендеров» (миграция 20270115, просьба пользователя 11.11.2026: анкета под тендером и «Моя компания» — одни сведения):
-// поля анкеты о компании. Из карточки — только показ; остальные подрядчик заполняет здесь или в анкете любого тендера — ответ один
-// и сам стоит в анкете каждого тендера (bid_company_save поправляет и анкеты идущих тендеров). Новое поле о компании, которое заведёт
-// администратор, появится здесь само; скрытое — пропадёт.
+// «Для анкеты тендеров» (миграция 20270115, просьба пользователя 11.11.2026: анкета тендера и «Моя компания» — одни сведения):
+// поля анкеты о компании. Из карточки — только показ; остальные подрядчик заполняет здесь — ответ один и сам стоит в анкете каждого
+// тендера (bid_company_save поправляет и анкеты идущих тендеров). Новое поле о компании, которое заведёт администратор, появится
+// здесь само; скрытое — пропадёт.
+//
+// Анкета тендера заполняется тоже здесь (решение 24.12.2026 № 9: вкладки «Анкета» в расценке нет). Из тендера приходят по ссылке
+// «заполнить в „Моей компании“» (?tab=company&from=<тендер>): вверху «← Вернуться к тендеру № N» и блок «Для тендера № N» с полями
+// этого тендера (BidFormPanel). Без from — ни ссылки, ни блока.
 //
 // preview — просмотр от имени подрядчика: сведения прочитаны из таблиц (сведения учётки — учётки организации), ответы анкеты идут в
 // черновик просмотра (services/contractorBids.js), а не в базу; смена пароля сменила бы пароль администратора — вместо формы пояснение.
@@ -137,7 +143,39 @@ function CompanyFormFields({ fields, card, answers, canEdit, onAnswers }) {
   )
 }
 
-export default function ContractorCompanyTab({ card, error, preview = false, companyAnswers, onCompanyAnswers }) {
+// Анкета одного тендера: ответы читаются при открытии раздела, правки пишет BidFormPanel. «Подставить» ответы прошлой анкеты —
+// пока ни одно поле этого тендера не заполнено (ответы о компании расценка дописывает в анкету сама — они не в счёт).
+function TenderAnswers({ tenderId, canEdit, fields, card, previewCounterpartyId }) {
+  const [answers, setAnswers] = useState(null) // null — читаются
+  const [previous, setPrevious] = useState(null)
+  const [loadError, setLoadError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    loadMyForm(tenderId, previewCounterpartyId)
+      .then(({ form, previous: last }) => {
+        if (cancelled) return
+        setAnswers(Object.fromEntries(Object.entries(form?.answers || {}).map(([k, v]) => [k, v?.value ?? ''])))
+        setPrevious(last || null)
+      })
+      .catch((e) => { if (!cancelled) setLoadError(e.message || String(e)) })
+    return () => { cancelled = true }
+  }, [tenderId, previewCounterpartyId])
+
+  if (loadError) return <div className="cab-note is-warn" role="alert">Анкета не загрузилась: {loadError}</div>
+  if (answers === null) return <div className="cab-state">Загрузка анкеты…</div>
+  const own = fields.filter((f) => !isCompanyField(f))
+  const untouched = !own.some((f) => String(answers[f.id] || '').trim())
+  // Кнопка — только когда в прошлой анкете есть что подставить в эти поля.
+  const usable = untouched && own.some((f) => previous?.answers?.[f.id]?.value)
+  return (
+    <BidFormPanel tenderId={tenderId} canEdit={canEdit} fields={fields} answers={answers} card={card}
+      previous={usable ? previous : null} onAnswers={setAnswers} onPreviousUsed={() => setPrevious(null)} />
+  )
+}
+
+export default function ContractorCompanyTab({
+  card, error, preview = false, companyAnswers, onCompanyAnswers, fromTender = null, previewCounterpartyId = null,
+}) {
   const { contractorInfo } = useRole()
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [passwordDone, setPasswordDone] = useState(false)
@@ -161,8 +199,26 @@ export default function ContractorCompanyTab({ card, error, preview = false, com
   const fromCard = companyFields.filter((f) => companyFieldState(f, card, companyAnswers || null).locked)
   const linkedLabels = fromCard.map((f) => sourceOf(f)?.short || f.label)
   const ownFields = companyFields.filter((f) => !fromCard.includes(f))
+  // Поля блока «Для тендера»: свои в каждом тендере; нет таблицы ответов о компании — все (поля о компании тоже по тендерам).
+  const tenderFields = companyAnswers === undefined || !formFields ? []
+    : companyAnswers === null ? formFields : fieldGroups(formFields).tender
   return (
     <div className="cab-org">
+      {fromTender && (
+        <Link className="cab-back" to={`/contractor?tender=${encodeURIComponent(fromTender.id)}&view=offer`}>
+          ← Вернуться к тендеру № {fromTender.number ?? '—'}
+        </Link>
+      )}
+      {fromTender && tenderFields.length > 0 && (
+        <section className="cab-section" aria-labelledby="cab-org-tender">
+          <h3 id="cab-org-tender">Для тендера № {fromTender.number ?? '—'}{fromTender.objectName ? ` · ${fromTender.objectName}` : ''}</h3>
+          <p className="cab-hint">
+            {fromTender.canEdit ? 'Эти ответы — только для этого тендера.' : 'Приём КП по этому тендеру закрыт — ответы только для просмотра.'}
+          </p>
+          <TenderAnswers key={fromTender.id} tenderId={fromTender.id} canEdit={fromTender.canEdit} fields={tenderFields}
+            card={card} previewCounterpartyId={previewCounterpartyId} />
+        </section>
+      )}
       <section className="cab-section">
         <h3>Компания</h3>
         <dl className="cab-org-list">
@@ -180,7 +236,7 @@ export default function ContractorCompanyTab({ card, error, preview = false, com
           <p className="cab-hint">
             {companyAnswers === null
               ? 'Эти поля пока заполняются в анкете каждого тендера.'
-              : 'Заполните один раз — ответы сами встанут в анкету каждого тендера (и тех, где вы уже участвуете). Поменять можно здесь или в анкете любого тендера.'}
+              : 'Заполните один раз — ответы сами встанут в анкету каждого тендера (и тех, где вы уже участвуете). Поменять можно здесь.'}
           </p>
           <CompanyFormFields fields={ownFields} card={card} answers={companyAnswers || {}}
             canEdit={companyAnswers !== null} onAnswers={onCompanyAnswers} />

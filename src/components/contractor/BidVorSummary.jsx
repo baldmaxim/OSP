@@ -1,16 +1,20 @@
+import { useId } from 'react'
 import { formatAmount } from '../../utils/money'
-import { IconFileCheck, IconFileDown, IconLetter } from '../icons/ActionIcons'
-import { TENDER_MAILBOX } from '../../utils/bidMail'
+import { ActionButton } from '../../shared/ui/action-button'
+import { IconFileCheck, IconFileDown } from '../icons/ActionIcons'
 
 // Сводка расценки по ведомостям ВОР (решение пользователя 24.11.2026: расценка по каждому ВОР видна сразу, как только у подрядчика
 // есть доступ к тендеру).
 // 27.11.2026 (просьба пользователя: «слишком много информации, подрядчик теряется — сделать такой же простой вид, как в „Сравнении
 // КП“»): вместо плиток — одна таблица, как сводная матрица «Сравнения КП»: строка на ведомость (материалы, работы, итого), внизу —
 // ИТОГО по всем ВОР и ставка НДС. Неполная сумма — мягким тёплым тоном (сколько расценено — в подсказке ячейки: «без цены N» уже есть
-// у вкладок и над таблицей позиций). Скачать — значками без текста слева в строке: «файл ↓» — исходный ВОР отдела, бирюзовый «файл ✓» —
-// он же с вашими ценами; в строке ИТОГО те же значки скачивают все ВОР одним ZIP (каждый своим файлом). Имена кнопок для диктора и
-// поиска — прежние. Крупный блок «КП нужно зафиксировать письмом» свёрнут в одну строку под таблицей. На телефоне строка — карточкой:
-// значки и название, под ними суммы с подписями (data-label) — «Итого» видно без прокрутки вбок.
+// у вкладок и над таблицей позиций). Скачать — значками без текста: слева «файл ↓» — исходный ВОР отдела; в строке ИТОГО тот же
+// значок скачивает все ВОР одним ZIP. На телефоне строка — карточкой: значки и название, под ними суммы с подписями (data-label) —
+// «Итого» видно без прокрутки вбок.
+// 24.12.2026 (решения владельца): заполненное КП — справа, колонкой «КП», и только после подтверждения: пока не подтверждено, в
+// ИТОГО стоит «Подтвердить» (недоступна, пока не всё расценено и не заполнена анкета). Расценка закрыта, а КП не подтверждено —
+// значки есть, кнопки нет. Прежний портал (без подтверждения) — как было: бирюзовый «файл ✓» слева. Блок про письмо — под таблицей
+// (children).
 // Строка выбирает ведомость для таблицы позиций ниже. Отдел обновил ВОР — «что изменилось» под названием; новая версия, которую отдел
 // ещё не подтвердил, — серой строкой, в итог не входит.
 
@@ -45,21 +49,79 @@ function TotalCell({ s, label }) {
 
 const progressText = (busy) => (busy?.total ? `Собираем архив ВОР: ${busy.done} из ${busy.total}…` : 'Готовим архив ВОР…')
 
+export const confirmedAtText = (value) => {
+  const d = value ? new Date(value) : null
+  return d && !Number.isNaN(d.getTime())
+    ? d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+}
+
+const PRICED_ONE = 'Скачать расценённый ВОР — файл отдела с вашими ценами, посчитанными итогами и анкетой'
+const PRICED_ALL = 'Скачать все расценённые ВОР — каждый в оформлении отдела с вашими ценами, итогами и анкетой, одним ZIP-архивом'
+
+function PricedButton({ label, title, busy, disabled, onClick }) {
+  return (
+    <button type="button" className="bid-dl is-priced is-icon" aria-label={label} aria-busy={busy || undefined}
+      title={title} disabled={disabled} onClick={onClick}>
+      <IconFileCheck size={16} />
+    </button>
+  )
+}
+
 // vat: null (поля НДС в анкете нет) | { missing: true } | { label, value } — ставка и «в т. ч.» для строки под итогом.
+// kp: { mode: null (состояние ещё читается) | legacy | confirm | stale | confirmed | closed (bidKpReady.kpView),
+//   confirmedAt, ready, hint (чего не хватает), busy (идёт подтверждение), onConfirm }.
 export default function BidVorSummary({
-  rows, total, selected, onSelect, changes, held, files, vatText = '', vat = null, onPickVat, mailHref = `mailto:${TENDER_MAILBOX}`,
+  rows, total, selected, onSelect, changes, held, files, vatText = '', vat = null, onPickVat,
   onDownload, onDownloadPriced, onDownloadAll, onDownloadAllPriced, busy = null, pricedReady = false, pricedHint = '',
+  kp = { mode: 'legacy' }, children,
 }) {
   const fileById = new Map(files.map((f) => [f.id, f]))
   const totalLabel = vatText && !vat?.missing ? `Итого ${vatText}` : 'Итого'
   const anyBusy = !!busy
   const busyOne = busy?.kind === 'one' ? fileById.get(busy.id) : null
+  const hintId = useId()
+  const legacy = kp.mode === 'legacy'
+  const filled = kp.mode === 'confirmed' || kp.mode === 'closed'
+  const onePriced = (f) => (
+    <PricedButton label={`Расценённый ВОР «${f.file_name}»`} busy={busy?.kind === 'one' && busy.id === f.id}
+      title={pricedReady ? PRICED_ONE : pricedHint} disabled={anyBusy || !pricedReady} onClick={() => onDownloadPriced(f)} />
+  )
+  const allPriced = (label) => (
+    <PricedButton label={label} busy={busy?.kind === 'priced'} title={pricedReady ? PRICED_ALL : pricedHint}
+      disabled={anyBusy || !pricedReady} onClick={onDownloadAllPriced} />
+  )
+  const totalCell = () => {
+    if (filled) {
+      const at = kp.mode === 'confirmed' ? confirmedAtText(kp.confirmedAt) : ''
+      return (
+        <td className="bid-vs-kp">
+          <span className="kp-confirmed">
+            {allPriced('Скачать заполненное КП')}
+            <small>{kp.mode === 'confirmed' ? <>КП подтверждено <span className="kp-nowrap">{at}</span></> : 'КП не подтверждено'}</small>
+          </span>
+        </td>
+      )
+    }
+    if (kp.mode !== 'confirm' && kp.mode !== 'stale') return <td className="bid-vs-kp is-empty" />
+    return (
+      <td className="bid-vs-kp">
+        <span className="kp-confirm" title={kp.hint || undefined}>
+          <ActionButton onClick={kp.onConfirm} disabled={!kp.ready || kp.busy} aria-busy={kp.busy || undefined}
+            aria-describedby={kp.hint ? hintId : undefined}>
+            {kp.busy ? 'Подтверждаем…' : 'Подтвердить'}
+          </ActionButton>
+        </span>
+        {kp.hint && <small className="kp-left" id={hintId}>{kp.hint}</small>}
+      </td>
+    )
+  }
   return (
     <section className="bid-vs-wrap" aria-label="Ведомости ВОР">
       <div className="bid-vs-scroll">
-        <table className="bid-vs-table">
+        <table className={`bid-vs-table${legacy ? '' : ' has-kp'}`}>
           <colgroup>
             <col className="bid-vs-w-dl" /><col /><col className="bid-vs-w-money" /><col className="bid-vs-w-money" /><col className="bid-vs-w-money" />
+            {!legacy && <col className="bid-vs-w-kp" />}
           </colgroup>
           <thead>
             <tr>
@@ -68,6 +130,7 @@ export default function BidVorSummary({
               <th className="num">Материалы, ₽</th>
               <th className="num">Работы, ₽</th>
               <th className="num">{totalLabel}, ₽</th>
+              {!legacy && <th className="bid-vs-kp">КП</th>}
             </tr>
           </thead>
           <tbody>
@@ -76,7 +139,6 @@ export default function BidVorSummary({
               const heldBy = held.get(r.id)
               const isSel = selected === r.id
               const f = fileById.get(r.id)
-              const oneBusy = busy?.kind === 'one' && busy.id === r.id
               const changed = ch && ch.counts.added + ch.counts.removed + ch.counts.volume + ch.counts.unit + (ch.counts.unmatched || 0) > 0
               return (
                 <tr key={r.id} className={`bid-vs-row${isSel ? ' is-selected' : ''}${heldBy ? ' is-held' : ''}`}>
@@ -88,14 +150,7 @@ export default function BidVorSummary({
                           title="Скачать исходный ВОР — файл отдела, как загружен на сайт, без ваших цен" onClick={() => onDownload(f)}>
                           <IconFileDown size={16} />
                         </button>
-                        {!heldBy && (
-                          <button type="button" className="bid-dl is-priced is-icon" aria-label={`Расценённый ВОР «${f.file_name}»`}
-                            aria-busy={oneBusy || undefined}
-                            title={pricedReady ? 'Скачать расценённый ВОР — файл отдела с вашими ценами, посчитанными итогами и анкетой' : pricedHint}
-                            disabled={anyBusy || !pricedReady} onClick={() => onDownloadPriced(f)}>
-                            <IconFileCheck size={16} />
-                          </button>
-                        )}
+                        {legacy && !heldBy && onePriced(f)}
                       </span>
                     )}
                   </td>
@@ -128,6 +183,9 @@ export default function BidVorSummary({
                       <TotalCell s={r} label={totalLabel} />
                     </>
                   )}
+                  {!legacy && (filled && f && !heldBy
+                    ? <td className="bid-vs-kp is-row" data-label="Заполненное КП">{onePriced(f)}</td>
+                    : <td className="bid-vs-kp is-row is-empty" />)}
                 </tr>
               )
             })}
@@ -141,13 +199,7 @@ export default function BidVorSummary({
                     title="Скачать все исходные ВОР — файлы отдела без ваших цен, одним ZIP-архивом (каждая ведомость — своим файлом)">
                     <IconFileDown size={16} />
                   </button>
-                  <button type="button" className="bid-dl is-priced is-icon" aria-label="Скачать все расценённые ВОР"
-                    aria-busy={busy?.kind === 'priced' || undefined} disabled={anyBusy || !pricedReady} onClick={onDownloadAllPriced}
-                    title={pricedReady
-                      ? 'Скачать все расценённые ВОР — каждый в оформлении отдела с вашими ценами, итогами и анкетой, одним ZIP-архивом'
-                      : pricedHint}>
-                    <IconFileCheck size={16} />
-                  </button>
+                  {legacy && allPriced('Скачать все расценённые ВОР')}
                 </span>
               </td>
               <td className="bid-vs-total-name">
@@ -158,6 +210,7 @@ export default function BidVorSummary({
               <KindCell s={total.material} label="Материалы" />
               <KindCell s={total.work} label="Работы" />
               <TotalCell s={total} label={totalLabel} />
+              {!legacy && totalCell()}
             </tr>
             {vat && (
               <tr className={`bid-vs-vat${vat.missing ? ' is-missing' : ''}`}>
@@ -168,6 +221,7 @@ export default function BidVorSummary({
                     : `НДС: ${vat.label}`}
                 </td>
                 <td className="num">{vat.missing ? '' : vat.value}</td>
+                {!legacy && <td className="bid-vs-kp is-empty" />}
               </tr>
             )}
           </tfoot>
@@ -179,13 +233,7 @@ export default function BidVorSummary({
           {busyOne ? `Готовим расценённый ВОР «${busyOne.file_name}»…` : progressText(busy)}
         </div>
       )}
-      {/* КП фиксируется письмом на почту отдела (просьба пользователя 25.11.2026) — одной строкой (27.11.2026). */}
-      <p className="bid-vs-mail" role="note">
-        <IconLetter size={16} />
-        <span>
-          <b>КП зафиксируйте письмом:</b> скачайте расценённые ВОР <IconFileCheck size={14} /> и отправьте их на <a href={mailHref}>{TENDER_MAILBOX}</a>
-        </span>
-      </p>
+      {children}
     </section>
   )
 }

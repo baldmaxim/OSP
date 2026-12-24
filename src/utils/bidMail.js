@@ -8,7 +8,7 @@ export { TENDER_MAILBOX }
 export function kpMailHref(tender, company) {
   const number = tender?.public_tender_number
   const object = tender?.objects?.name
-  const subject = `КП по тендеру${number != null ? ` № ${number}` : ''}${company ? ` — ${company}` : ''}`
+  const subject = `КП${number != null ? ` — тендер № ${number}` : ''}${company ? ` — ${company}` : ''}`
   const body = `Добрый день!\n\nНаправляем КП${number != null ? ` по тендеру № ${number}` : ''}${object ? ` (${object})` : ''}.\n`
     + 'Файлы ВОР с ценами — во вложении.\n'
   return `mailto:${TENDER_MAILBOX}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`

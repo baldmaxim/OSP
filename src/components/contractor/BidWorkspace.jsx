@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   loadTenderFiles, downloadFileBytes, loadServerPositions, loadMyRates, loadRateHistory, saveRates, loadFormFields, loadMyForm, loadBidFiles,
   loadVorSuperseded, saveForm, VOR_CATEGORIES, loadVorChanges, loadSupplyAccess, loadSupplyPrices, requestSupplyPrices, takeSupplyPrices,
-  loadSupplyDocs, supplyDocUrl, supplyDocKey, supplyDocView, supplyDocBytes, bidFileUrl, bidFileUrlAdmin,
+  loadSupplyDocs, supplyDocUrl, supplyDocKey, supplyDocView, supplyDocBytes, bidFileUrl, bidFileUrlAdmin, loadKpState, confirmKp,
+  trackWrite,
 } from '../../services/contractorBids'
-import { vatFromAnswers, vatField, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
+import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { effectiveAnswers } from '../../utils/bidFormLinks'
+import { blankFields, fieldsText, kpGaps, kpKeys, kpView } from '../../utils/bidKpReady'
+import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
 import { ownDbEnabled } from '../../api/db'
 import { rateKey, BID_KIND_LABEL, bidPositions, sameBidPositions } from '../../utils/bidPrice'
 import { buildBidView, heldBackFiles, vorChanges, vorTotals, supplyByPosition, carryTargets } from '../../utils/bidSitePricing'
@@ -19,8 +23,9 @@ import { kpMailHref } from '../../utils/bidMail'
 import { saveAs } from 'file-saver'
 import BidPositionsTable from './BidPositionsTable'
 import BidStructureView from './BidStructureView'
-import BidFormPanel from './BidFormPanel'
-import BidVorSummary from './BidVorSummary'
+import BidVorSummary, { confirmedAtText } from './BidVorSummary'
+import KpMailNotice from './KpMailNotice'
+import KpSendDialog from './KpSendDialog'
 import BidSupplyBar from './BidSupplyBar'
 import BidImportLog from './BidImportLog'
 import './BidWorkspace.css'
@@ -33,7 +38,9 @@ const BidSupplyDocViewer = lazy(() => import('./BidSupplyDocViewer'))
 // Файл — дополнительно: «Загрузить файл с ценами» расценивает всё разом. Скачать (просьба пользователя 25.11.2026): у ведомости — файл
 // отдела и он же с вашими ценами, в строке ИТОГО — все ВОР одним ZIP, каждый своим файлом, тоже с ценами (bidVorArchive.js): цены и
 // анкета вписываются в исходную книгу отдела, оформление как на сайте (bidVorFill.js). Прежняя выгрузка «всё одной книгой» убрана.
-// КП подрядчик фиксирует письмом на почту отдела (ссылка в сводке).
+// КП подрядчик подтверждает на сайте (миграция 20270413, решения владельца 24.12.2026) и фиксирует письмом на почту отдела:
+// «Подтвердить» в строке ИТОГО доступна, когда всё расценено и анкета заполнена; тогда же сам открывается KpSendDialog. Анкета —
+// в «Моей компании» (вкладки «Анкета» здесь нет): при пустых полях рядом со вкладками — предупреждение со ссылкой туда.
 //
 // Позиции — разбор ВОР службой osp-api (bid_positions, без скачивания и разбора книги в браузере); файл, который служба ещё не
 // разобрала (или не смогла), подрядчик от администратора разбирает в браузере (у него есть доступ к файлу), учётка с регистрации ждёт
@@ -54,12 +61,11 @@ const BidSupplyDocViewer = lazy(() => import('./BidSupplyDocViewer'))
 //
 // canEdit — тендер открыт и у организации есть доступ (участник или заявка не отклонена): иначе только просмотр.
 //
-// keepInput (экран тендера подрядчика, 12.2026): ввод не теряется. Анкета после первого открытия остаётся смонтированной (скрытой) при
-// смене подвкладки расценки и сама повторяет запись после отказа (BidFormPanel); цены пишет очередь рабочего места, которая живёт, пока
-// живёт само оно, — экран держит его смонтированным при смене вкладки «Тендерный пакет» / «Отправка КП». Без keepInput всё как раньше.
+// Ввод не теряется: цены пишет очередь рабочего места, которая живёт, пока живёт само оно, — экран держит его смонтированным при
+// смене вкладки «Тендерный пакет» / «Отправка КП».
 //
 // Порядок страницы (27.11.2026, просьба пользователя «слишком много информации — сделать такой же простой вид, как в „Сравнении КП“»):
-// сводка ВОР одной таблицей (строка на ведомость, ИТОГО и ставка НДС внизу, скачать — значками слева, «КП — письмом» одной строкой),
+// сводка ВОР одной таблицей (строка на ведомость, ИТОГО и ставка НДС внизу, колонка «КП» справа, блок про письмо под таблицей),
 // затем одна строка — вкладки капсулами, как «Исходный КП / Материалы / Работы» в «Сравнении КП», справа сохранение, «Загрузить файл
 // с ценами» и «Мои прошлые цены»; цены снабжения — только на вкладке «Материалы» (они только о материалах); что сделала загрузка цен из
 // файла (BidImportLog: вернуть прежние / заменить); таблица позиций.
@@ -119,6 +125,8 @@ function readInBrowser(todo, onResult) {
 }
 
 const fileTitle = (name) => String(name || '').replace(/\.(xlsx|xlsm|xls)$/i, '')
+// Ошибки, после которых ведомость может загрузиться при следующем открытии страницы.
+const TEMPORARY_ERRORS = new Set(['download', 'parser'])
 const byTitle = (a, b) => fileTitle(a.file_name).localeCompare(fileTitle(b.file_name), 'ru', { numeric: true })
 
 const PARSE_ERROR = {
@@ -170,7 +178,7 @@ const rateEntry = (r) => ({
 
 export default function BidWorkspace({
   tender, canEdit, counterpartyName, counterpartyId = null, tenderNumbers, onSummary, serverOnly = false, previewCounterpartyId = null,
-  companyCard, companyAnswers, onCompanyAnswers, keepInput = false,
+  companyCard, companyAnswers,
 }) {
   const tenderId = tender.id
   const preview = !!previewCounterpartyId
@@ -186,10 +194,6 @@ export default function BidWorkspace({
   const [history, setHistory] = useState(null)
   const [tab, setTab] = useState('material')
   const panelId = useId()
-  // keepInput: анкета открывалась — она остаётся смонтированной при смене подвкладки (записи и повтор живут в ней).
-  const [formOpened, setFormOpened] = useState(false)
-  useEffect(() => { if (tab === 'form') setFormOpened(true) }, [tab])
-  const [formFailed, setFormFailed] = useState(false) // keepInput: в анкете есть поле, которое не записалось
   const [vorId, setVorId] = useState('')
   const [importOpen, setImportOpen] = useState(false)
   // Загрузка цен из файла: { at, files, items: [{ key, name, unit, old: { price, source } | null, file }] } — для «вернуть прежние».
@@ -201,11 +205,20 @@ export default function BidWorkspace({
   const [save, setSave] = useState({ busy: false, failed: 0, error: '', stale: false, savedAt: null })
   // Скачивание ВОР: null | { kind: 'all' | 'priced', done, total } (архив) | { kind: 'one', id } (один ВОР с ценами).
   const [dl, setDl] = useState(null)
-  // Анкета: поля администратора и ответы организации (ставка НДС нужна итогам и до открытия анкеты).
+  // Анкета: поля администратора и ответы организации (ставка НДС нужна итогам, заполненность — подтверждению). Заполняется в «Моей
+  // компании».
   const [formFields, setFormFields] = useState(null)
   const [answers, setAnswers] = useState({})
-  const [previousForm, setPreviousForm] = useState(null)
-  const [formError, setFormError] = useState('')
+  const [formLoadError, setFormLoadError] = useState('')
+  const [formSyncError, setFormSyncError] = useState('')
+  // Подтверждение КП: null — ещё читается; { supported: false } — прежний портал.
+  const [kpState, setKpState] = useState(null)
+  const [kpError, setKpError] = useState('')
+  const [confirming, setConfirming] = useState(false)
+  const [dialogOpen, setDialogOpen] = useState(false)
+  // Что подрядчик уже сделал после подтверждения: отметки шагов в блоке и окне.
+  const [downloaded, setDownloaded] = useState(false)
+  const [mailed, setMailed] = useState(false)
   // Свои файлы с расценками, загруженные прежним способом (20270113): только список для скачивания.
   const [myFiles, setMyFiles] = useState(null)
   // Цены снабжения: access — undefined (нет таблицы) | null (не просили) | строка; prices — Map ключ → цена (только с разрешением);
@@ -311,15 +324,15 @@ export default function BidWorkspace({
   useEffect(() => {
     let cancelled = false
     setFormFields(null)
-    setFormError('')
+    setFormLoadError('')
+    setFormSyncError('')
     Promise.all([loadFormFields(), loadMyForm(tenderId, previewCounterpartyId)])
-      .then(([list, { form, previous }]) => {
+      .then(([list, { form }]) => {
         if (cancelled) return
         setFormFields(list || [])
         setAnswers(Object.fromEntries(Object.entries(form?.answers || {}).map(([k, v]) => [k, v?.value ?? ''])))
-        setPreviousForm(!form && previous ? previous : null)
       })
-      .catch((e) => { if (!cancelled) { setFormFields([]); setFormError(e.message || String(e)) } })
+      .catch((e) => { if (!cancelled) { setFormFields([]); setFormLoadError(e.message || String(e)) } })
     return () => { cancelled = true }
   }, [tenderId, previewCounterpartyId])
   // Что видит подрядчик в анкете: ответы тендера, а у полей о компании — «Моя компания». companyCard / companyAnswers === undefined — ещё
@@ -330,11 +343,32 @@ export default function BidWorkspace({
     [formFields, answers, companyCard, companyAnswers, companyReady])
   const shownAnswers = effective.answers
   const vat = useMemo(() => vatFromAnswers(formFields, shownAnswers), [formFields, shownAnswers])
-  const needVat = !!vatField(formFields) && !vat
-  // Подписи цен: ставка из анкеты; пока анкета не загружена — без приставки; не указана — ссылка на «Анкету».
+  // Подписи цен: ставка из анкеты; пока анкета не загружена — без приставки; не указана — ссылка в «Мою компанию».
   const vatText = vat ? vatSuffix(vat) : ''
   const vatMissing = formFields != null && !vat
-  const pickVat = useCallback(() => setTab('form'), [])
+  const [searchParams, setSearchParams] = useSearchParams()
+  const pickVat = useCallback(() => setSearchParams({ tab: 'company', from: tenderId }), [setSearchParams, tenderId])
+
+  // ── Подтверждение КП ───────────────────────────────────────────────────────────────────────────────
+  // Состояние считает база (bid_kp_state): перечитываем после каждой записи цен и анкеты — тогда же снимается отметка.
+  const kpSeq = useRef(0)
+  const reloadKp = useCallback(async () => {
+    const seq = ++kpSeq.current
+    try {
+      const next = await loadKpState(tenderId, previewCounterpartyId)
+      if (seq === kpSeq.current) setKpState(next)
+    } catch (e) {
+      console.error('Подтверждение КП:', e)
+      if (seq === kpSeq.current) setKpState((prev) => prev || { supported: false, state: null, failed: true })
+    }
+  }, [tenderId, previewCounterpartyId])
+  useEffect(() => { setKpState(null); setKpError(''); reloadKp() }, [reloadKp])
+  const reloadKpRef = useRef(reloadKp)
+  reloadKpRef.current = reloadKp
+  // Правка цены снимает отметку сразу, не дожидаясь записи (база сделает то же триггером).
+  const dropKp = useCallback(() => setKpState((s) => (s?.state && !s.state.reset_at
+    ? { ...s, state: { ...s.state, reset_at: new Date().toISOString() } } : s)), [])
+  useEffect(() => { setDownloaded(false); setMailed(false) }, [kpState?.state?.confirmed_at])
 
   // Анкета тендера расходится с «Моей компанией» — поправить её сразу: отдел видит анкету тендера. Один раз на набор правок; без права
   // правки (просмотр от имени подрядчика, приём закрыт) — только показ.
@@ -347,14 +381,17 @@ export default function BidWorkspace({
     if (syncedRef.current === sig) return
     syncedRef.current = sig
     saveForm(tenderId, effective.patch)
-      .then(() => setAnswers((a) => ({ ...a, ...effective.patch })))
-      .catch((e) => setFormError(`Сведения из «Моей компании» не записались в анкету тендера: ${e.message || e}`))
+      .then(() => { setAnswers((a) => ({ ...a, ...effective.patch })); reloadKpRef.current() })
+      .catch((e) => setFormSyncError(`Сведения из «Моей компании» не записались в анкету тендера: ${e.message || e}`))
   }, [canEdit, companyReady, formFields, effective.patch, tenderId])
 
   // ── Цены ───────────────────────────────────────────────────────────────────────────────────────────
   const pending = useRef(new Map())
   const timer = useRef(null)
   const inFlight = useRef(false)
+  const settleRef = useRef(null)
+  // Последняя запись не прошла или часть позиций отброшена: подтверждать КП по такой расценке нельзя.
+  const saveFailed = useRef(false)
   // Сколько раз цена позиции уже уходила на запись: Esc по этому счётчику знает, видела ли база новую цену.
   const sent = useRef(new Map()) // ключ → цены, уходившие на запись, по порядку — для Esc
 
@@ -439,6 +476,8 @@ export default function BidWorkspace({
     try {
       const stale = []
       await saveIsolating(tenderId, batch, stale)
+      if (stale.length) saveFailed.current = true
+      reloadKpRef.current()
       setSave({
         busy: false, failed: pending.current.size, savedAt: new Date(), stale: stale.length > 0,
         error: stale.length
@@ -454,6 +493,8 @@ export default function BidWorkspace({
         sent.current.set(k, (sent.current.get(k) || []).slice(0, -1))
       }
       rearm = !PERMANENT_SAVE.has(String(e?.code || ''))
+      saveFailed.current = true
+      if (!rearm) reloadKpRef.current()
       setSave({ busy: false, failed: pending.current.size, error: e.message || String(e), stale: false, savedAt: null })
     } finally {
       inFlight.current = false
@@ -463,7 +504,12 @@ export default function BidWorkspace({
   const flushRef = useRef(flush)
   flushRef.current = flush
 
-  useEffect(() => () => { clearTimeout(timer.current); flushRef.current() }, [tenderId])
+  // Уход с экрана: очередь дописывается. Если запись уже идёт, остаток уйдёт следом — его дождётся и тот, кто откроет расценку
+  // снова (trackWrite): иначе на экране были бы цены без последней правки.
+  useEffect(() => () => {
+    clearTimeout(timer.current)
+    if (pending.current.size || inFlight.current) trackWrite(tenderId, settleRef.current())
+  }, [tenderId])
   useEffect(() => {
     const warn = (e) => {
       if (pending.current.size === 0 && !inFlight.current) return
@@ -477,18 +523,27 @@ export default function BidWorkspace({
 
   // Дождаться записи очереди (перед тем, как база сама запишет цены снабжения).
   const settle = useCallback(async () => {
+    saveFailed.current = false
     for (let i = 0; i < 50 && (pending.current.size || inFlight.current); i++) {
       if (!inFlight.current) await flushRef.current()
       else await new Promise((r) => setTimeout(r, 100))
+      if (saveFailed.current) break
     }
   }, [])
+  settleRef.current = settle
 
   // Править можно, только когда свои цены загружены: иначе запись поверх незагруженных затёрла бы их.
   const editable = canEdit && ratesState === 'ok'
+  const ratesRef = useRef(rates)
+  ratesRef.current = rates
 
   // Цена и (или) примечание позиции. patch: { price?, note?, source? }. Позиция — из ведомостей или цена без позиции (её убирают).
   const commit = useCallback((position, patch) => {
     if (!editable || blockedKeys.has(position.key)) return
+    const was = ratesRef.current.get(position.key)
+    const price = patch.price !== undefined ? patch.price : was?.price ?? null
+    const note = patch.note !== undefined ? patch.note : was?.note || ''
+    if (price !== (was?.price ?? null) || String(note || '').trim() !== String(was?.note || '').trim()) dropKp()
     setRates((prev) => {
       const next = new Map(prev)
       const cur = next.get(position.key) || { price: null, note: '' }
@@ -504,13 +559,11 @@ export default function BidWorkspace({
     setSave((s) => ({ ...s, failed: pending.current.size }))
     clearTimeout(timer.current)
     timer.current = setTimeout(() => flushRef.current(), SAVE_DELAY_MS)
-  }, [editable, blockedKeys])
+  }, [editable, blockedKeys, dropKp])
 
   // Esc в поле цены: вернуть цену, какой она была до правки. Набранное ещё не уходило — база остаётся с прежней ценой и её
   // источником (в том числе «цена снабжения»). Уже уходило — прежняя сумма записывается обычной правкой; отметку «цена снабжения»
   // ставит только база, поэтому такая цена становится ручной.
-  const ratesRef = useRef(rates)
-  ratesRef.current = rates
   const startPriceEdit = useCallback((position) => {
     const rate = ratesRef.current.get(position.key)
     return { price: rate?.price ?? null, source: rate?.source || 'manual', sent: sent.current.get(position.key)?.length || 0 }
@@ -590,7 +643,7 @@ export default function BidWorkspace({
     try {
       await settle()
       const n = await takeSupplyPrices(tenderId, positions.map((p) => ({ key: p.itemKey, unit_key: p.unitKey, name: p.name, unit: p.unit, volume: p.volume })), replace)
-      const [docs] = await Promise.all([readDocs(), refreshRates()])
+      const [docs] = await Promise.all([readDocs(), refreshRates(), reloadKp()])
       setSupply((s) => ({ ...s, docs, busy: false, message: n ? `Взято цен снабжения: ${n}.` : 'Цены снабжения не изменились.' }))
     } catch (e) {
       setSupply((s) => ({ ...s, busy: false, error: e.message || String(e) }))
@@ -786,6 +839,7 @@ export default function BidWorkspace({
       if (!res.bytes) { setVorError(`Ни один ВОР не скачался: ${res.failed[0]?.error || 'нет ответа хранилища'}`); return }
       if (priced && changedSince(before, await checkVorList(true), list.map((f) => f.id))) { setVorError(LIST_CHANGED); return }
       saveAs(new Blob([res.bytes], { type: 'application/zip' }), archive.vorArchiveName(tender, priced))
+      if (priced) setDownloaded(true)
       const notes = []
       if (res.failed.length) notes.push(`не скачалось ${res.failed.length} из ${list.length} (список — в «${archive.FAILED_LIST_NAME}» в архиве)`)
       if (res.unfilled.length) {
@@ -811,6 +865,7 @@ export default function BidWorkspace({
       if (res.error) { setVorError(`В «${fileTitle(f.file_name)}» цены не вписались: ${res.text}. Скачайте файл отдела значком «Исходный ВОР» (файл со стрелкой) слева в строке.`); return }
       if (changedSince(before, await checkVorList(true), [f.id])) { setVorError(LIST_CHANGED); return }
       saveAs(new Blob([res.bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), res.name)
+      setDownloaded(true)
     } catch (e) {
       setVorError(`«${fileTitle(f.file_name)}» не скачался: ${e.message || e}`)
     } finally {
@@ -821,6 +876,72 @@ export default function BidWorkspace({
   // Особые условия «Главного листа» всех ведомостей — без повторов.
   const conditions = useMemo(() => [...new Set(okFiles.flatMap((f) => f.parsed.conditions || []))], [okFiles])
 
+  // ── Готовность КП ──────────────────────────────────────────────────────────────────────────────────
+  // Не загрузившаяся ведомость (сеть) — временно: расценка неполна, подтверждать рано. Неразобранная (файл сломан, нет листов)
+  // — в КП не входит и подтверждению не мешает. Ведомости, ждущие отдел, в расценку не входят вовсе.
+  const failedFiles = fileProblems.filter((f) => !held.has(f.id))
+  const notLoaded = failedFiles.filter((f) => TEMPORARY_ERRORS.has(parsedOf(f).error || 'download'))
+  const skippedFiles = failedFiles.filter((f) => !notLoaded.includes(f))
+  const gaps = useMemo(() => kpGaps({ totals: totals.total, fields: formFields, answers: shownAnswers }), [totals, formFields, shownAnswers])
+  const waitHint = parsing ? 'Читаем ведомости…'
+    : preparing ? 'Готовим позиции ВОР — обновите страницу чуть позже'
+      : notLoaded.length ? `Ведомость «${fileTitle(notLoaded[0].file_name)}» не загрузилась — обновите страницу`
+        : blockedKeys.size ? 'Для спорных единиц ждём подтверждение состава сервером'
+          : ratesState === 'error' ? 'Ваши цены не загрузились — обновите страницу'
+            : formLoadError ? 'Анкета не загрузилась — обновите страницу'
+              : ratesState !== 'ok' || formFields === null || !companyReady || kpState === null ? 'Загружаем ваши цены и анкету…'
+                : !okFiles.length ? 'Нет разобранных ведомостей ВОР' : ''
+  const full = !waitHint && gaps.ready
+  const kpMode = kpState ? kpView({ state: kpState.state, editable: canEdit, supported: kpState.supported }) : null
+  const confirmedText = kpMode === 'confirmed' ? confirmedAtText(kpState.state.confirmed_at) : ''
+  const needConfirm = kpMode === 'confirm' || kpMode === 'stale'
+
+  // Окно открывается само, когда на вкладке «Отправка КП» всё расценено и заполнено, а КП не подтверждено: при достижении 100 %
+  // и при входе во вкладку. Закрыли — в этом заходе само не открывается. Рабочее место остаётся смонтированным и на «Тендерном
+  // пакете» (окно — порталом в body), поэтому вкладку читаем из адреса.
+  const active = parseTabParam(searchParams, CONTRACTOR_TABS, { param: CONTRACTOR_TAB_PARAM, fallback: 'package' }).tab === 'offer'
+  const closedInVisit = useRef(false)
+  const wasFull = useRef(false)
+  useEffect(() => {
+    if (!active) {
+      closedInVisit.current = false
+      wasFull.current = false
+      setDialogOpen(false)
+      return
+    }
+    if (full && !wasFull.current && !closedInVisit.current && needConfirm) setDialogOpen(true)
+    wasFull.current = full
+  }, [active, full, needConfirm])
+  const closeDialog = () => { closedInVisit.current = true; setDialogOpen(false) }
+
+  // «Подтвердить»: сначала дописать набранное и сведения о компании — база проверяет то, что у неё, а не то, что на экране.
+  const confirm = async () => {
+    if (confirming) return
+    setConfirming(true)
+    setKpError('')
+    try {
+      await settle()
+      if (saveFailed.current || pending.current.size || inFlight.current) {
+        throw new Error('не все цены записались — проверьте сохранение и подтвердите снова')
+      }
+      const patch = effective.patch
+      if (Object.keys(patch).length) {
+        await saveForm(tenderId, patch)
+        setAnswers((a) => ({ ...a, ...patch }))
+      }
+      const state = await confirmKp(tenderId, kpKeys(view))
+      kpSeq.current += 1 // чтения, начатые раньше, новую отметку не затрут
+      setKpState({ supported: true, state })
+      setDownloaded(false)
+      setMailed(false)
+    } catch (e) {
+      setKpError(`КП не подтверждено: ${e.message || e}`)
+      reloadKp()
+    } finally {
+      setConfirming(false)
+    }
+  }
+
   // ── Отрисовка ──────────────────────────────────────────────────────────────────────────────────────
   if (vor.files === null) return <div className="bid-state">Загрузка ведомостей ВОР…</div>
 
@@ -830,8 +951,9 @@ export default function BidWorkspace({
     { key: 'material', label: BID_KIND_LABEL.material, count: kindCount('material'), missing: kindMissing('material') },
     { key: 'work', label: BID_KIND_LABEL.work, count: kindCount('work'), missing: kindMissing('work') },
     { key: 'kp', label: 'Структура КП' },
-    { key: 'form', label: 'Анкета', warn: (needVat && canEdit) || formFailed, warnTitle: formFailed ? 'Часть ответов анкеты не записалась' : 'Не указана ставка НДС' },
   ]
+  // Анкета заполняется в «Моей компании»: здесь — только сколько полей пусто и ссылка туда.
+  const blank = editable && formFields && companyReady && !formLoadError ? blankFields(formFields, shownAnswers).length : 0
   const onTabKey = (e) => {
     const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
     if (!step && e.key !== 'Home' && e.key !== 'End') return
@@ -850,28 +972,23 @@ export default function BidWorkspace({
       : { label: vatLabel(vat), value: vat.exempt ? '—' : `в т. ч. ${formatAmount(vatIncluded(allTotal, vat))} ₽` }
   }
 
-  const formPanel = (
-    <BidFormPanel
-      tenderId={tenderId}
-      canEdit={canEdit}
-      fields={formFields}
-      answers={shownAnswers}
-      card={companyReady ? companyCard : null}
-      companyAnswers={companyReady ? companyAnswers : null}
-      onCompanyAnswers={onCompanyAnswers}
-      previous={previousForm}
-      error={formError}
-      onAnswers={setAnswers}
-      onPreviousUsed={() => setPreviousForm(null)}
-      keepInput={keepInput}
-      onFailed={setFormFailed}
-    />
-  )
+  const mailHref = kpMailHref(tender, counterpartyName)
+  const markMailed = () => setMailed(true)
+  const withConfirm = kpMode === null || kpMode === 'confirm' || kpMode === 'stale' || kpMode === 'confirmed'
+  const confirmed = kpMode === 'confirmed'
+  const steps = {
+    withConfirm, confirmed,
+    downloaded: downloaded && (confirmed || !withConfirm),
+    mailed: mailed && (confirmed || !withConfirm),
+  }
 
   return (
     <div className="bid-ws">
       {vor.error && <div className="bid-note is-warn">{serverOnly ? 'Позиции ВОР не загрузились' : 'Ведомости ВОР не загрузились'}: {vor.error}</div>}
       {vorError && <div className="bid-note is-warn" role="alert">{vorError}</div>}
+      {formSyncError && <div className="bid-note is-warn" role="alert">{formSyncError}</div>}
+      {formLoadError && <div className="bid-note is-warn">Анкета не загрузилась: {formLoadError}</div>}
+      {kpState?.failed && <div className="bid-note is-warn">Состояние подтверждения КП не загрузилось — обновите страницу.</div>}
       {files.length === 0 && !vor.error && (
         <div className="bid-note">ВОР ещё не опубликован — расценка появится, когда отдел загрузит ведомость в Excel.</div>
       )}
@@ -909,8 +1026,40 @@ export default function BidWorkspace({
           busy={dl}
           pricedReady={pricedReady}
           pricedHint={pricedHint}
-          mailHref={kpMailHref(tender, counterpartyName)}
           vatText={vatText}
+          kp={{
+            mode: kpMode, confirmedAt: kpState?.state?.confirmed_at, ready: full, hint: waitHint || gaps.leftText,
+            busy: confirming, onConfirm: confirm,
+          }}
+        >
+          {kpMode === 'stale' && (
+            <div className="bid-note is-warn kp-stale" role="status">Цены или анкета изменились после подтверждения — подтвердите КП снова</div>
+          )}
+          {needConfirm && skippedFiles.map((f) => (
+            <div key={f.id} className="bid-note is-warn kp-stale">Ведомость «{fileTitle(f.file_name)}» не разобрана и в КП не вошла.</div>
+          ))}
+          {kpError && !dialogOpen && <div className="bid-note is-warn kp-stale" role="alert">{kpError}</div>}
+          {tender.participationStatus !== 'declined' && (
+            <KpMailNotice steps={steps} mailHref={mailHref} onMail={markMailed} onHow={() => setDialogOpen(true)} />
+          )}
+        </BidVorSummary>
+      )}
+      {dialogOpen && active && (
+        <KpSendDialog
+          onClose={closeDialog}
+          steps={steps}
+          mailHref={mailHref}
+          onMail={markMailed}
+          confirmedText={confirmedText}
+          canConfirm={needConfirm}
+          ready={full}
+          hint={waitHint || gaps.leftText}
+          confirming={confirming}
+          onConfirm={confirm}
+          onDownload={() => downloadAll(true)}
+          downloadBusy={dl?.kind === 'priced'}
+          downloadDisabled={!!dl || !pricedReady}
+          error={kpError}
         />
       )}
 
@@ -923,6 +1072,7 @@ export default function BidWorkspace({
 
       <section className="bid-pricing" aria-label="Расценка позиций">
         <div className="bid-toolbar">
+          <div className="kp-tabs-line">
           <nav className="bid-tabs" role="tablist" aria-label="Расценка позиций" onKeyDown={onTabKey}>
             {tabs.map((t) => (
               <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} id={`${panelId}-${t.key}`}
@@ -931,10 +1081,16 @@ export default function BidWorkspace({
                 {t.label}
                 {t.count != null && <span className="bid-tab-count">{t.count}</span>}
                 {t.missing > 0 && <span className="bid-tab-missing" title={`Без цены: ${t.missing}`}>без цены {t.missing}</span>}
-                {t.warn && <span className="bid-tab-warn" title={t.warnTitle || 'Не указана ставка НДС'}>!</span>}
               </button>
             ))}
           </nav>
+          {blank > 0 && (
+            <Link className="kp-anketa" to={{ search: `?tab=company&from=${tenderId}` }}>
+              <span className="bid-tab-warn" aria-hidden="true">!</span>
+              <span>Анкета: {fieldsText(blank)} — заполнить в «Моей компании»</span>
+            </Link>
+          )}
+          </div>
           <div className="bid-toolbar-side">
             <SaveLine save={save} canEdit={canEdit} preview={preview} ratesState={ratesState} onRetry={() => flushRef.current()} onReload={loadRates} />
             {editable && (
@@ -975,8 +1131,6 @@ export default function BidWorkspace({
         )}
 
         <div className="bid-panel" role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`}>
-        {!keepInput && tab === 'form' && formPanel}
-        {keepInput && (formOpened || tab === 'form') && <div hidden={tab !== 'form'}>{formPanel}</div>}
         {(tab === 'material' || tab === 'work') && (
           <BidPositionsTable
             key={tab}

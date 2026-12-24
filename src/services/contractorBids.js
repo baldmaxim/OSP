@@ -28,6 +28,24 @@ const unwrap = ({ data, error }) => {
   return data
 }
 
+// ── Записи в пути ────────────────────────────────────────────────────────────────────────────────────
+// Из расценки уходят в «Мою компанию» и обратно (24.12.2026 № 9): экран открывается заново и читает цены, анкету и отметку, пока
+// последняя правка ещё может идти в базу. Чтения того же тендера ждут свои записи — иначе на экране были бы прежние значения.
+// Ключ '' — записи, которые касаются всех тендеров (ответы о компании).
+const writes = new Map()
+export function trackWrite(tenderId, promise) {
+  const key = tenderId || ''
+  if (!writes.has(key)) writes.set(key, new Set())
+  const done = Promise.resolve(promise).then(() => {}, () => {})
+  writes.get(key).add(done)
+  done.then(() => writes.get(key)?.delete(done))
+  return promise
+}
+const writesDone = (tenderId) => {
+  const list = [...(writes.get(tenderId) || []), ...(writes.get('') || [])]
+  return list.length ? Promise.all(list) : null
+}
+
 // ── Просмотр кабинета от имени подрядчика ────────────────────────────────────────────────────────────
 // Администратор смотрит кабинет глазами организации («Посмотреть как подрядчик»). Решение пользователя 25.11.2026: кабинет — 1 в 1 как у
 // подрядчика, а не упрощённая версия (раньше цены, анкета, просьба о ценах снабжения, «Отказаться» были только для чтения). Запросы идут
@@ -395,6 +413,7 @@ const RATE_COLUMNS = 'id, tender_id, counterparty_id, kind, item_key, unit_key, 
 
 // counterpartyId — просмотр от имени подрядчика: администратору правило показывает цены всех организаций тендера.
 export async function loadMyRates(tenderId, counterpartyId = null) {
+  await writesDone(tenderId)
   const rows = await fetchAllRows((from, to) => {
     let q = db
       .from('tender_bid_rates')
@@ -471,11 +490,13 @@ export async function saveRates(tenderId, rows) {
     if (rows.length) resetSandboxKp(tenderId)
     return rows.length
   }
-  let saved = 0
-  for (let i = 0; i < rows.length; i += SAVE_CHUNK) {
-    saved += unwrap(await db.rpc('bid_rates_save', { p_tender: tenderId, p_rows: rows.slice(i, i + SAVE_CHUNK) })) || 0
-  }
-  return saved
+  return trackWrite(tenderId, (async () => {
+    let saved = 0
+    for (let i = 0; i < rows.length; i += SAVE_CHUNK) {
+      saved += unwrap(await db.rpc('bid_rates_save', { p_tender: tenderId, p_rows: rows.slice(i, i + SAVE_CHUNK) })) || 0
+    }
+    return saved
+  })())
 }
 
 // ── Расценка на сайте: цены снабжения и изменения ВОР (миграция 20270301) ─────────────────────────────
@@ -692,11 +713,12 @@ export async function saveCompanyAnswers(answers) {
     for (const [tenderId, draft] of cabinetSandbox().kp) if (draft.confirmed_at) resetSandboxKp(tenderId)
     return Object.keys(answers || {}).length
   }
-  return unwrap(await db.rpc('bid_company_save', { p_answers: answers }))
+  return trackWrite('', db.rpc('bid_company_save', { p_answers: answers }).then(unwrap))
 }
 
 // Анкета организации по тендеру и последняя заполненная (для подстановки в новый тендер). counterpartyId — как в loadMyRates.
 export async function loadMyForm(tenderId, counterpartyId = null) {
+  await writesDone(tenderId)
   const ofOrg = (q) => (counterpartyId ? q.eq('counterparty_id', counterpartyId) : q)
   const [own, last] = await Promise.all([
     ofOrg(db.from('tender_bid_forms').select('answers, updated_at').eq('tender_id', tenderId)).maybeSingle(),
@@ -716,7 +738,7 @@ export async function saveForm(tenderId, answers) {
     if (Object.keys(answers || {}).length) resetSandboxKp(tenderId)
     return Object.keys(answers || {}).length
   }
-  return unwrap(await db.rpc('bid_form_save', { p_tender: tenderId, p_answers: answers }))
+  return trackWrite(tenderId, db.rpc('bid_form_save', { p_tender: tenderId, p_answers: answers }).then(unwrap))
 }
 
 // ── Подтверждение КП (миграция 20270413, только новый портал) ─────────────────────────────────────────
@@ -726,6 +748,7 @@ export async function saveForm(tenderId, answers) {
 // → { supported, state: { confirmed_at, items, reset_at, stale_vor, stale_form } | null }.
 // previewCounterpartyId — просмотр от имени подрядчика: настоящая отметка организации, поверх — черновик.
 export async function loadKpState(tenderId, previewCounterpartyId = null) {
+  await writesDone(tenderId)
   const args = { p_tender: tenderId }
   if (previewCounterpartyId) args.p_counterparty = previewCounterpartyId
   const { data, error } = await db.rpc('bid_kp_state', args)

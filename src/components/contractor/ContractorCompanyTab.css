@@ -22,6 +22,9 @@
 .cab-org-contact-links { display: flex; flex-wrap: wrap; gap: 0.125rem 1rem; font-variant-numeric: tabular-nums; }
 .cab-org-contact-links a, .cab-org .cab-hint a { color: var(--primary-color); }
 .cab-org > .cab-hint { margin: 0 0.25rem; }
+.cab-org > .cab-back { align-self: flex-start; }
+.cab-org-previous { margin: 0.5rem 0; }
+.cab-org-form label { overflow-wrap: anywhere; }
 .cab-org-password { display: flex; flex-direction: column; gap: 0.6rem; max-width: 26rem; }
 .cab-org-field { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.875rem; }
 .cab-org-field input {
@@ -55,6 +58,7 @@
 select.cab-org-input { max-width: 16rem; }
 .cab-org-from { font-size: 0.75rem; color: var(--text-tertiary); }
 .cab-org-state { font-size: 0.75rem; color: var(--text-tertiary); }
+.cab-org-state:empty { display: none; }
 .cab-org-state.is-saved { color: #15803d; }
 .cab-org-state.is-error { color: #b91c1c; }
 [data-theme='dark'] .cab-org-state.is-saved { color: #6ee7b7; }
