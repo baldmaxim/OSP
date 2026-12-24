@@ -7,7 +7,7 @@ import { readCsrfMark, CSRF_COOKIE } from '../../src/api/session.js'
 import { dateFromFileName as serverDateFromFileName, validDate as serverValidDate } from '../../server/osp-api/src/routes/counterpartiesImports.js'
 import {
   ATTEMPTS_KEY, RETRY_WINDOW_MS, backoffDelay, classifyUploadError, codeSummary, createAttemptStore, dateFromFileName, fileNameProblem, fingerprintOf,
-  formatDate, groupSkipsByRow, isValidDate, jobErrorText, moscowToday, pollDelay, reportDateProblem, sha256Hex, skipReasonText, successNote,
+  formatDate, groupSkipsByRow, isValidDate, jobErrorText, moscowToday, pollDelay, reportDateProblem, resultNotes, sha256Hex, skipReasonText, successNote,
 } from '../../src/components/counterparty/focus/focusImportModel.js'
 
 const memoryStorage = (initial = {}) => {
@@ -249,7 +249,7 @@ describe('Итог задания: тексты и разбор', () => {
     assert.match(jobErrorText('actor_forbidden'), /права или допуск перестали действовать.*допуск СУ-10.*Войдите заново или обратитесь к администратору/)
     assert.match(jobErrorText('apply_unavailable'), /Проверка прав или база данных были недоступны.*не применено.*Повторите/)
     assert.match(jobErrorText('apply_busy'), /Карточки реестра или права были заняты.*не применено.*Повторите/)
-    assert.equal(jobErrorText('details_unavailable'), 'Расширенные сведения карточки компании база пока не принимает: портал обновляется. Повторите загрузку позже.')
+    assert.equal(jobErrorText('details_unavailable'), 'Расширенные сведения из выгрузки база пока не принимает: портал обновляется. Повторите загрузку позже.')
     assert.doesNotMatch(jobErrorText('details_unavailable'), /не распознан/, 'код детальной выгрузки до миграции известен клиенту')
     assert.match(jobErrorText('owner_unsupported'), /не распознан/, 'кода owner_unsupported больше нет: общий текст')
     assert.match(jobErrorText('новый_код'), /не распознан/)
@@ -309,12 +309,25 @@ describe('Итог задания: тексты и разбор', () => {
   it('Расширенные сведения записаны без отчёта (detailsUpdated): итог — успех со своим пояснением; вместе с отчётом — дополнение к тексту; без поля — прежние тексты', () => {
     const only = successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 1, codes: { report_older: 1 } })
     assert.equal(only.tone, 'success')
-    assert.equal(only.text, 'Расширенные сведения обновлены в карточках: 1. Отчёт карточки не менялся: в ней уже есть отчёт той же или более поздней даты.')
+    assert.equal(only.text, 'Расширенные сведения обновлены в карточках: 1. Дата отчёта не изменилась: в карточке уже есть отчёт той же или более поздней даты.')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 1, skipped: 0, detailsUpdated: 1 }).tone, 'success', 'отчёт совпал, сведения иные')
     assert.equal(successNote({ rows: 2, updated: 1, unchanged: 0, skipped: 1, detailsUpdated: 1 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1. Расширенные сведения обновлены в карточках: 1.')
     assert.equal(successNote({ rows: 1, updated: 1, unchanged: 0, skipped: 0 }).text, 'Отчёты Контур.Фокуса обновлены в карточках: 1.')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 0 }).tone, 'warning', 'нуль — как отсутствие поля')
     assert.equal(successNote({ rows: 1, updated: 0, unchanged: 0, skipped: 1, detailsUpdated: 'x' }).tone, 'warning', 'неверное значение не считается')
+  })
+})
+
+describe('Замечания к итогу: записано с замечаниями и незнакомые столбцы', () => {
+  it('по подписи на warned и unknownColumns; без них и с неверными значениями — ничего', () => {
+    assert.deepEqual(resultNotes({ rows: 1, updated: 1 }), [])
+    assert.deepEqual(resultNotes(null), [])
+    assert.deepEqual(resultNotes({ warned: 0, unknownColumns: [] }), [])
+    assert.deepEqual(resultNotes({ warned: 'x', unknownColumns: 'Столбец' }), [])
+    assert.deepEqual(resultNotes({ warned: 2, unknownColumns: ['Новый столбец', '', 5, 'Ещё один'] }), [
+      { key: 'warned', text: 'Записано с замечаниями: 2. Сами замечания — на вкладке «Контур.Фокус» карточки, в подвкладке «Реквизиты».' },
+      { key: 'unknownColumns', text: 'Незнакомые столбцы: «Новый столбец», «Ещё один». Их значения не загружены.' },
+    ])
   })
 })
 

@@ -1,0 +1,1927 @@
+{
+ "registryNewer": {
+  "reportDate": "2026-12-18",
+  "refreshWarning": null,
+  "source": {
+   "fileName": "Мои_контрагенты-2026-12-18.xlsx",
+   "sheet": "Список организаций",
+   "row": 2,
+   "kind": "registry",
+   "importedAt": "2026-12-20T00:00:00.000Z"
+  },
+  "company": {
+   "name": "ООО «Полнота»",
+   "fullName": "МЕТКА-E",
+   "inn": "123456789012",
+   "kpp": "997701001",
+   "ogrn": "1990000001011",
+   "status": "МЕТКА-F",
+   "registeredOn": "2001-01-01",
+   "liquidatedOn": "2001-01-02",
+   "okvedCode": "МЕТКА-J",
+   "okvedName": "МЕТКА-I",
+   "smeCategory": "МЕТКА-K",
+   "staff": 7100001,
+   "authorizedCapital": "7100011",
+   "otherInfo": "МЕТКА-BE-1\nМЕТКА-BE-2"
+  },
+  "checks": [
+   {
+    "text": "МЕТКА-BD-1",
+    "tone": "neutral"
+   },
+   {
+    "text": "МЕТКА-BD-2",
+    "tone": "neutral"
+   }
+  ],
+  "finance": {
+   "year": 1999,
+   "revenue": "7100013000",
+   "netProfit": "7100014000",
+   "balance": "7100012000"
+  },
+  "arbitration": {
+   "defendant": {
+    "count": 7100018,
+    "amount": "7100017000"
+   },
+   "plaintiff": {
+    "count": 7100020,
+    "amount": "7100019000"
+   }
+  },
+  "enforcement": {
+   "count": 7100016,
+   "amount": "7100015"
+  },
+  "details": {
+   "version": 2,
+   "reportDate": "2026-12-10",
+   "lists": [
+    "МЕТКА-BG-раздел:",
+    "МЕТКА-BG-список"
+   ],
+   "names": {
+    "short": "МЕТКА-A",
+    "foreign": "МЕТКА-Сводка-foreign"
+   },
+   "registration": {
+    "authorityCode": "МЕТКА-Сводка-регорган",
+    "taxAuthorityCode": "МЕТКА-Сводка-налорган",
+    "taxRegisteredAt": "2009-04-23"
+   },
+   "contacts": {
+    "address": "МЕТКА-W-адрес",
+    "addressSince": "2001-01-21",
+    "addressFirstRecordAt": "2001-01-22",
+    "phones": [
+     "МЕТКА-V-1",
+     "МЕТКА-V-2"
+    ],
+    "emails": [
+     "МЕТКА-Сводка-почта"
+    ],
+    "sites": [
+     "МЕТКА-U-1",
+     "МЕТКА-U-2"
+    ]
+   },
+   "heads": [
+    {
+     "position": null,
+     "name": "МЕТКА-M-имя",
+     "inn": "9900030011",
+     "ogrn": "1990000030018",
+     "sharePercent": 1.5,
+     "amountRub": 7100002,
+     "since": "2001-01-03",
+     "firstRecordAt": "2001-01-04",
+     "group": "МЕТКА-M-группа",
+     "note": "МЕТКА-M-примечание"
+    },
+    {
+     "position": null,
+     "name": "МЕТКА-M-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-M-группа",
+     "note": null
+    }
+   ],
+   "founders": [
+    {
+     "name": "МЕТКА-P-имя",
+     "inn": "9900030043",
+     "ogrn": "1990000030040",
+     "sharePercent": 4.5,
+     "amountRub": 7100005,
+     "since": "2001-01-09",
+     "firstRecordAt": "2001-01-10",
+     "group": "МЕТКА-P-группа",
+     "note": "МЕТКА-P-примечание"
+    },
+    {
+     "name": "МЕТКА-P-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-P-группа",
+     "note": null
+    }
+   ],
+   "owners": [
+    {
+     "name": "МЕТКА-Сводка-владелец",
+     "inn": "990004000275",
+     "ogrn": null,
+     "sharePercent": 13.5,
+     "amountRub": null,
+     "since": "2009-05-12",
+     "firstRecordAt": "2009-05-13",
+     "note": null
+    }
+   ],
+   "okvedExtra": [
+    {
+     "code": "43.11",
+     "name": "МЕТКА-Сводка-допоквэд"
+    }
+   ],
+   "codes": {
+    "okpo": "007100029",
+    "okato": "007100034",
+    "oktmo": "007100035",
+    "okopf": "007100036",
+    "okogu": "007100037",
+    "okfs": "007100038",
+    "sfr": "007100030",
+    "pfr": "007100031",
+    "fss": "007100032",
+    "foms": "007100033"
+   },
+   "bankAccounts": [
+    {
+     "bank": "МЕТКА-Сводка-банк",
+     "note": "МЕТКА-Сводка-пометка банка"
+    }
+   ],
+   "staff": [
+    {
+     "year": 2021,
+     "headcount": 8100001,
+     "avgSalaryRub": 8100002
+    }
+   ],
+   "statistics": [
+    "МЕТКА-Сводка-статистика"
+   ],
+   "fns": {
+    "year": 2023,
+    "incomeThousandRub": 8100005,
+    "expensesThousandRub": 8100006
+   },
+   "finance": {
+    "years": [
+     2024,
+     2025
+    ],
+    "rows": [
+     {
+      "form": 1,
+      "code": "1151",
+      "name": "МЕТКА-Финансы-строка формы 1",
+      "group": "МЕТКА-Финансы-раздел формы 1",
+      "values": {
+       "2024": 8100008,
+       "2025": 8100010
+      },
+      "startValues": {
+       "2024": 8100007,
+       "2025": 8100009
+      }
+     },
+     {
+      "form": 2,
+      "code": "2151",
+      "name": "МЕТКА-Финансы-строка формы 2",
+      "group": "МЕТКА-Финансы-раздел формы 2",
+      "values": {
+       "2024": 8100012,
+       "2025": 8100014
+      },
+      "startValues": {
+       "2024": 8100011,
+       "2025": 8100013
+      }
+     },
+     {
+      "form": 3,
+      "code": "3151",
+      "name": "МЕТКА-Финансы-строка формы 3",
+      "group": "МЕТКА-Финансы-раздел формы 3",
+      "values": {
+       "2024": 8100016,
+       "2025": 8100018
+      },
+      "startValues": {
+       "2024": 8100015,
+       "2025": 8100017
+      }
+     },
+     {
+      "form": 4,
+      "code": "4151",
+      "name": "МЕТКА-Финансы-строка формы 4",
+      "group": "МЕТКА-Финансы-раздел формы 4",
+      "values": {
+       "2024": 8100020,
+       "2025": 8100022
+      },
+      "startValues": {
+       "2024": 8100019,
+       "2025": 8100021
+      }
+     },
+     {
+      "form": 6,
+      "code": "6151",
+      "name": "МЕТКА-Финансы-строка формы 6",
+      "group": "МЕТКА-Финансы-раздел формы 6",
+      "values": {
+       "2024": 8100024,
+       "2025": 8100026
+      },
+      "startValues": {
+       "2024": 8100023,
+       "2025": 8100025
+      }
+     }
+    ],
+    "notes": [
+     "*Все суммы указаны в тысячах рублей."
+    ]
+   },
+   "taxesPaid": {
+    "years": [
+     2019,
+     2020
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоги уплаченные-строка",
+      "values": {
+       "2019": 8100027,
+       "2020": 8100028
+      }
+     }
+    ],
+    "notes": [
+     "*МЕТКА-Налоги уплаченные-сноска"
+    ]
+   },
+   "taxDebts": {
+    "periods": [
+     "2022-03",
+     "2023-09"
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоги задолженность-строка",
+      "values": {
+       "2022-03": 8100029,
+       "2023-09": 8100030
+      }
+     }
+    ],
+    "notes": [
+     "*МЕТКА-Налоги задолженность-сноска"
+    ]
+   },
+   "taxBurden": {
+    "years": [
+     2018,
+     2019
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоговая нагрузка-строка",
+      "values": {
+       "2018": "МЕТКА-Налоговая нагрузка-2018",
+       "2019": "МЕТКА-Налоговая нагрузка-2019"
+      }
+     }
+    ]
+   },
+   "arbitration": {
+    "plaintiff": [
+     {
+      "date": "2009-06-13",
+      "number": "МЕТКА-Арбитраж истец-номер",
+      "category": "МЕТКА-Арбитраж истец-категория",
+      "amountRub": 8100035,
+      "status": "МЕТКА-Арбитраж истец-статус",
+      "plaintiffs": [
+       {
+        "name": "МЕТКА-Арбитраж истец-истцы",
+        "inn": "9900050018",
+        "ogrn": "1990000050016"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-истцы физлицо",
+        "inn": "990004010139",
+        "ogrn": null
+       }
+      ],
+      "defendants": [
+       {
+        "name": "МЕТКА-Арбитраж истец-ответчики",
+        "inn": "9900050025",
+        "ogrn": "1990000050027"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-ответчики физлицо",
+        "inn": "990004010202",
+        "ogrn": null
+       }
+      ],
+      "thirdParties": [
+       {
+        "name": "МЕТКА-Арбитраж истец-третьи лица",
+        "inn": "9900050032",
+        "ogrn": "1990000050038"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-третьи лица физлицо",
+        "inn": "990004010386",
+        "ogrn": null
+       }
+      ],
+      "interestedParties": [
+       {
+        "name": "МЕТКА-Арбитраж истец-заинт лица",
+        "inn": "9900050040",
+        "ogrn": "1990000050049"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-заинт лица физлицо",
+        "inn": "990004010450",
+        "ogrn": null
+       }
+      ],
+      "instances": "МЕТКА-Арбитраж истец-инстанция\n\nМЕТКА-Арбитраж истец-документ",
+      "annotation": "МЕТКА-Арбитраж истец-аннотация",
+      "note": null
+     }
+    ],
+    "defendant": [
+     {
+      "date": "2009-06-14",
+      "number": "МЕТКА-Арбитраж ответчик-номер",
+      "category": "МЕТКА-Арбитраж ответчик-категория",
+      "amountRub": 8100036,
+      "status": "МЕТКА-Арбитраж ответчик-статус",
+      "plaintiffs": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-истцы",
+        "inn": "9900060016",
+        "ogrn": "1990000060015"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-истцы физлицо",
+        "inn": "990004020176",
+        "ogrn": null
+       }
+      ],
+      "defendants": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-ответчики",
+        "inn": "9900060023",
+        "ogrn": "1990000060026"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-ответчики физлицо",
+        "inn": "990004020240",
+        "ogrn": null
+       }
+      ],
+      "thirdParties": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-третьи лица",
+        "inn": "9900060030",
+        "ogrn": "1990000060037"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-третьи лица физлицо",
+        "inn": "990004020313",
+        "ogrn": null
+       }
+      ],
+      "interestedParties": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-заинт лица",
+        "inn": "9900060048",
+        "ogrn": "1990000060048"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-заинт лица физлицо",
+        "inn": "990004020497",
+        "ogrn": null
+       }
+      ],
+      "instances": "МЕТКА-Арбитраж ответчик-инстанция\n\nМЕТКА-Арбитраж ответчик-документ",
+      "annotation": "МЕТКА-Арбитраж ответчик-аннотация",
+      "note": null
+     }
+    ]
+   },
+   "leasing": [
+    {
+     "number": "МЕТКА-Лизинг-номер",
+     "lessor": "МЕТКА-Лизинг-лизингодатель",
+     "startDate": "2009-06-05",
+     "plannedEndDate": "2009-06-06",
+     "subject": "МЕТКА-Лизинг-предмет",
+     "status": "МЕТКА-Лизинг-статус",
+     "endDate": "2009-06-07",
+     "endReason": "МЕТКА-Лизинг-причина",
+     "lessee": "МЕТКА-Лизинг-получатель",
+     "sublease": "МЕТКА-Лизинг-сублизинг",
+     "note": null
+    }
+   ],
+   "licenses": [
+    {
+     "source": "МЕТКА-Лицензии-источник",
+     "number": "МЕТКА-Лицензии-номер",
+     "registeredAt": "2009-06-08",
+     "startDate": "2009-06-09",
+     "endDate": "2009-06-10",
+     "status": "МЕТКА-Лицензии-статус",
+     "authority": "МЕТКА-Лицензии-орган",
+     "activity": "МЕТКА-Лицензии-вид",
+     "territory": "МЕТКА-Лицензии-территория",
+     "addresses": "МЕТКА-Лицензии-адреса",
+     "other": "МЕТКА-Лицензии-другие",
+     "note": null
+    }
+   ],
+   "sro": [
+    {
+     "regNumber": "МЕТКА-СРО-номер",
+     "name": "МЕТКА-СРО-наименование",
+     "memberStatus": "МЕТКА-СРО-членство",
+     "sroStatus": "МЕТКА-СРО-статус сро",
+     "registeredAt": "2009-06-11",
+     "endedAt": "2009-06-12",
+     "responsibility": "МЕТКА-СРО-ответственность",
+     "basis": "МЕТКА-СРО-основание",
+     "rightCapital": "МЕТКА-СРО-право кап",
+     "rightHazardous": "МЕТКА-СРО-право опасные",
+     "rightNuclear": "МЕТКА-СРО-право атом",
+     "obligations": "МЕТКА-СРО-обязательства",
+     "damageFund": "МЕТКА-СРО-взнос вред",
+     "contractFund": "МЕТКА-СРО-взнос договор",
+     "note": null
+    }
+   ],
+   "ekg": {
+    "grade": "МЕТКА-ЭКГ-оценка",
+    "status": "МЕТКА-ЭКГ-статус",
+    "score": 8100031,
+    "ecology": 8100032,
+    "staff": 8100033,
+    "state": 8100034,
+    "sourceUrl": "https://ekg.example/metka-source",
+    "note": null
+   },
+   "warnings": [],
+   "truncated": {},
+   "registryDate": "2026-12-18",
+   "sources": {
+    "contacts.address": "registry",
+    "contacts.phones": "registry",
+    "contacts.sites": "registry",
+    "heads": "registry",
+    "founders": "registry",
+    "names.short": "registry",
+    "kpp": "registry",
+    "lists": "registry",
+    "codes.okpo": "registry",
+    "codes.okato": "registry",
+    "codes.oktmo": "registry",
+    "codes.okopf": "registry",
+    "codes.okogu": "registry",
+    "codes.okfs": "registry",
+    "codes.sfr": "registry",
+    "codes.pfr": "registry",
+    "codes.fss": "registry",
+    "codes.foms": "registry",
+    "names.foreign": "company",
+    "registration.authorityCode": "company",
+    "registration.taxAuthorityCode": "company",
+    "registration.taxRegisteredAt": "company",
+    "contacts.emails": "company",
+    "owners": "company",
+    "okvedExtra": "company",
+    "bankAccounts": "company",
+    "staff": "company",
+    "statistics": "company",
+    "leasing": "company",
+    "licenses": "company",
+    "sro": "company",
+    "ekg": "company",
+    "recordDates": "company",
+    "fns": "company",
+    "finance": "company",
+    "taxesPaid": "company",
+    "taxDebts": "company",
+    "taxBurden": "company",
+    "arbitration.plaintiff": "company",
+    "arbitration.defendant": "company",
+    "formerHeads": "registry",
+    "shareholders": "registry",
+    "formerFounders": "registry",
+    "shares": "registry",
+    "foundedCompanies": "registry",
+    "predecessors": "registry",
+    "successors": "registry",
+    "formerAddresses": "registry",
+    "taxOffice": "registry",
+    "notes": "registry",
+    "procurement.supplierContracts": "registry",
+    "procurement.supplierPurchases": "registry",
+    "procurement.customerContracts": "registry",
+    "procurement.customerPurchases": "registry",
+    "enforcement": "registry",
+    "otherInfo": "registry"
+   },
+   "recordDates": [
+    {
+     "label": "Входит в списки",
+     "value": null,
+     "since": "2009-03-20",
+     "firstRecordAt": "2009-03-21"
+    },
+    {
+     "label": "Полное наименование",
+     "value": null,
+     "since": "2009-03-22",
+     "firstRecordAt": "2009-03-23"
+    },
+    {
+     "label": "Краткое наименование",
+     "value": null,
+     "since": "2009-03-24",
+     "firstRecordAt": "2009-03-25"
+    },
+    {
+     "label": "Иностранное наименование",
+     "value": null,
+     "since": "2009-03-26",
+     "firstRecordAt": "2009-03-27"
+    },
+    {
+     "label": "Статус",
+     "value": null,
+     "since": "2009-03-28",
+     "firstRecordAt": "2009-03-29"
+    },
+    {
+     "label": "Реестр МСП",
+     "value": null,
+     "since": "2009-03-30",
+     "firstRecordAt": "2009-03-31"
+    },
+    {
+     "label": "Среднесписочная числ.",
+     "value": null,
+     "since": "2009-04-01",
+     "firstRecordAt": "2009-04-02"
+    },
+    {
+     "label": "Средняя заработная плата",
+     "value": null,
+     "since": "2009-04-03",
+     "firstRecordAt": "2009-04-04"
+    },
+    {
+     "label": "ИНН",
+     "value": null,
+     "since": "2009-04-05",
+     "firstRecordAt": "2009-04-06"
+    },
+    {
+     "label": "КПП",
+     "value": null,
+     "since": "2009-04-07",
+     "firstRecordAt": "2009-04-08"
+    },
+    {
+     "label": "ОГРН",
+     "value": null,
+     "since": "2009-04-09",
+     "firstRecordAt": "2009-04-10"
+    },
+    {
+     "label": "Дата регистрации",
+     "value": null,
+     "since": "2009-04-12",
+     "firstRecordAt": "2009-04-13"
+    },
+    {
+     "label": "Дата ликвидации",
+     "value": null,
+     "since": "2009-04-15",
+     "firstRecordAt": "2009-04-16"
+    },
+    {
+     "label": "Код регоргана",
+     "value": null,
+     "since": "2009-04-19",
+     "firstRecordAt": "2009-04-20"
+    },
+    {
+     "label": "Код налог. органа",
+     "value": null,
+     "since": "2009-04-21",
+     "firstRecordAt": "2009-04-22"
+    },
+    {
+     "label": "Дата пост. на учет",
+     "value": null,
+     "since": "2009-04-24",
+     "firstRecordAt": "2009-04-25"
+    },
+    {
+     "label": "Сайты",
+     "value": null,
+     "since": "2009-04-26",
+     "firstRecordAt": "2009-04-27"
+    },
+    {
+     "label": "Телефоны",
+     "value": null,
+     "since": "2009-04-28",
+     "firstRecordAt": "2009-04-29"
+    },
+    {
+     "label": "Электронные почты",
+     "value": null,
+     "since": "2009-04-30",
+     "firstRecordAt": "2009-05-01"
+    },
+    {
+     "label": "Основной вид деятельности",
+     "value": null,
+     "since": "2009-05-04",
+     "firstRecordAt": "2009-05-05"
+    },
+    {
+     "label": "Дополнительный вид деятельности (заявительный)",
+     "value": null,
+     "since": "2009-05-06",
+     "firstRecordAt": "2009-05-07"
+    },
+    {
+     "label": "Уставный капитал",
+     "value": null,
+     "since": "2009-05-08",
+     "firstRecordAt": "2009-05-09"
+    },
+    {
+     "label": "ОКПО",
+     "value": null,
+     "since": "2009-05-14",
+     "firstRecordAt": "2009-05-15"
+    },
+    {
+     "label": "Рег. номер СФР",
+     "value": null,
+     "since": "2009-05-16",
+     "firstRecordAt": "2009-05-17"
+    },
+    {
+     "label": "ОКАТО",
+     "value": null,
+     "since": "2009-05-18",
+     "firstRecordAt": "2009-05-19"
+    },
+    {
+     "label": "ОКТМО",
+     "value": null,
+     "since": "2009-05-20",
+     "firstRecordAt": "2009-05-21"
+    },
+    {
+     "label": "ОКОПФ",
+     "value": null,
+     "since": "2009-05-22",
+     "firstRecordAt": "2009-05-23"
+    },
+    {
+     "label": "ОКОГУ",
+     "value": null,
+     "since": "2009-05-24",
+     "firstRecordAt": "2009-05-25"
+    },
+    {
+     "label": "ОКФС",
+     "value": null,
+     "since": "2009-05-26",
+     "firstRecordAt": "2009-05-27"
+    },
+    {
+     "label": "Банковские счета",
+     "value": null,
+     "since": "2009-05-28",
+     "firstRecordAt": "2009-05-29"
+    },
+    {
+     "label": "Банковские счета",
+     "value": null,
+     "since": "2009-05-30",
+     "firstRecordAt": "2009-05-31"
+    },
+    {
+     "label": "Статистика",
+     "value": null,
+     "since": "2009-06-01",
+     "firstRecordAt": "2009-06-02"
+    },
+    {
+     "label": "Маркеры",
+     "value": null,
+     "since": "2009-06-03",
+     "firstRecordAt": "2009-06-04"
+    }
+   ],
+   "formerHeads": [
+    {
+     "name": "МЕТКА-N-имя",
+     "inn": "9900030029",
+     "ogrn": "1990000030029",
+     "sharePercent": 2.5,
+     "amountRub": 7100003,
+     "since": "2001-01-05",
+     "firstRecordAt": "2001-01-06",
+     "group": "МЕТКА-N-группа",
+     "note": "МЕТКА-N-примечание"
+    },
+    {
+     "name": "МЕТКА-N-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-N-группа",
+     "note": null
+    }
+   ],
+   "shareholders": [
+    {
+     "name": "МЕТКА-O-имя",
+     "inn": "9900030036",
+     "ogrn": "1990000030030",
+     "sharePercent": 3.5,
+     "amountRub": 7100004,
+     "since": "2001-01-07",
+     "firstRecordAt": "2001-01-08",
+     "group": "МЕТКА-O-группа",
+     "note": "МЕТКА-O-примечание"
+    },
+    {
+     "name": "МЕТКА-O-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-O-группа",
+     "note": null
+    }
+   ],
+   "formerFounders": [
+    {
+     "name": "МЕТКА-Q-имя",
+     "inn": "9900030050",
+     "ogrn": "1990000030051",
+     "sharePercent": 5.5,
+     "amountRub": 7100006,
+     "since": "2001-01-11",
+     "firstRecordAt": "2001-01-12",
+     "group": "МЕТКА-Q-группа",
+     "note": "МЕТКА-Q-примечание"
+    },
+    {
+     "name": "МЕТКА-Q-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-Q-группа",
+     "note": null
+    }
+   ],
+   "shares": [
+    {
+     "name": "МЕТКА-R-имя",
+     "inn": "9900030068",
+     "ogrn": "1990000030062",
+     "sharePercent": 6.5,
+     "amountRub": 7100007,
+     "since": "2001-01-13",
+     "firstRecordAt": "2001-01-14",
+     "group": "МЕТКА-R-группа",
+     "note": "МЕТКА-R-примечание"
+    },
+    {
+     "name": "МЕТКА-R-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-R-группа",
+     "note": null
+    }
+   ],
+   "foundedCompanies": [
+    {
+     "name": "МЕТКА-S-имя",
+     "inn": "9900030075",
+     "ogrn": "1990000030073",
+     "sharePercent": 7.5,
+     "amountRub": 7100008,
+     "since": "2001-01-15",
+     "firstRecordAt": "2001-01-16",
+     "group": "МЕТКА-S-группа",
+     "note": "МЕТКА-S-примечание"
+    },
+    {
+     "name": "МЕТКА-S-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-S-группа",
+     "note": null
+    }
+   ],
+   "formerAddresses": [
+    {
+     "address": "МЕТКА-X-первый",
+     "since": "2001-01-23",
+     "firstRecordAt": null
+    },
+    {
+     "address": "МЕТКА-X-второй",
+     "since": "2001-01-24",
+     "firstRecordAt": "2001-01-25"
+    }
+   ],
+   "procurement": {
+    "supplierContracts": {
+     "amountRub": 7100021000,
+     "count": 7100022
+    },
+    "supplierPurchases": {
+     "amountRub": 7100023000,
+     "count": 7100024
+    },
+    "customerContracts": {
+     "amountRub": 7100025000,
+     "count": 7100026
+    },
+    "customerPurchases": {
+     "amountRub": 7100027000,
+     "count": 7100028
+    }
+   },
+   "taxOffice": "МЕТКА-BA",
+   "notes": "МЕТКА-BF-1\nМЕТКА-BF-2\nМЕТКА-BF-3",
+   "predecessors": [
+    {
+     "name": "МЕТКА-BB-имя",
+     "inn": "9900030082",
+     "ogrn": "1990000030084",
+     "sharePercent": 8.5,
+     "amountRub": 7100009,
+     "since": "2001-01-17",
+     "firstRecordAt": "2001-01-18",
+     "group": "МЕТКА-BB-группа",
+     "note": "МЕТКА-BB-примечание"
+    },
+    {
+     "name": "МЕТКА-BB-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-BB-группа",
+     "note": null
+    }
+   ],
+   "successors": [
+    {
+     "name": "МЕТКА-BC-имя",
+     "inn": "9900030090",
+     "ogrn": "1990000030095",
+     "sharePercent": 9.5,
+     "amountRub": 7100010,
+     "since": "2001-01-19",
+     "firstRecordAt": "2001-01-20",
+     "group": "МЕТКА-BC-группа",
+     "note": "МЕТКА-BC-примечание"
+    },
+    {
+     "name": "МЕТКА-BC-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-BC-группа",
+     "note": null
+    }
+   ],
+   "kpp": "997701001",
+   "registryDates": {}
+  },
+  "keptFields": {}
+ },
+ "companyNewer": {
+  "reportDate": "2026-12-18",
+  "refreshWarning": null,
+  "source": {
+   "fileName": "Полнота-1990000001011-2026-12-18.xlsx",
+   "sheet": "Сводка и история",
+   "row": 1,
+   "kind": "company",
+   "importedAt": "2026-12-20T00:00:00.000Z"
+  },
+  "company": {
+   "name": "ООО «Полнота»",
+   "fullName": "МЕТКА-Сводка-полное",
+   "inn": "123456789012",
+   "kpp": "997701001",
+   "ogrn": "1990000001011",
+   "status": "МЕТКА-Сводка-статус",
+   "registeredOn": "2009-04-11",
+   "liquidatedOn": "2009-04-14",
+   "okvedCode": "41.20",
+   "okvedName": "МЕТКА-Сводка-оквэд",
+   "smeCategory": "МЕТКА-Сводка-мсп",
+   "staff": 8100001,
+   "authorizedCapital": "8100003",
+   "otherInfo": "МЕТКА-BE-1\nМЕТКА-BE-2"
+  },
+  "checks": [
+   {
+    "text": "МЕТКА-Сводка-маркер",
+    "tone": "neutral"
+   }
+  ],
+  "finance": {
+   "year": 1999,
+   "revenue": "7100013000",
+   "netProfit": "7100014000",
+   "balance": "7100012000"
+  },
+  "arbitration": {
+   "defendant": {
+    "count": 0,
+    "amount": "0"
+   },
+   "plaintiff": {
+    "count": 0,
+    "amount": "0"
+   }
+  },
+  "enforcement": {
+   "count": 7100016,
+   "amount": "7100015"
+  },
+  "details": {
+   "version": 2,
+   "reportDate": "2026-12-18",
+   "lists": [
+    "МЕТКА-Сводка-список"
+   ],
+   "names": {
+    "short": "МЕТКА-Сводка-краткое",
+    "foreign": "МЕТКА-Сводка-foreign"
+   },
+   "registration": {
+    "authorityCode": "МЕТКА-Сводка-регорган",
+    "taxAuthorityCode": "МЕТКА-Сводка-налорган",
+    "taxRegisteredAt": "2009-04-23"
+   },
+   "contacts": {
+    "address": "МЕТКА-Сводка-адрес",
+    "addressSince": "2009-04-17",
+    "addressFirstRecordAt": "2009-04-18",
+    "phones": [
+     "МЕТКА-Сводка-телефон"
+    ],
+    "emails": [
+     "МЕТКА-Сводка-почта"
+    ],
+    "sites": [
+     "МЕТКА-Сводка-сайт"
+    ]
+   },
+   "heads": [
+    {
+     "position": "Генеральный директор",
+     "name": "МЕТКА-Сводка-руководитель",
+     "inn": "990004000109",
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": "2009-05-02",
+     "firstRecordAt": "2009-05-03",
+     "group": null,
+     "note": null
+    }
+   ],
+   "founders": [
+    {
+     "name": "МЕТКА-Сводка-учредитель",
+     "inn": "9900004011",
+     "ogrn": "1990000004014",
+     "sharePercent": 12.5,
+     "amountRub": 8100004,
+     "since": "2009-05-10",
+     "firstRecordAt": "2009-05-11",
+     "group": null,
+     "note": null
+    }
+   ],
+   "owners": [
+    {
+     "name": "МЕТКА-Сводка-владелец",
+     "inn": "990004000275",
+     "ogrn": null,
+     "sharePercent": 13.5,
+     "amountRub": null,
+     "since": "2009-05-12",
+     "firstRecordAt": "2009-05-13",
+     "note": null
+    }
+   ],
+   "okvedExtra": [
+    {
+     "code": "43.11",
+     "name": "МЕТКА-Сводка-допоквэд"
+    }
+   ],
+   "codes": {
+    "okpo": "МЕТКА-Сводка-ОКПО",
+    "okato": "МЕТКА-Сводка-ОКАТО",
+    "oktmo": "МЕТКА-Сводка-ОКТМО",
+    "okopf": "МЕТКА-Сводка-ОКОПФ",
+    "okogu": "МЕТКА-Сводка-ОКОГУ",
+    "okfs": "МЕТКА-Сводка-ОКФС",
+    "sfr": "МЕТКА-Сводка-Рег. номер СФР",
+    "pfr": "007100031",
+    "fss": "007100032",
+    "foms": "007100033"
+   },
+   "bankAccounts": [
+    {
+     "bank": "МЕТКА-Сводка-банк",
+     "note": "МЕТКА-Сводка-пометка банка"
+    }
+   ],
+   "staff": [
+    {
+     "year": 2021,
+     "headcount": 8100001,
+     "avgSalaryRub": 8100002
+    }
+   ],
+   "statistics": [
+    "МЕТКА-Сводка-статистика"
+   ],
+   "fns": {
+    "year": 2023,
+    "incomeThousandRub": 8100005,
+    "expensesThousandRub": 8100006
+   },
+   "finance": {
+    "years": [
+     2024,
+     2025
+    ],
+    "rows": [
+     {
+      "form": 1,
+      "code": "1151",
+      "name": "МЕТКА-Финансы-строка формы 1",
+      "group": "МЕТКА-Финансы-раздел формы 1",
+      "values": {
+       "2024": 8100008,
+       "2025": 8100010
+      },
+      "startValues": {
+       "2024": 8100007,
+       "2025": 8100009
+      }
+     },
+     {
+      "form": 2,
+      "code": "2151",
+      "name": "МЕТКА-Финансы-строка формы 2",
+      "group": "МЕТКА-Финансы-раздел формы 2",
+      "values": {
+       "2024": 8100012,
+       "2025": 8100014
+      },
+      "startValues": {
+       "2024": 8100011,
+       "2025": 8100013
+      }
+     },
+     {
+      "form": 3,
+      "code": "3151",
+      "name": "МЕТКА-Финансы-строка формы 3",
+      "group": "МЕТКА-Финансы-раздел формы 3",
+      "values": {
+       "2024": 8100016,
+       "2025": 8100018
+      },
+      "startValues": {
+       "2024": 8100015,
+       "2025": 8100017
+      }
+     },
+     {
+      "form": 4,
+      "code": "4151",
+      "name": "МЕТКА-Финансы-строка формы 4",
+      "group": "МЕТКА-Финансы-раздел формы 4",
+      "values": {
+       "2024": 8100020,
+       "2025": 8100022
+      },
+      "startValues": {
+       "2024": 8100019,
+       "2025": 8100021
+      }
+     },
+     {
+      "form": 6,
+      "code": "6151",
+      "name": "МЕТКА-Финансы-строка формы 6",
+      "group": "МЕТКА-Финансы-раздел формы 6",
+      "values": {
+       "2024": 8100024,
+       "2025": 8100026
+      },
+      "startValues": {
+       "2024": 8100023,
+       "2025": 8100025
+      }
+     }
+    ],
+    "notes": [
+     "*Все суммы указаны в тысячах рублей."
+    ]
+   },
+   "taxesPaid": {
+    "years": [
+     2019,
+     2020
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоги уплаченные-строка",
+      "values": {
+       "2019": 8100027,
+       "2020": 8100028
+      }
+     }
+    ],
+    "notes": [
+     "*МЕТКА-Налоги уплаченные-сноска"
+    ]
+   },
+   "taxDebts": {
+    "periods": [
+     "2022-03",
+     "2023-09"
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоги задолженность-строка",
+      "values": {
+       "2022-03": 8100029,
+       "2023-09": 8100030
+      }
+     }
+    ],
+    "notes": [
+     "*МЕТКА-Налоги задолженность-сноска"
+    ]
+   },
+   "taxBurden": {
+    "years": [
+     2018,
+     2019
+    ],
+    "rows": [
+     {
+      "name": "МЕТКА-Налоговая нагрузка-строка",
+      "values": {
+       "2018": "МЕТКА-Налоговая нагрузка-2018",
+       "2019": "МЕТКА-Налоговая нагрузка-2019"
+      }
+     }
+    ]
+   },
+   "arbitration": {
+    "plaintiff": [
+     {
+      "date": "2009-06-13",
+      "number": "МЕТКА-Арбитраж истец-номер",
+      "category": "МЕТКА-Арбитраж истец-категория",
+      "amountRub": 8100035,
+      "status": "МЕТКА-Арбитраж истец-статус",
+      "plaintiffs": [
+       {
+        "name": "МЕТКА-Арбитраж истец-истцы",
+        "inn": "9900050018",
+        "ogrn": "1990000050016"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-истцы физлицо",
+        "inn": "990004010139",
+        "ogrn": null
+       }
+      ],
+      "defendants": [
+       {
+        "name": "МЕТКА-Арбитраж истец-ответчики",
+        "inn": "9900050025",
+        "ogrn": "1990000050027"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-ответчики физлицо",
+        "inn": "990004010202",
+        "ogrn": null
+       }
+      ],
+      "thirdParties": [
+       {
+        "name": "МЕТКА-Арбитраж истец-третьи лица",
+        "inn": "9900050032",
+        "ogrn": "1990000050038"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-третьи лица физлицо",
+        "inn": "990004010386",
+        "ogrn": null
+       }
+      ],
+      "interestedParties": [
+       {
+        "name": "МЕТКА-Арбитраж истец-заинт лица",
+        "inn": "9900050040",
+        "ogrn": "1990000050049"
+       },
+       {
+        "name": "МЕТКА-Арбитраж истец-заинт лица физлицо",
+        "inn": "990004010450",
+        "ogrn": null
+       }
+      ],
+      "instances": "МЕТКА-Арбитраж истец-инстанция\n\nМЕТКА-Арбитраж истец-документ",
+      "annotation": "МЕТКА-Арбитраж истец-аннотация",
+      "note": null
+     }
+    ],
+    "defendant": [
+     {
+      "date": "2009-06-14",
+      "number": "МЕТКА-Арбитраж ответчик-номер",
+      "category": "МЕТКА-Арбитраж ответчик-категория",
+      "amountRub": 8100036,
+      "status": "МЕТКА-Арбитраж ответчик-статус",
+      "plaintiffs": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-истцы",
+        "inn": "9900060016",
+        "ogrn": "1990000060015"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-истцы физлицо",
+        "inn": "990004020176",
+        "ogrn": null
+       }
+      ],
+      "defendants": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-ответчики",
+        "inn": "9900060023",
+        "ogrn": "1990000060026"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-ответчики физлицо",
+        "inn": "990004020240",
+        "ogrn": null
+       }
+      ],
+      "thirdParties": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-третьи лица",
+        "inn": "9900060030",
+        "ogrn": "1990000060037"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-третьи лица физлицо",
+        "inn": "990004020313",
+        "ogrn": null
+       }
+      ],
+      "interestedParties": [
+       {
+        "name": "МЕТКА-Арбитраж ответчик-заинт лица",
+        "inn": "9900060048",
+        "ogrn": "1990000060048"
+       },
+       {
+        "name": "МЕТКА-Арбитраж ответчик-заинт лица физлицо",
+        "inn": "990004020497",
+        "ogrn": null
+       }
+      ],
+      "instances": "МЕТКА-Арбитраж ответчик-инстанция\n\nМЕТКА-Арбитраж ответчик-документ",
+      "annotation": "МЕТКА-Арбитраж ответчик-аннотация",
+      "note": null
+     }
+    ]
+   },
+   "leasing": [
+    {
+     "number": "МЕТКА-Лизинг-номер",
+     "lessor": "МЕТКА-Лизинг-лизингодатель",
+     "startDate": "2009-06-05",
+     "plannedEndDate": "2009-06-06",
+     "subject": "МЕТКА-Лизинг-предмет",
+     "status": "МЕТКА-Лизинг-статус",
+     "endDate": "2009-06-07",
+     "endReason": "МЕТКА-Лизинг-причина",
+     "lessee": "МЕТКА-Лизинг-получатель",
+     "sublease": "МЕТКА-Лизинг-сублизинг",
+     "note": null
+    }
+   ],
+   "licenses": [
+    {
+     "source": "МЕТКА-Лицензии-источник",
+     "number": "МЕТКА-Лицензии-номер",
+     "registeredAt": "2009-06-08",
+     "startDate": "2009-06-09",
+     "endDate": "2009-06-10",
+     "status": "МЕТКА-Лицензии-статус",
+     "authority": "МЕТКА-Лицензии-орган",
+     "activity": "МЕТКА-Лицензии-вид",
+     "territory": "МЕТКА-Лицензии-территория",
+     "addresses": "МЕТКА-Лицензии-адреса",
+     "other": "МЕТКА-Лицензии-другие",
+     "note": null
+    }
+   ],
+   "sro": [
+    {
+     "regNumber": "МЕТКА-СРО-номер",
+     "name": "МЕТКА-СРО-наименование",
+     "memberStatus": "МЕТКА-СРО-членство",
+     "sroStatus": "МЕТКА-СРО-статус сро",
+     "registeredAt": "2009-06-11",
+     "endedAt": "2009-06-12",
+     "responsibility": "МЕТКА-СРО-ответственность",
+     "basis": "МЕТКА-СРО-основание",
+     "rightCapital": "МЕТКА-СРО-право кап",
+     "rightHazardous": "МЕТКА-СРО-право опасные",
+     "rightNuclear": "МЕТКА-СРО-право атом",
+     "obligations": "МЕТКА-СРО-обязательства",
+     "damageFund": "МЕТКА-СРО-взнос вред",
+     "contractFund": "МЕТКА-СРО-взнос договор",
+     "note": null
+    }
+   ],
+   "ekg": {
+    "grade": "МЕТКА-ЭКГ-оценка",
+    "status": "МЕТКА-ЭКГ-статус",
+    "score": 8100031,
+    "ecology": 8100032,
+    "staff": 8100033,
+    "state": 8100034,
+    "sourceUrl": "https://ekg.example/metka-source",
+    "note": null
+   },
+   "warnings": [],
+   "truncated": {},
+   "registryDate": "2026-12-10",
+   "sources": {
+    "contacts.address": "company",
+    "contacts.phones": "company",
+    "contacts.sites": "company",
+    "heads": "company",
+    "founders": "company",
+    "names.short": "company",
+    "kpp": "company",
+    "lists": "company",
+    "codes.okpo": "company",
+    "codes.okato": "company",
+    "codes.oktmo": "company",
+    "codes.okopf": "company",
+    "codes.okogu": "company",
+    "codes.okfs": "company",
+    "codes.sfr": "company",
+    "codes.pfr": "registry",
+    "codes.fss": "registry",
+    "codes.foms": "registry",
+    "names.foreign": "company",
+    "registration.authorityCode": "company",
+    "registration.taxAuthorityCode": "company",
+    "registration.taxRegisteredAt": "company",
+    "contacts.emails": "company",
+    "owners": "company",
+    "okvedExtra": "company",
+    "bankAccounts": "company",
+    "staff": "company",
+    "statistics": "company",
+    "leasing": "company",
+    "licenses": "company",
+    "sro": "company",
+    "ekg": "company",
+    "recordDates": "company",
+    "fns": "company",
+    "finance": "company",
+    "taxesPaid": "company",
+    "taxDebts": "company",
+    "taxBurden": "company",
+    "arbitration.plaintiff": "company",
+    "arbitration.defendant": "company",
+    "formerHeads": "registry",
+    "shareholders": "registry",
+    "formerFounders": "registry",
+    "shares": "registry",
+    "foundedCompanies": "registry",
+    "predecessors": "registry",
+    "successors": "registry",
+    "formerAddresses": "registry",
+    "taxOffice": "registry",
+    "notes": "registry",
+    "procurement.supplierContracts": "registry",
+    "procurement.supplierPurchases": "registry",
+    "procurement.customerContracts": "registry",
+    "procurement.customerPurchases": "registry",
+    "enforcement": "registry",
+    "otherInfo": "registry"
+   },
+   "recordDates": [
+    {
+     "label": "Входит в списки",
+     "value": null,
+     "since": "2009-03-20",
+     "firstRecordAt": "2009-03-21"
+    },
+    {
+     "label": "Полное наименование",
+     "value": null,
+     "since": "2009-03-22",
+     "firstRecordAt": "2009-03-23"
+    },
+    {
+     "label": "Краткое наименование",
+     "value": null,
+     "since": "2009-03-24",
+     "firstRecordAt": "2009-03-25"
+    },
+    {
+     "label": "Иностранное наименование",
+     "value": null,
+     "since": "2009-03-26",
+     "firstRecordAt": "2009-03-27"
+    },
+    {
+     "label": "Статус",
+     "value": null,
+     "since": "2009-03-28",
+     "firstRecordAt": "2009-03-29"
+    },
+    {
+     "label": "Реестр МСП",
+     "value": null,
+     "since": "2009-03-30",
+     "firstRecordAt": "2009-03-31"
+    },
+    {
+     "label": "Среднесписочная числ.",
+     "value": null,
+     "since": "2009-04-01",
+     "firstRecordAt": "2009-04-02"
+    },
+    {
+     "label": "Средняя заработная плата",
+     "value": null,
+     "since": "2009-04-03",
+     "firstRecordAt": "2009-04-04"
+    },
+    {
+     "label": "ИНН",
+     "value": null,
+     "since": "2009-04-05",
+     "firstRecordAt": "2009-04-06"
+    },
+    {
+     "label": "КПП",
+     "value": null,
+     "since": "2009-04-07",
+     "firstRecordAt": "2009-04-08"
+    },
+    {
+     "label": "ОГРН",
+     "value": null,
+     "since": "2009-04-09",
+     "firstRecordAt": "2009-04-10"
+    },
+    {
+     "label": "Дата регистрации",
+     "value": null,
+     "since": "2009-04-12",
+     "firstRecordAt": "2009-04-13"
+    },
+    {
+     "label": "Дата ликвидации",
+     "value": null,
+     "since": "2009-04-15",
+     "firstRecordAt": "2009-04-16"
+    },
+    {
+     "label": "Код регоргана",
+     "value": null,
+     "since": "2009-04-19",
+     "firstRecordAt": "2009-04-20"
+    },
+    {
+     "label": "Код налог. органа",
+     "value": null,
+     "since": "2009-04-21",
+     "firstRecordAt": "2009-04-22"
+    },
+    {
+     "label": "Дата пост. на учет",
+     "value": null,
+     "since": "2009-04-24",
+     "firstRecordAt": "2009-04-25"
+    },
+    {
+     "label": "Сайты",
+     "value": null,
+     "since": "2009-04-26",
+     "firstRecordAt": "2009-04-27"
+    },
+    {
+     "label": "Телефоны",
+     "value": null,
+     "since": "2009-04-28",
+     "firstRecordAt": "2009-04-29"
+    },
+    {
+     "label": "Электронные почты",
+     "value": null,
+     "since": "2009-04-30",
+     "firstRecordAt": "2009-05-01"
+    },
+    {
+     "label": "Основной вид деятельности",
+     "value": null,
+     "since": "2009-05-04",
+     "firstRecordAt": "2009-05-05"
+    },
+    {
+     "label": "Дополнительный вид деятельности (заявительный)",
+     "value": null,
+     "since": "2009-05-06",
+     "firstRecordAt": "2009-05-07"
+    },
+    {
+     "label": "Уставный капитал",
+     "value": null,
+     "since": "2009-05-08",
+     "firstRecordAt": "2009-05-09"
+    },
+    {
+     "label": "ОКПО",
+     "value": null,
+     "since": "2009-05-14",
+     "firstRecordAt": "2009-05-15"
+    },
+    {
+     "label": "Рег. номер СФР",
+     "value": null,
+     "since": "2009-05-16",
+     "firstRecordAt": "2009-05-17"
+    },
+    {
+     "label": "ОКАТО",
+     "value": null,
+     "since": "2009-05-18",
+     "firstRecordAt": "2009-05-19"
+    },
+    {
+     "label": "ОКТМО",
+     "value": null,
+     "since": "2009-05-20",
+     "firstRecordAt": "2009-05-21"
+    },
+    {
+     "label": "ОКОПФ",
+     "value": null,
+     "since": "2009-05-22",
+     "firstRecordAt": "2009-05-23"
+    },
+    {
+     "label": "ОКОГУ",
+     "value": null,
+     "since": "2009-05-24",
+     "firstRecordAt": "2009-05-25"
+    },
+    {
+     "label": "ОКФС",
+     "value": null,
+     "since": "2009-05-26",
+     "firstRecordAt": "2009-05-27"
+    },
+    {
+     "label": "Банковские счета",
+     "value": null,
+     "since": "2009-05-28",
+     "firstRecordAt": "2009-05-29"
+    },
+    {
+     "label": "Банковские счета",
+     "value": null,
+     "since": "2009-05-30",
+     "firstRecordAt": "2009-05-31"
+    },
+    {
+     "label": "Статистика",
+     "value": null,
+     "since": "2009-06-01",
+     "firstRecordAt": "2009-06-02"
+    },
+    {
+     "label": "Маркеры",
+     "value": null,
+     "since": "2009-06-03",
+     "firstRecordAt": "2009-06-04"
+    }
+   ],
+   "formerHeads": [
+    {
+     "name": "МЕТКА-N-имя",
+     "inn": "9900030029",
+     "ogrn": "1990000030029",
+     "sharePercent": 2.5,
+     "amountRub": 7100003,
+     "since": "2001-01-05",
+     "firstRecordAt": "2001-01-06",
+     "group": "МЕТКА-N-группа",
+     "note": "МЕТКА-N-примечание"
+    },
+    {
+     "name": "МЕТКА-N-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-N-группа",
+     "note": null
+    }
+   ],
+   "shareholders": [
+    {
+     "name": "МЕТКА-O-имя",
+     "inn": "9900030036",
+     "ogrn": "1990000030030",
+     "sharePercent": 3.5,
+     "amountRub": 7100004,
+     "since": "2001-01-07",
+     "firstRecordAt": "2001-01-08",
+     "group": "МЕТКА-O-группа",
+     "note": "МЕТКА-O-примечание"
+    },
+    {
+     "name": "МЕТКА-O-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-O-группа",
+     "note": null
+    }
+   ],
+   "formerFounders": [
+    {
+     "name": "МЕТКА-Q-имя",
+     "inn": "9900030050",
+     "ogrn": "1990000030051",
+     "sharePercent": 5.5,
+     "amountRub": 7100006,
+     "since": "2001-01-11",
+     "firstRecordAt": "2001-01-12",
+     "group": "МЕТКА-Q-группа",
+     "note": "МЕТКА-Q-примечание"
+    },
+    {
+     "name": "МЕТКА-Q-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-Q-группа",
+     "note": null
+    }
+   ],
+   "shares": [
+    {
+     "name": "МЕТКА-R-имя",
+     "inn": "9900030068",
+     "ogrn": "1990000030062",
+     "sharePercent": 6.5,
+     "amountRub": 7100007,
+     "since": "2001-01-13",
+     "firstRecordAt": "2001-01-14",
+     "group": "МЕТКА-R-группа",
+     "note": "МЕТКА-R-примечание"
+    },
+    {
+     "name": "МЕТКА-R-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-R-группа",
+     "note": null
+    }
+   ],
+   "foundedCompanies": [
+    {
+     "name": "МЕТКА-S-имя",
+     "inn": "9900030075",
+     "ogrn": "1990000030073",
+     "sharePercent": 7.5,
+     "amountRub": 7100008,
+     "since": "2001-01-15",
+     "firstRecordAt": "2001-01-16",
+     "group": "МЕТКА-S-группа",
+     "note": "МЕТКА-S-примечание"
+    },
+    {
+     "name": "МЕТКА-S-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-S-группа",
+     "note": null
+    }
+   ],
+   "formerAddresses": [
+    {
+     "address": "МЕТКА-X-первый",
+     "since": "2001-01-23",
+     "firstRecordAt": null
+    },
+    {
+     "address": "МЕТКА-X-второй",
+     "since": "2001-01-24",
+     "firstRecordAt": "2001-01-25"
+    }
+   ],
+   "procurement": {
+    "supplierContracts": {
+     "amountRub": 7100021000,
+     "count": 7100022
+    },
+    "supplierPurchases": {
+     "amountRub": 7100023000,
+     "count": 7100024
+    },
+    "customerContracts": {
+     "amountRub": 7100025000,
+     "count": 7100026
+    },
+    "customerPurchases": {
+     "amountRub": 7100027000,
+     "count": 7100028
+    }
+   },
+   "taxOffice": "МЕТКА-BA",
+   "notes": "МЕТКА-BF-1\nМЕТКА-BF-2\nМЕТКА-BF-3",
+   "predecessors": [
+    {
+     "name": "МЕТКА-BB-имя",
+     "inn": "9900030082",
+     "ogrn": "1990000030084",
+     "sharePercent": 8.5,
+     "amountRub": 7100009,
+     "since": "2001-01-17",
+     "firstRecordAt": "2001-01-18",
+     "group": "МЕТКА-BB-группа",
+     "note": "МЕТКА-BB-примечание"
+    },
+    {
+     "name": "МЕТКА-BB-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-BB-группа",
+     "note": null
+    }
+   ],
+   "successors": [
+    {
+     "name": "МЕТКА-BC-имя",
+     "inn": "9900030090",
+     "ogrn": "1990000030095",
+     "sharePercent": 9.5,
+     "amountRub": 7100010,
+     "since": "2001-01-19",
+     "firstRecordAt": "2001-01-20",
+     "group": "МЕТКА-BC-группа",
+     "note": "МЕТКА-BC-примечание"
+    },
+    {
+     "name": "МЕТКА-BC-еще 5 юрлиц",
+     "inn": null,
+     "ogrn": null,
+     "sharePercent": null,
+     "amountRub": null,
+     "since": null,
+     "firstRecordAt": null,
+     "group": "МЕТКА-BC-группа",
+     "note": null
+    }
+   ],
+   "kpp": "997701001",
+   "registryDates": {}
+  },
+  "keptFields": {
+   "finance.year": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.revenue": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.netProfit": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   },
+   "finance.balance": {
+    "date": "2026-12-10",
+    "kind": "registry"
+   }
+  }
+ }
+}

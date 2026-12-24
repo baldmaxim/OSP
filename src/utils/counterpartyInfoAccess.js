@@ -17,6 +17,8 @@
 //                пустая сводка показала бы ложное «нет документа».
 //   contracts    дерево «объект → договоры → ДС»: «Договоры» (полные колонки договоров).
 //   dcRequests   заявки на ДС в том же дереве: «Заявки на ДС».
+//   focus        вкладка «Контур.Фокус» (только чтение): отчёт сервер отдаёт по праву просмотра «Контрагентов» — без него вкладки нет
+//                и отчёт не запрашивается.
 //   openInCounterparties  кнопка «Открыть в «Контрагентах»»: маршрут закрыт тем же правом просмотра.
 export function counterpartyInfoAccess(canView) {
   const counterparties = Boolean(canView('counterparties'))
@@ -25,6 +27,7 @@ export function counterpartyInfoAccess(canView) {
     affiliates: counterparties,
     manualLinks: counterparties,
     documents: counterparties,
+    focus: counterparties,
     contracts: Boolean(canView('contracts')),
     dcRequests: Boolean(canView('dc_requests')),
     openInCounterparties: counterparties,

@@ -90,8 +90,14 @@ describe('деньги: каноническая десятичная строк
     assert.equal(moneyValue(txt('12\u202f345'), {}), '12345')
     assert.equal(moneyValue(txt('  -327 500  '), k), '-327500000')
   })
+  it('суффиксы «руб.», «руб», «₽» отбрасываются; масштаб тыс. руб применяется к числу', () => {
+    assert.equal(moneyValue(txt('150 000 руб.'), {}), '150000')
+    assert.equal(moneyValue(txt('150\u00a0000,50\u00a0руб'), {}), '150000.50')
+    assert.equal(moneyValue(txt('100₽'), {}), '100')
+    assert.equal(moneyValue(txt('-1,5 Руб.'), k), '-1500')
+  })
   it('иные записи — ошибка поля', () => {
-    for (const bad of ['1,234.56', '1.234,56', '1 23', '12 3456', '1e3', 'abc', '₽ 100', '100 руб', '+5', '--5', '', '.', '1,', '- 5', '1,2,3', 'NaN', '−5']) {
+    for (const bad of ['1,234.56', '1.234,56', '1 23', '12 3456', '1e3', 'abc', '₽ 100', '100 рублей', '100 тыс. руб', 'руб.', '+5', '--5', '', '.', '1,', '- 5', '1,2,3', 'NaN', '−5']) {
       if (bad === '') continue
       assert.equal(moneyValue(txt(bad), {}), INVALID, JSON.stringify(bad))
     }

@@ -107,7 +107,8 @@ export function createCounterpartyFocusClient({ fetchImpl }) {
 
   return {
     // Отчёт карточки: { id, version, state: 'ready' | 'empty' | 'no-inn', report } или, при совпадении version, { id, version, unchanged: true }.
-    getCard: (id, { version, signal } = {}) => call(`/cards/${part(id)}${query({ version })}`, { signal }),
+    // texts — вместе с инстанциями и аннотациями дел (у тяжёлого отчёта без него их нет: report.details.caseTextsOmitted).
+    getCard: (id, { version, texts, signal } = {}) => call(`/cards/${part(id)}${query({ version, texts: texts ? 1 : null })}`, { signal }),
 
     // ID карточек, у которых есть отчёт (реестр: число и фильтр «Сверка Контур Фокус») → массив UUID.
     listReady: async ({ signal } = {}) => {

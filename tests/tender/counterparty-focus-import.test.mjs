@@ -291,6 +291,30 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
     } finally { await close() }
   })
 
+  it('итог с замечаниями: «Записано с замечаниями», незнакомые столбцы и сведения без отчёта', async () => {
+    const { page, errors, close } = await openPage(q())
+    try {
+      await openImport(page)
+      await plan(page, {
+        applies: ['cp-1'],
+        result: {
+          v: 1, sheet: 'Список организаций', rows: 3, updated: 1, unchanged: 0, skipped: 0, codes: {}, skipsTruncated: false, missingOptional: [],
+          warned: 2, unknownColumns: ['Вымышленный столбец', 'Ещё столбец'], detailsUpdated: 2,
+        },
+      })
+      await chooseFile(page)
+      await send(page)
+      await waitPhase(page, 'queued')
+      await step(page, 'running')
+      await step(page, 'succeeded')
+      const text = await op(page).innerText()
+      assert.match(text, /Записано с замечаниями: 2\./)
+      assert.match(text, /Незнакомые столбцы: «Вымышленный столбец», «Ещё столбец»\. Их значения не загружены\./)
+      assert.match(text, /Расширенные сведения обновлены в карточках: 2\./)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('закрытие и повторное открытие: опрос в закрытом окне остановлен, незавершённая операция восстановлена; перезагрузка страницы — то же', async () => {
     const { page, errors, close } = await openPage(q())
     try {

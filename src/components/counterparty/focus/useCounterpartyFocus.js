@@ -11,7 +11,8 @@
 //     портала (POLL_INTERVAL_MS), пока вкладка смонтирована и документ виден; у оставленной без действий вкладки — реже (тот же
 //     признак простоя, что у опроса таблиц); возврат из фона (visibilitychange, focus) — сразу; одинаковый ожидающий запрос не
 //     дублируется;
-//   • событие «импорт применён» (focusEvents.js) — начатая сверка отменяется, запускается одна новая.
+//   • событие «импорт применён» (focusEvents.js) — начатая сверка отменяется, запускается одна новая;
+//   • тексты судов тяжёлого отчёта — по запросу вкладки (texts.load), состояние — texts.state.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { counterpartyFocus, counterpartyFocusAvailable } from '../../../api/counterpartyFocus'
 import { isUserIdle, markUserActive, watchUserActivity } from '../../../api/realtime'
@@ -35,7 +36,8 @@ const fromStore = (scope) => {
 /**
  * @param {{counterpartyId?: string | null, requisitesKey?: string}} options requisitesKey — признак текущих ИНН и КПП
  *   карточки: при его смене отчёт сбрасывается и читается заново.
- * @returns {{status: import('./focusModel.js').FocusState, report: import('./focusModel.js').FocusReport | null, retry: () => void}}
+ * @returns {{status: import('./focusModel.js').FocusState, report: import('./focusModel.js').FocusReport | null, retry: () => void,
+ *   texts: {state: 'idle' | 'loading' | 'error', load: () => void}}}
  */
 export function useCounterpartyFocus({ counterpartyId, requisitesKey = '' }) {
   const { user } = useRole()
@@ -43,6 +45,7 @@ export function useCounterpartyFocus({ counterpartyId, requisitesKey = '' }) {
   const available = counterpartyFocusAvailable()
   const scope = available && counterpartyId ? JSON.stringify([userId, counterpartyId, requisitesKey]) : null
   const [snapshot, setSnapshot] = useState(() => fromStore(scope))
+  const [textsView, setTextsView] = useState({ scope: null, state: 'idle' })
   const loaderRef = useRef(null)
 
   useEffect(() => {
@@ -54,9 +57,11 @@ export function useCounterpartyFocus({ counterpartyId, requisitesKey = '' }) {
       cardId: counterpartyId,
       initial: stored,
       onChange: (view) => setSnapshot({ scope, ...view }),
+      onTexts: (state) => setTextsView({ scope, state }),
       onState: (state) => (DATA_STATES.has(state.status) ? writeFocusStore(scope, state) : clearFocusStore()),
     })
     loaderRef.current = loader
+    setTextsView({ scope, state: 'idle' }) // состояние текстов прежнего загрузчика этой же области новому не принадлежит
     watchUserActivity()
     loader.load()
 
@@ -87,7 +92,9 @@ export function useCounterpartyFocus({ counterpartyId, requisitesKey = '' }) {
   }, [scope, counterpartyId])
 
   const retry = useCallback(() => loaderRef.current?.retry(), [])
+  const loadTexts = useCallback(() => { loaderRef.current?.loadTexts() }, [])
   // Снимок другой области (прежняя карточка, учётка или реквизиты) на экран не попадает ни на один кадр.
   const view = !available ? UNSUPPORTED : !scope ? NO_CARD : snapshot?.scope === scope ? snapshot : LOADING
-  return { status: view.status, report: view.report, retry }
+  const texts = { state: textsView.scope === scope ? textsView.state : 'idle', load: loadTexts }
+  return { status: view.status, report: view.report, retry, texts }
 }

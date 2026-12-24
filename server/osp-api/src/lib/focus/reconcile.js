@@ -3,21 +3,29 @@
 // результат — решения по строкам: что записать, что не изменилось и что пропущено с машинным кодом причины.
 //
 //   reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet, kind })
-//     → { updates, detailsOnly, unchanged, skips, counts }
-//   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors; у детальной выгрузки ещё details);
+//     → { updates, detailsOnly, gaps, unchanged, skips, counts }
+//   rows       — строки результата parseFocusWorkbook (row, inn, kpp, ogrn, fullName, values, errors; present — пути полей стандартного блока,
+//                что есть в файле (нет — есть все); details — расширенные сведения строки, может отсутствовать; warnings — замечания разбора
+//                второстепенных полей реестра, строку НЕ пропускают);
 //   reportDate — дата выгрузки «ГГГГ-ММ-ДД»;
 //   kind       — вид выгрузки: 'registry' (по умолчанию) или 'company' (parseFocusWorkbook.kind);
-//   cards      — неудалённые карточки, найденные по ИНН файла: { id, inn, kpp, ogrn, fullName, focusReportDate, focusData, focusDetails }; focusData нужен
-//                только у карточек той же даты отчёта (для сравнения содержания), у остальных достаточно focusReportDate; focusDetails — сохранённые
-//                расширенные сведения (объект с reportDate, либо null/нет) — читаются только для детальной выгрузки;
+//   cards      — неудалённые карточки, найденные по ИНН файла: { id, inn, kpp, ogrn, fullName, focusReportDate, focusData, focusDetails }; focusData —
+//                сохранённый блок отчёта (для переноса полей, которых в файле нет, и сравнения содержания той же даты). focusDetails — сохранённые
+//                расширенные сведения (объект либо null/нет): у детальной выгрузки — прежняя часть карточки компании (ключ registry не нужен),
+//                у реестровой — только { registry: { reportDate, … } }, где остальное содержимое части нужно лишь при той же дате;
 //   updates    — [{ row, cardId, ogrn, fullName, focusData, focusDetails }] — значения, которые станут значениями карточки (focusData с
-//                source.jobId; focusDetails — расширенные сведения детальной выгрузки с reportDate, у реестровой — null: колонка не трогается);
+//                source.jobId). focusDetails — часть расширенных сведений этой выгрузки с reportDate либо null (колонку не менять): у
+//                детальной — часть карточки компании целиком (после слияния с прежней), у реестровой — часть ключа registry;
 //   detailsOnly — [{ row, cardId, focusDetails }] — карточки, у которых пишутся ТОЛЬКО расширенные сведения: стандартный блок строки не попал
-//                в updates (report_older, unchanged, same_date_conflict), а сведения файла новее сохранённых или иные при той же дате;
-//                только у детальной выгрузки. Строка при этом остаётся в unchanged или в skips по решению о стандартном блоке;
+//                в updates (report_older, unchanged, same_date_conflict), а часть файла новее сохранённой или иная при той же дате.
+//                Строка при этом остаётся в unchanged или в skips по решению о стандартном блоке;
+//   gaps       — [{ row, cardId, focusData, ogrn, fullName }] — карточки, где выгрузка другого вида, не заменившая блок, дописывает в него
+//                пустое (см. правила); дата отчёта и время загрузки карточки не меняются; ogrn и fullName null — не менять;
 //   unchanged  — число строк, где та же дата и то же содержание стандартного блока (запись отчёта не нужна);
 //   skips      — [{ row, code, field }] — причины пропуска; у строки их может быть несколько (по одной на причину);
-//   counts     — { rows, updated, unchanged, skippedRows, byCode } и, только если есть записи одних сведений, detailsUpdated (число таких карточек).
+//   counts     — { rows, updated, unchanged, skippedRows, byCode } и, только если не ноль, detailsUpdated (карточки без замены отчёта, которым
+//                дописаны сведения и (или) пустые поля блока) и warned (карточки, записанные — целиком или частично — с замечаниями разбора:
+//                у реестра row.warnings, у карточки компании row.details.warnings).
 //
 // Правила:
 //   • ИНН строки уже проверен разбором; здесь он проверяется ещё раз (10/12 цифр и контрольные цифры, isValidInn);
@@ -28,18 +36,34 @@
 //     признак неоднозначности, но не основание для записи;
 //   • КПП и ОГРН/ОГРНИП, заполненные с обеих сторон, должны совпасть; пустой ОГРН карточки заполняется значением файла;
 //     полное наименование (столбец E) обновляется при непустом значении;
+//   • выгрузка обновляет только то, что в ней есть (mergeFocusData): поля, которых в файле нет (row.present), берутся из прежнего блока —
+//     так и до записи, и до сравнения той же даты. Связанные поля (FOCUS_BLOCK_GROUPS) — только группой; у каждого перенесённого поля
+//     своя дата и вид выгрузки происхождения (source.kept);
 //   • актуальность: более ранняя дата — пропуск; та же дата — сравнение содержания (comparableFocusData): равно — unchanged,
-//     иначе same_date_conflict; более свежая или первая — замена блока целиком (включая пустые поля);
+//     иначе same_date_conflict; более свежая или первая — замена блока (поля файла, в том числе пустые, и перенесённые);
 //   • правило одной даты для видов выгрузки (детальная полнее реестровой): при той же дате детальная поверх реестровой — замена
 //     (updated), реестровая поверх детальной — unchanged, детальная поверх детальной и реестровая поверх реестровой — по содержанию, как
-//     выше. Вид сохранённого отчёта — source.kind (нет ключа — 'registry'). Новее и старше решает только дата.
-//   • расширенные сведения (focus_details) живут со своей датой (reportDate внутри значения), независимо от focus_report_date: детальная выгрузка
-//     пишет их, если сохранённых нет, они старше даты файла, либо дата та же, а содержание иное (comparableFocusDetails: канонический JSON без
-//     reportDate); сведения новее файла и те же сведения той же даты не трогаются. Это решение не зависит от решения о стандартном блоке: блок
-//     отчёта по правилам дат выше не записывается (report_older, unchanged, same_date_conflict) — сведения всё равно пишутся отдельно (detailsOnly).
-//     Прочие причины пропуска (нет карточки, неоднозначность, расхождение КПП/ОГРН, ошибки строки) сведений не пишут.
+//     выше. Вид сохранённого отчёта — source.kind (нет ключа — 'registry'). Новее и старше решает только дата;
+//   • выгрузка другого вида, не заменившая блок, дописывает в него только то, чего не было в файле блока (gaps: fillFocusGaps, пустые ОГРН и
+//     полное наименование) — итог не зависит от порядка загрузки двух выгрузок. Перенесённое поле переписывается, только если дата файла
+//     не раньше даты этого поля;
+//   • расширенные сведения (focus_details) — две части со СВОИМИ датами: карточка компании (reportDate на верхнем уровне) и реестр
+//     (registry.reportDate). Выгрузка пишет только свою часть: если части нет, она старше даты файла, либо дата та же, а содержание
+//     после слияния иное; часть новее файла и то же содержание той же даты не трогаются. Это решение не зависит от решения о стандартном
+//     блоке: блок по правилам выше не записывается — сведения всё равно пишутся отдельно (detailsOnly). Прочие причины пропуска (нет
+//     карточки, неоднозначность, расхождение КПП/ОГРН, ошибки строки) сведений не пишут.
+//   • слияние части карточки компании (mergeCompanyDetails): ключи листов, которых в новом файле нет (и роли арбитража), берутся из
+//     прежней части, ключи «Сводки» заменяются целиком. Слияние части реестра (mergeRegistryPart, так же сливает SQL хранилища,
+//     focusImportStore.js) — неглубокое: ключи столбцов, которых в файле нет, остаются прежними вместе с отметками усечения, а их дата —
+//     в keptDates[ключ] (дата ключа = keptDates[ключ] ?? reportDate);
+//   • слитая часть компании держится в том же пределе, что и у разбора (DETAILS_LIMITS.totalBytes): перенесённое вместе с новым могло бы не
+//     пройти CHECK базы. Укладывает та же fitDetails (companyCells.js): инстанции и аннотации самых старых дел (truncated.caseTexts), затем
+//     самые длинные тексты листов (truncated.strings), затем сами самые старые дела (truncated['arbitration.<роль>']), а при слиянии — ещё и
+//     самые объёмные списки, так что результат слияния всегда в пределе.
 import { isValidInn } from '../../shared/contractorSignupRules.js'
-import { buildFocusData, comparableFocusData, comparableFocusDetails, sourceKind } from './focusData.js'
+import { REPORT_DATE_SLACK, fitDetails, jsonbTextBytes } from './companyCells.js'
+import { buildFocusData, comparableFocusData, comparableFocusDetails, fillFocusGaps, mergeFocusData, sourceKind } from './focusData.js'
+import { DETAILS_LIMITS } from './limits.js'
 
 // Причины пропуска, которые называет эта сверка. Остальные коды строки приходят из разбора (<поле>_invalid, <поле>_digits_lost,
 // inn_missing, formula_cell, cell_error) и передаются как есть, с полем файла.
@@ -142,20 +166,146 @@ function indexCards(cards) {
   }
 }
 
-// Расширенные сведения для записи: {...details файла, reportDate} либо null — колонку не трогать (строка без сведений, у реестровой выгрузки;
-// сохранённые сведения новее файла; та же дата и то же содержание). Дата сохранённых сведений — своя, не focus_report_date. Нет даты (или она не
-// строка) — сведения повреждены или прежнего вида: записываются.
-function detailsToWrite(row, card, { kind, reportDate }) {
-  if (kind !== 'company' || !row.details || typeof row.details !== 'object') return null
-  const stored = card.focusDetails
-  if (stored && typeof stored === 'object' && typeof stored.reportDate === 'string') {
-    if (stored.reportDate > reportDate) return null
-    if (stored.reportDate === reportDate && comparableFocusDetails(stored) === comparableFocusDetails(row.details)) return null
+// Ключи части карточки компании, которые приходят из отдельных листов (контракт §1): листа в новом файле нет — ключа нет, значение
+// берётся из прежней части. Остальные ключи — из «Сводки и истории» и заменяются целиком. Арбитраж — по ролям (два листа).
+export const COMPANY_SHEET_KEYS = Object.freeze(['fns', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'leasing', 'licenses', 'sro', 'ekg'])
+export const ARBITRATION_ROLES = Object.freeze(['plaintiff', 'defendant'])
+
+const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+const hasContent = (v) => (Array.isArray(v) ? v.length > 0 : v !== null && v !== undefined)
+
+// Новая часть карточки компании поверх прежней: next — details строки, prev — прежняя часть (без registry) или null. Вместе с
+// перенесённым списком переносятся и его отметки усечения (truncated «<ключ>», «<ключ>.…»): иначе неполный список выглядел бы полным.
+// Отметки без имени списка (strings — укороченные значения, caseTexts — дела без текстов) переносятся, если перенесено что-то непустое.
+export function mergeCompanyDetails(next, prev = null) {
+  const merged = { ...next }
+  delete merged.reportDate
+  delete merged.registry
+  if (!isObject(prev)) return merged
+  const kept = []
+  let keptContent = false
+  let keptCases = false
+  for (const key of COMPANY_SHEET_KEYS) {
+    if (Object.hasOwn(merged, key) || !Object.hasOwn(prev, key)) continue
+    merged[key] = prev[key]
+    kept.push(key)
+    keptContent ||= hasContent(prev[key])
   }
-  return { ...row.details, reportDate }
+  const before = isObject(prev.arbitration) ? prev.arbitration : {}
+  const roles = isObject(merged.arbitration) ? { ...merged.arbitration } : {}
+  for (const role of ARBITRATION_ROLES) {
+    if (Object.hasOwn(roles, role) || !Object.hasOwn(before, role)) continue
+    roles[role] = before[role]
+    kept.push(`arbitration.${role}`)
+    keptCases ||= hasContent(before[role])
+    merged.arbitration = roles
+  }
+  const old = isObject(prev.truncated) ? prev.truncated : {}
+  const marks = Object.entries(old).filter(([key]) => kept.some((k) => key === k || key.startsWith(`${k}.`)))
+  for (const [key, needed] of [['strings', keptContent || keptCases], ['caseTexts', keptCases]]) {
+    if (needed && Number.isSafeInteger(old[key])) marks.push([key, Math.max(old[key], merged.truncated?.[key] ?? 0)])
+  }
+  if (marks.length > 0) merged.truncated = { ...merged.truncated, ...Object.fromEntries(marks) }
+  return merged
 }
 
-// Запись об обновлении карточки: расширенные сведения — только у детальной выгрузки (у реестровой null: колонка не трогается).
+// Слитая часть компании больше предела — укладывается так же, как при разборе (fitDetails), а при нехватке — и за счёт самых объёмных
+// списков: результат слияния всегда не больше предела (без прежней части сливать нечего — в предел уже уложил разбор). Изменяется копия:
+// прежняя часть нужна для сравнения как есть, а строки разбора — для повтора применения. Счёт truncated.caseTexts складывается из убранных при
+// разборе файла, убранных раньше у перенесённых ролей и убранных сейчас.
+function fitCompanyPart(merged, next, prev) {
+  const max = DETAILS_LIMITS.totalBytes - REPORT_DATE_SLACK
+  if (!isObject(prev)) return merged
+  const fit = (source, before) => {
+    if (jsonbTextBytes(source) <= max) return source
+    const part = structuredClone(source)
+    part.truncated ??= {}
+    delete part.truncated.caseTexts
+    const carriedEmpty = ARBITRATION_ROLES
+      .filter((role) => !Object.hasOwn(next.arbitration ?? {}, role))
+      .flatMap((role) => part.arbitration?.[role] ?? [])
+      .filter((c) => (c.instances ?? null) === null && (c.annotation ?? null) === null).length
+    const already = (next.truncated?.caseTexts ?? 0) + Math.min(before.truncated?.caseTexts ?? 0, carriedEmpty)
+    if (already > 0) part.truncated.caseTexts = already
+    fitDetails(part, max, { already, stringsBase: next.truncated?.strings ?? 0, textFloor: DETAILS_LIMITS.stringChars, trimLists: true })
+    return part
+  }
+  const first = fit(merged, prev)
+  if (first === merged) return merged
+  // Повтор того же файла сливается уже с уложенной частью, где перенесённое меньше и для нового остаётся чуть больше места. Второй
+  // проход делает это сразу — повтор даёт то же значение («без изменений»).
+  return fit(mergeCompanyDetails(next, first), first)
+}
+
+// Часть карточки компании для записи: {...слитые сведения, reportDate} либо null — колонку не трогать (сохранённая часть новее файла; та же
+// дата и то же содержание). Дата части — своя, не focus_report_date. Нет даты (или она не строка) — части ещё нет (запись создана реестром)
+// либо она повреждена: записывается без слияния.
+function companyPartToWrite(details, stored, reportDate) {
+  const prev = isObject(stored) && typeof stored.reportDate === 'string' ? { ...stored } : null
+  if (prev) delete prev.registry
+  if (prev && prev.reportDate > reportDate) return null
+  const merged = fitCompanyPart(mergeCompanyDetails(details, prev), details, prev)
+  if (prev && prev.reportDate === reportDate && comparableFocusDetails(prev) === comparableFocusDetails(merged)) return null
+  return { ...merged, reportDate }
+}
+
+// Ключи части реестра, которые не переносятся из прежней части: служебные и те, что целиком приходят с новым файлом.
+export const REGISTRY_SERVICE_KEYS = Object.freeze(['reportDate', 'keptDates', 'warnings', 'truncated'])
+
+// Новая часть реестра поверх прежней — то же, что делает SQL хранилища (focusImportStore.js, DETAILS_VALUE.registry). Ключи столбцов,
+// которых в новом файле нет, остаются; их дата — keptDates[ключ] = прежний keptDates[ключ], иначе прежняя reportDate (запись, равная дате
+// новой части, не нужна: дата ключа и так берётся из reportDate). Ключ, пришедший в новой части, из keptDates выбывает. Отметки усечения
+// перенесённых ключей («<ключ>», «<ключ>.…») переносятся.
+export function mergeRegistryPart(stored, part) {
+  const prev = isObject(stored) ? stored : {}
+  const merged = { ...prev, ...part }
+  delete merged.keptDates
+  const kept = Object.keys(prev).filter((key) => !REGISTRY_SERVICE_KEYS.includes(key) && !Object.hasOwn(part, key))
+  const dates = kept
+    .map((key) => [key, prev.keptDates?.[key] ?? prev.reportDate])
+    .filter(([, date]) => typeof date === 'string' && date !== part.reportDate)
+  if (dates.length > 0) merged.keptDates = Object.fromEntries(dates)
+  const marks = Object.entries(isObject(prev.truncated) ? prev.truncated : {}).filter(([key]) => kept.includes(key.split('.')[0]))
+  if (marks.length > 0) merged.truncated = { ...part.truncated, ...Object.fromEntries(marks) }
+  return merged
+}
+
+// Часть реестра для записи (значение ключа registry): {...details строки, reportDate} либо null. Сравнение при той же дате — с результатом
+// слияния: дописывает ли файл что-то новое или меняет. Пустая ячейка (null) и отсутствие ключа здесь различаются.
+function registryPartToWrite(details, stored, reportDate) {
+  const part = { ...details, reportDate }
+  delete part.keptDates
+  if (isObject(stored) && typeof stored.reportDate === 'string') {
+    if (stored.reportDate > reportDate) return null
+    const presence = { keepNull: true }
+    if (stored.reportDate === reportDate
+      && comparableFocusDetails(stored, presence) === comparableFocusDetails(mergeRegistryPart(stored, part), presence)) return null
+  }
+  return part
+}
+
+// Что дописать в карточку из выгрузки, не попавшей в стандартный блок: пустые полное наименование и ОГРН и поля блока, которых не было в его
+// файле (fillFocusGaps). Только выгрузка другого вида и не старее сохранённой части расширенных сведений своего вида (иначе это устаревшие
+// данные своей же выгрузки). → { focusData, ogrn, fullName } или null.
+function gapsToWrite(row, card, block, { kind, reportDate }) {
+  if (!card.focusData || sourceKind(card.focusData) === kind) return null
+  const part = kind === 'company' ? card.focusDetails : card.focusDetails?.registry
+  if (typeof part?.reportDate === 'string' && part.reportDate > reportDate) return null
+  const focusData = fillFocusGaps(card.focusData, block, row.present, { kind, reportDate })
+  const ogrn = normalizeOgrn(card.ogrn) === null ? normalizeOgrn(row.ogrn) : null
+  const fullName = nonEmptyText(card.fullName) === null ? nonEmptyText(row.fullName) : null
+  if (focusData === null && ogrn === null && fullName === null) return null
+  return { focusData: focusData ?? card.focusData, ogrn, fullName }
+}
+
+function detailsToWrite(row, card, { kind, reportDate }) {
+  if (!isObject(row.details)) return null
+  return kind === 'company'
+    ? companyPartToWrite(row.details, card.focusDetails, reportDate)
+    : registryPartToWrite(row.details, card.focusDetails?.registry, reportDate)
+}
+
+// Запись об обновлении карточки: вместе с отчётом — часть расширенных сведений этой выгрузки (null — колонка не меняется).
 function update(row, card, ogrn, fullName, focusData, { kind, reportDate }) {
   return { row: row.row, cardId: card.id, ogrn, fullName, focusData, focusDetails: detailsToWrite(row, card, { kind, reportDate }) }
 }
@@ -165,6 +315,7 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
   const index = indexCards(cards)
   const updates = []
   const detailsOnly = []
+  const gaps = []
   const skips = []
   const skippedRows = new Set()
   let unchanged = 0
@@ -197,14 +348,19 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
     // Значения карточки после записи: ОГРН — свой, если заполнен, иначе из файла; полное наименование — из файла, если оно есть.
     const ogrn = cardOgrn ?? fileOgrn
     const fullName = nonEmptyText(row.fullName) ?? nonEmptyText(card.fullName)
-    const data = buildFocusData(row, { fileName, sheet, kind })
-    data.source.jobId = jobId
+    const built = buildFocusData(row, { fileName, sheet, kind })
+    built.source.jobId = jobId
+    // Поля, которых в файле нет, — из прежнего блока: и для записи, и для сравнения той же даты.
+    const data = mergeFocusData(built, row.present, card.focusData, { kind, prevReportDate: card.focusReportDate ?? null })
 
     // Порядок решает дата отчёта; блок отчёта нужен только для сравнения содержания при той же дате (хранилище читает его лишь тогда).
-    // Если стандартный блок не записывается (report_older, unchanged, same_date_conflict), сведения детальной выгрузки решаются отдельно (detailsOnly).
+    // Если стандартный блок не записывается (report_older, unchanged, same_date_conflict), расширенные сведения решаются отдельно (detailsOnly),
+    // а пустые поля блока другого вида дописываются (gaps).
     const onlyDetails = () => {
       const details = detailsToWrite(row, card, { kind, reportDate })
       if (details) detailsOnly.push({ row: row.row, cardId: card.id, focusDetails: details })
+      const gap = gapsToWrite(row, card, built, { kind, reportDate })
+      if (gap) gaps.push({ row: row.row, cardId: card.id, ...gap })
     }
     const reportDateOfCard = card.focusReportDate ?? null
     if (reportDateOfCard !== null) {
@@ -213,7 +369,7 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
         // Блока при той же дате быть не может (CHECK базы); если его нет — сравнить нечем, консервативно не пишем.
         if (!card.focusData) { skip(row, 'same_date_conflict'); onlyDetails(); continue }
         const cardKind = sourceKind(card.focusData)
-        if (kind === 'registry' && cardKind === 'company') { unchanged += 1; continue } // детальная выгрузка той же даты полнее
+        if (kind === 'registry' && cardKind === 'company') { unchanged += 1; onlyDetails(); continue } // детальная той же даты полнее
         if (kind === 'company' && cardKind === 'registry') { updates.push(update(row, card, ogrn, fullName, data, { kind, reportDate })); continue }
         const before = comparableFocusData(card.focusData, { ogrn: card.ogrn, fullName: card.fullName })
         const after = comparableFocusData(data, { ogrn, fullName })
@@ -229,14 +385,21 @@ export function reconcileRows({ rows, reportDate, cards, jobId, fileName, sheet,
   skips.sort((a, b) => a.row - b.row || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
   const byCode = {}
   for (const s of skips) byCode[s.code] = (byCode[s.code] ?? 0) + 1
+  const written = new Set([...updates, ...detailsOnly, ...gaps].map((u) => u.row))
+  // Карточки без записи отчёта, которым всё же что-то дописано (сведения и (или) пустые поля блока).
+  const partly = new Set([...detailsOnly, ...gaps].map((u) => u.cardId)).size
+  const notesOf = (r) => (kind === 'company' ? r.details?.warnings : r.warnings)
+  const warned = rows.filter((r) => written.has(r.row) && (notesOf(r)?.length ?? 0) > 0).length
   return {
     updates,
     detailsOnly,
+    gaps,
     unchanged,
     skips,
     counts: {
       rows: rows.length, updated: updates.length, unchanged, skippedRows: skippedRows.size, byCode,
-      ...(detailsOnly.length > 0 ? { detailsUpdated: detailsOnly.length } : {}),
+      ...(partly > 0 ? { detailsUpdated: partly } : {}),
+      ...(warned > 0 ? { warned } : {}),
     },
   }
 }

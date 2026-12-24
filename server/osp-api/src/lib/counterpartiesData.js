@@ -14,14 +14,21 @@
 //     клиента их не сдвигает; время загрузки отчёта — ISO 8601 с поясом (UTC), тоже из to_char: драйвер разбирает только ISO-вид;
 //   • отчёт собирается по явному списку полей, а не копированием focus_data: лишнее в JSON (в том числе source.jobId) не
 //     выдаётся, неожиданный тип значения — null. Так же собираются расширенные сведения details (колонка focus_details, lib/focusDetailsReport.js):
+//     исполнительные производства и «Другая информация» берутся из части реестра (focus_details.registry), если её данные не старее тех,
+//     что в focus_data (дата перенесённого значения — своя, source.kept): детальная выгрузка этих столбцов не содержит;
+//     поля стандартного блока, перенесённые из выгрузки с другой датой, названы в keptFields с датой и видом этой выгрузки;
+//     вкладке (не внешнему API) тексты судов у тяжёлого отчёта не отдаются до запроса с ?texts=1 (TAB_REPORT_BYTES_MAX);
 //     и вкладке карточки, и внешнему API (ключи counterparties_focus_read) — решение владельца 2026-12-22. Колонку читаем как to_jsonb(c) -> 'focus_details':
 //     образ службы выкатывают РАНЬШЕ миграции 20270405, и в это окно колонки в базе ещё нет — отчёт читается как прежде, details: null (а не 42703/503).
 import { createHash } from 'node:crypto'
-import { focusDetails } from './focusDetailsReport.js'
+import { FOCUS_BLOCK_PATHS, keptOf } from './focus/focusData.js'
+import { focusDetails, longText, registryKeyDate } from './focusDetailsReport.js'
 
 export const LIST_MAX = 100
 export const LIST_DEFAULT = 50
 export const LIST_ORDER = 'name,id'
+// Отчёт для вкладки портала тяжелее этого (байты JSON) — инстанции и аннотации дел не отдаются, пока их не попросят (?texts=1).
+export const TAB_REPORT_BYTES_MAX = 1_000_000
 const CURSOR_VERSION = 1
 // Курсор несёт наименование последней строки, а name в базе — text без предела длины (migration/schema/prod-schema.sql), поэтому длина
 // наименования не проверяется; длина самого курсора ограничена защитным пределом 16 КиБ. Фактически её режут раньше: nginx по
@@ -106,14 +113,41 @@ const isoUtc = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:
 // Вид выгрузки, из которой собран отчёт: «company» — карточка компании (лист «Сводка и история»), иначе «registry» — реестр «Мои контрагенты».
 // Отчёты, записанные до детальной выгрузки, ключа kind не имеют — это реестровые.
 const sourceKind = (v) => (v === 'company' ? 'company' : 'registry')
+// Поля отчёта, которые могут быть взяты из части реестра, → их пути в стандартном блоке.
+const OWN_PATHS = { enforcement: ['enforcement.count', 'enforcement.amount'], otherInfo: ['company.otherInfo'] }
 
-// row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД»), imported_at (ISO 8601, UTC, «…Z») и, если колонка есть, focus_details.
+// row — строка карточки с колонками focus_data, report_date («ГГГГ-ММ-ДД»), imported_at (ISO 8601, UTC, «…Z»), full_name и, если колонка есть,
+// focus_details.
 export function focusReport(row) {
   const data = obj(row.focus_data)
   const company = obj(data.company)
   const source = obj(data.source)
   const finance = obj(data.finance)
   const arbitration = obj(data.arbitration)
+  const kind = sourceKind(source.kind)
+  // Исполнительные производства и «Другая информация» — из реестра, если там есть ключ и его данные не старее тех, что в focus_data.
+  // Дата значения focus_data: у перенесённого из другой выгрузки — своя (source.kept), иначе у реестрового отчёта — дата отчёта; у отчёта
+  // по карточке компании этих столбцов нет, и без перенесённого значения берётся любая. Дата ключа реестра — своя (registryKeyDate).
+  // Служебные source.kept и source.absent наружу не выходят.
+  const registry = obj(obj(row.focus_details).registry)
+  const kept = keptOf(source)
+  const fromRegistry = (key) => {
+    if (!Object.hasOwn(registry, key)) return false
+    const keptDates = OWN_PATHS[key].map((path) => kept[path]?.date).filter(Boolean).sort()
+    const own = keptDates.at(-1) ?? (kind === 'company' ? null : row.report_date)
+    if (own === null) return kind === 'company'
+    const date = registryKeyDate(registry, key)
+    return date !== null && typeof own === 'string' && date >= own
+  }
+  const details = focusDetails(row.focus_details)
+  if (details) {
+    for (const key of ['enforcement', 'otherInfo']) {
+      if (!fromRegistry(key)) continue
+      details.sources[key] = 'registry'
+      const date = registryKeyDate(registry, key)
+      if (date !== null && date !== details.registryDate) details.registryDates[key] = date
+    }
+  }
   return {
     reportDate: row.report_date,
     refreshWarning: null,
@@ -121,11 +155,12 @@ export function focusReport(row) {
       fileName: str(source.fileName) ?? '',
       sheet: str(source.sheet) ?? '',
       row: count(source.row),
-      kind: sourceKind(source.kind),
+      kind,
       importedAt: isoUtc(row.imported_at),
     },
     company: {
       name: row.name ?? null,
+      fullName: text(row.full_name),
       inn: row.inn ?? null,
       kpp: row.kpp ?? null,
       ogrn: row.ogrn ?? null,
@@ -137,15 +172,37 @@ export function focusReport(row) {
       smeCategory: str(company.smeCategory),
       staff: count(company.staff),
       authorizedCapital: money(company.authorizedCapital),
-      otherInfo: str(company.otherInfo),
+      otherInfo: fromRegistry('otherInfo') ? longText(registry.otherInfo) : str(company.otherInfo),
     },
     checks: (Array.isArray(data.checks) ? data.checks : [])
       .filter((c) => typeof obj(c).text === 'string')
       .map((c) => ({ text: c.text, tone: TONES.has(c.tone) ? c.tone : 'neutral' })),
     finance: { year: year(finance.year), revenue: money(finance.revenue), netProfit: money(finance.netProfit), balance: money(finance.balance) },
     arbitration: { defendant: proceedings(arbitration.defendant), plaintiff: proceedings(arbitration.plaintiff) },
-    enforcement: proceedings(data.enforcement),
-    details: focusDetails(row.focus_details),
+    enforcement: proceedings(fromRegistry('enforcement') ? registry.enforcement : data.enforcement),
+    details,
+    keptFields: keptFields(kept, row.report_date, ['enforcement', 'otherInfo'].filter(fromRegistry).flatMap((key) => OWN_PATHS[key])),
+  }
+}
+
+// Поля стандартного блока, значения которых из выгрузки с датой, отличной от даты отчёта: { '<путь>': { date, kind } } — белый список
+// известных путей (keptOf). replaced — пути, показанные не из focus_data (взяты из части реестра, их дата — в details.registryDates).
+function keptFields(kept, reportDate, replaced) {
+  return Object.fromEntries(FOCUS_BLOCK_PATHS
+    .filter((path) => kept[path] && kept[path].date !== reportDate && !replaced.includes(path))
+    .map((path) => [path, kept[path]]))
+}
+
+// Отчёт для вкладки: у тяжёлого отчёта убираются инстанции и аннотации дел (details.caseTextsOmitted), остальное — без изменений.
+function omitCaseTexts(report) {
+  const cases = report.details?.arbitration
+  if (!cases || Buffer.byteLength(JSON.stringify(report), 'utf8') <= TAB_REPORT_BYTES_MAX) return report
+  const all = [...cases.plaintiff, ...cases.defendant]
+  if (!all.some((c) => c.instances !== null || c.annotation !== null)) return report
+  const strip = (items) => items.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'instances' && key !== 'annotation')))
+  return {
+    ...report,
+    details: { ...report.details, arbitration: { plaintiff: strip(cases.plaintiff), defendant: strip(cases.defendant) }, caseTextsOmitted: true },
   }
 }
 
@@ -186,7 +243,7 @@ export function createCounterpartiesData(db) {
   // null — карточки нет или она удалена. Иначе { id, state, report }: no-inn — в карточке нет ИНН; empty — отчёта ещё нет.
   async function focus(id) {
     const row = await db.read(null, async (tx) => (await tx.query(
-      `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
+      `select c.id, c.name, c.full_name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
               c.focus_data, ${DETAILS} as focus_details, to_char(c.focus_report_date, 'YYYY-MM-DD') as report_date,
               to_char(c.focus_imported_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as imported_at
          from public.counterparties c where c.id = $1::uuid and c.deleted_at is null`, [id])).rows[0] || null)
@@ -201,12 +258,13 @@ export function createCounterpartiesData(db) {
   // Строка — непрозрачная отметка: клиент возвращает её как есть, а сервер сравнивает её уже как timestamptz (равенство с полной точностью
   // базы), не как текст. version совпала — ответ «не менялась» без отчёта; тяжёлое поле focus_data тогда даже не читается (CASE ленивый).
   // null — карточки нет или она удалена; version (если передана) должна быть уже проверена вызывающим (VERSION_PATTERN).
+  // texts — отдать тексты судов и у тяжёлого отчёта (вкладка просит при первом раскрытии дела).
   // → { id, version, state, report } | { id, version, unchanged: true } | null.
-  async function focusCard(id, { version = null } = {}) {
+  async function focusCard(id, { version = null, texts = false } = {}) {
     // focus_details версию не добавляет отдельно: колонка пишется тем же UPDATE, что focus_data, а триггер БД двигает updated_at при любой правке строки
     // (trigger_update_counterparties_updated_at, BEFORE UPDATE FOR EACH ROW). Как и focus_data, сведения при совпавшей версии не читаются (CASE ленивый).
     const row = await db.read(null, async (tx) => (await tx.query(
-      `select c.id, c.name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
+      `select c.id, c.name, c.full_name, ${norm('c.inn')} as inn, ${normKpp('c.kpp')} as kpp, ${norm('c.ogrn')} as ogrn,
               to_char(u.v at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as version,
               coalesce(u.v = $2::timestamptz, false) as same,
               case when u.v = $2::timestamptz then null else c.focus_data end as focus_data,
@@ -220,7 +278,8 @@ export function createCounterpartiesData(db) {
     if (row.same === true) return { id: row.id, version: row.version, unchanged: true }
     if (row.inn === null) return { id: row.id, version: row.version, state: 'no-inn', report: null }
     if (row.focus_data === null || row.focus_data === undefined) return { id: row.id, version: row.version, state: 'empty', report: null }
-    return { id: row.id, version: row.version, state: 'ready', report: focusReport(row) }
+    const report = focusReport(row)
+    return { id: row.id, version: row.version, state: 'ready', report: texts ? report : omitCaseTexts(report) }
   }
 
   // Карточки, у которых вкладка «Контур.Фокус» показывает отчёт (focusCard → state: 'ready'): те же условия — не удалена, ИНН есть, отчёт есть.

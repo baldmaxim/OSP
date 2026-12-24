@@ -14,11 +14,27 @@ import {
 
 const REPORT_DATE = '2026-12-22'
 
-// Ключи верхнего уровня focus_details по контракту потоков (§3), в том числе reportDate, который ставит применение.
-const CONTRACT_KEYS = [
+// Ключи верхнего уровня части карточки компании в focus_details (контракт потоков v2 §2), в том числе reportDate, который ставит применение.
+const V1_KEYS = [
   'version', 'reportDate', 'lists', 'names', 'registration', 'contacts', 'heads', 'founders', 'owners', 'okvedExtra', 'codes', 'bankAccounts', 'staff',
   'statistics', 'fns', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'arbitration', 'leasing', 'licenses', 'sro', 'ekg', 'warnings', 'truncated',
-].sort()
+]
+const CONTRACT_KEYS = [...V1_KEYS, 'recordDates', 'kpp'].sort()
+
+// Поля, появившиеся в версии 2 (на любой глубине). Их выдачу добавляет белый список v2 (focusDetailsReport.js).
+const V2_FIELDS = new Set([
+  'recordDates', 'firstRecordAt', 'addressFirstRecordAt', 'group', 'startValues', 'notes', 'plaintiffs', 'defendants', 'thirdParties',
+  'interestedParties', 'instances', 'annotation', 'lessee', 'sublease', 'territory', 'addresses', 'other', 'basis', 'rightCapital', 'rightHazardous',
+  'rightNuclear', 'obligations', 'damageFund', 'contractFund', 'sourceUrl',
+])
+// Записанное разбором без полей версии 2; у конечных владельцев «since» тоже появился в версии 2. Строки финансов форм 3, 4 и 6 новые.
+function v1Part(value, key = '') {
+  if (Array.isArray(value)) return value.map((v) => v1Part(v, key))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value)
+    .filter(([k]) => !V2_FIELDS.has(k) && !(key === 'owners' && k === 'since'))
+    .map(([k, v]) => [k, v1Part(v, k)]))
+}
 
 // Что записывает в базу применение: details разбора плюс дата отчёта задания; из базы значение приходит как разобранный JSON.
 async function stored(options = {}, parseOptions = {}) {
@@ -45,7 +61,8 @@ function lost(src, out, path = '$') {
   }
   return src === out ? [] : [`${path}: ${JSON.stringify(src)} → ${JSON.stringify(out)}`]
 }
-const assertNothingLost = (src, out) => assert.deepEqual(lost(src, out), [], 'выдача потеряла или исказила записанное разбором')
+// Поля версии 1: всё записанное выдаётся (выдача вправе добавить ключи, но не потерять и не исказить).
+const assertNothingLost = (src, out) => assert.deepEqual(lost(v1Part(src), out), [], 'выдача потеряла или исказила записанное разбором')
 
 // Число листьев с непустым значением: книга образца обязана действительно наполнять сведения, иначе проверка «ничего не потеряно» пуста.
 function leaves(value) {
@@ -56,15 +73,42 @@ function leaves(value) {
 }
 
 describe('Стык разбора и выдачи: расширенные сведения детальной выгрузки', () => {
-  it('книга образца: разбор пишет ровно ключи контракта, выдача — те же ключи; ничего из записанного не потеряно', async () => {
+  it('книга образца: всё записанное разбором версии 2 доходит до выдачи под теми же именами', async () => {
+    const src = await stored()
+    assert.deepEqual(lost(src, focusDetails(src)), [])
+  })
+
+  it('КПП по выгрузке и сноски листа «Финансы» доходят до выдачи', async () => {
+    const src = await stored()
+    const out = focusDetails(src)
+    assert.equal(out.kpp, src.kpp)
+    assert.deepEqual(out.finance.notes, src.finance.notes)
+  })
+
+  it('пределы выдачи по делам, периодам и строкам финансов не меньше пределов разбора', () => {
+    for (const [parse, output] of [['periods', 'periods'], ['arbitrationCases', 'cases'], ['financeRows', 'financeRows']]) {
+      assert.ok(OUTPUT_LIMITS[output] >= DETAILS_LIMITS[parse], `OUTPUT_LIMITS.${output} (${OUTPUT_LIMITS[output]}) ≥ DETAILS_LIMITS.${parse} (${DETAILS_LIMITS[parse]})`)
+    }
+  })
+
+  it('пределы и длина строк выдачи не меньше пределов разбора версии 2', async () => {
+    const long = `Очень длинное название ${'я'.repeat(1800)}`
+    const src = await stored({ fields: companyFields({ set: { 'Иностранное наименование': [long] } }) })
+    assert.equal(src.names.foreign.length, DETAILS_LIMITS.stringChars)
+    assert.equal(focusDetails(src).names.foreign, src.names.foreign)
+    assert.ok(OUTPUT_LIMITS.recordDates >= DETAILS_LIMITS.recordDates, 'OUTPUT_LIMITS.recordDates')
+    assert.ok(OUTPUT_LIMITS.parties >= DETAILS_LIMITS.parties, 'OUTPUT_LIMITS.parties')
+  })
+
+  it('книга образца: разбор пишет ровно ключи контракта, выдача — не меньше; поля версии 1 не потеряны', async () => {
     const src = await stored()
     assert.deepEqual(Object.keys(src).sort(), CONTRACT_KEYS, 'разбор + дата отчёта дают ключи §3 контракта, без лишних и без пропавших')
     const out = focusDetails(src)
-    assert.deepEqual(Object.keys(out).sort(), CONTRACT_KEYS, 'белый список выдаёт те же ключи верхнего уровня')
+    for (const key of V1_KEYS) assert.ok(key in out, `белый список выдаёт ${key}`)
     assert.ok(leaves(src) > 150, `образец наполняет сведения (листьев с значением: ${leaves(src)})`)
     assertNothingLost(src, out)
     // Выборочно — самые смысловые поля глазами: имена, типы (даты — строки ISO, суммы и доли — числа, годы значений — ключи-строки).
-    assert.equal(out.version, 1)
+    assert.equal(out.version, 2)
     assert.equal(out.reportDate, REPORT_DATE)
     assert.deepEqual(out.heads.map((h) => [h.position, h.name, h.since]), [['Генеральный директор', 'Иванов Иван Иванович', '2024-05-17']])
     assert.deepEqual(out.founders.map((f) => [f.sharePercent, f.amountRub, f.since]), [[60, 6000, '2025-07-11'], [40, 4000.5, '2025-07-11']])
@@ -72,12 +116,12 @@ describe('Стык разбора и выдачи: расширенные све
     assert.deepEqual(out.staff.map((s) => [s.year, s.headcount, s.avgSalaryRub]), [[2025, 12, 95000], [2024, 10, 90500.5], [2023, 3, null]])
     assert.deepEqual(out.fns, { year: 2025, incomeThousandRub: 215330, expensesThousandRub: 201870 })
     assert.deepEqual(out.finance.years, [2024, 2025])
-    assert.deepEqual(out.finance.rows.find((r) => r.code === '1600'), { form: 1, code: '1600', name: 'Баланс', values: { 2024: 120, 2025: 251 } })
+    assert.deepEqual(lost({ form: 1, code: '1600', name: 'Баланс', values: { 2024: 120, 2025: 251 } }, out.finance.rows.find((r) => r.code === '1600')), [])
     assert.deepEqual(out.taxDebts.periods, ['2022-03', '2025-09', '2026-05', '2026-10'])
     assert.equal(out.taxBurden.rows[0].values['2022'], '12,40 %', 'налоговая нагрузка — строки как есть')
     assert.equal(out.arbitration.plaintiff[0].amountRub, 1000000)
     assert.equal(out.arbitration.defendant.length, 3)
-    assert.deepEqual(out.ekg, { grade: 'BB - Хороший', status: 'Присвоен', score: 61, ecology: 20, staff: 7, state: 34 })
+    assert.deepEqual(lost({ grade: 'BB - Хороший', status: 'Присвоен', score: 61, ecology: 20, staff: 7, state: 34 }, out.ekg), [])
     assert.equal(out.leasing[0].plannedEndDate, '2027-02-01')
     assert.equal(out.licenses[0].registeredAt, '2021-06-01')
     assert.equal(out.sro[0].registeredAt, '2022-02-01')
@@ -109,16 +153,14 @@ describe('Стык разбора и выдачи: расширенные све
     assertNothingLost(cut, cutOut)
   })
 
-  it('урезанная книга: нет листов — разбор пишет null, выдача — постоянную форму (пустые списки и таблицы, поля null), ничего не падает', async () => {
+  it('урезанная книга: нет листов — разбор не пишет их ключей, выдача — постоянную форму (пустые списки и таблицы, поля null)', async () => {
     const src = await stored({
       sheets: { plaintiff: null, defendant: null, leasing: null, finance: null, taxesPaid: null, taxDebts: null, taxBurden: null, licenses: null, ekg: null, sro: null },
     })
-    assert.equal(src.finance, null)
-    assert.equal(src.arbitration, null)
-    assert.deepEqual(src.leasing, [])
+    for (const key of ['fns', 'finance', 'taxesPaid', 'taxDebts', 'taxBurden', 'arbitration', 'leasing', 'licenses', 'sro', 'ekg']) assert.ok(!(key in src), key)
     const out = focusDetails(src)
-    assert.deepEqual(Object.keys(out).sort(), CONTRACT_KEYS)
-    assert.deepEqual(out.finance, { years: [], rows: [] })
+    for (const key of V1_KEYS) assert.ok(key in out, key)
+    assert.deepEqual(out.finance, { years: [], rows: [], notes: [] })
     assert.deepEqual(out.arbitration, { plaintiff: [], defendant: [] })
     assert.deepEqual(out.fns, { year: null, incomeThousandRub: null, expensesThousandRub: null })
     assert.equal(out.ekg.grade, null)
@@ -131,13 +173,13 @@ describe('Стык разбора и выдачи: расширенные све
       sheets: { plaintiff: null, defendant: null, leasing: null, finance: null, taxesPaid: null, taxDebts: null, taxBurden: null, licenses: null, ekg: null, sro: null },
     })
     const out = focusDetails(src)
-    assert.equal(out.version, 1)
+    assert.equal(out.version, 2)
     assert.equal(out.reportDate, REPORT_DATE)
     assertNothingLost(src, out)
   })
 
-  it('усечение по размеру и строкам: длинные значения обрезаются одинаково (500 знаков) и в разборе, и в выдаче', async () => {
-    const long = `Очень длинное название ${'я'.repeat(800)}`
+  it('усечение строк: значения, обрезанные разбором (1000 знаков), выдаются без изменений', async () => {
+    const long = `Очень длинное название ${'я'.repeat(1800)}`
     const src = await stored({
       fields: companyFields({ set: { 'Иностранное наименование': [long], Статистика: [long] } }),
       sheets: {
@@ -172,24 +214,24 @@ describe('Стык разбора и выдачи: расширенные све
     })
     const out = focusDetails(src)
     assert.deepEqual(out.finance.rows.map((r) => r.values), [{ 2024: 120.5, 2025: -251 }, { 2024: -6.25, 2025: 7 }])
+    assert.deepEqual(src.finance.rows.map((r) => r.startValues), [{ 2024: 1, 2025: 120 }, { 2024: 5, 2025: 6 }])
     assert.equal(out.arbitration.defendant[0].date, '2024-02-29')
     assert.equal(out.arbitration.defendant[0].amountRub, 0.01)
-    assert.deepEqual(out.leasing[0], {
+    assert.deepEqual(lost({
       number: 'ЛД-2', lessor: 'ООО «Лизинг-2»', startDate: '2023-01-31', plannedEndDate: '2025-12-31', subject: 'Станок', status: 'Завершён', endDate: '2025-12-30',
       endReason: 'Срок истёк',
-    })
+    }, out.leasing[0]), [])
     assertNothingLost(src, out)
   })
 
   it('пределы выдачи не меньше пределов разбора: то, что разбор оставил, выдача не отрежет', () => {
     const pairs = [
       ['heads', 'heads'], ['founders', 'founders'], ['owners', 'owners'], ['okvedExtra', 'okvedExtra'], ['bankAccounts', 'bankAccounts'], ['staff', 'staff'],
-      ['statistics', 'statistics'], ['financeRows', 'financeRows'], ['years', 'years'], ['taxRows', 'taxRows'], ['periods', 'periods'], ['arbitrationCases', 'cases'],
+      ['statistics', 'statistics'], ['years', 'years'], ['taxRows', 'taxRows'],
       ['leasing', 'leasing'], ['licenses', 'licenses'], ['sro', 'sro'], ['list', 'lists'], ['list', 'phones'], ['list', 'emails'], ['list', 'sites'], ['warnings', 'warnings'],
     ]
     for (const [parse, output] of pairs) {
       assert.ok(OUTPUT_LIMITS[output] >= DETAILS_LIMITS[parse], `OUTPUT_LIMITS.${output} (${OUTPUT_LIMITS[output]}) ≥ DETAILS_LIMITS.${parse} (${DETAILS_LIMITS[parse]})`)
     }
-    assert.ok(DETAILS_LIMITS.stringChars <= 500, 'строка разбора не длиннее строки выдачи (500 знаков)')
   })
 })

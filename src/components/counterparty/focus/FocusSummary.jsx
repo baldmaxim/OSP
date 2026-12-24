@@ -2,7 +2,7 @@ import { Notice } from '../../../shared/ui/notice'
 import { IconAlert, IconCalendar } from '../../icons/ActionIcons'
 import { NO_DATA, formatCalendarDate, formatStaffCount, hasValue } from './focusModel.js'
 
-export default function FocusSummary({ company, reportDate, refreshWarning }) {
+export default function FocusSummary({ company, reportDate, refreshWarning, note = null }) {
   const date = formatCalendarDate(reportDate)
 
   return (
@@ -26,6 +26,7 @@ export default function FocusSummary({ company, reportDate, refreshWarning }) {
             <dd>{formatStaffCount(company.staff)}</dd>
           </div>
         </dl>
+        {note && <p className="cpf-caption">{note}</p>}
       </div>
       <div className="cpf-report-date">
         <p className="cpf-inline">

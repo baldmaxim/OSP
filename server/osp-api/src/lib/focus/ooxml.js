@@ -74,6 +74,13 @@ async function readRelationships(zip, partName, limits) {
 
 const relOfType = (rels, suffix) => rels.find((r) => !r.external && r.type.endsWith(suffix))
 
+// Внешние гиперссылки листа: связи части «…/_rels/sheetN.xml.rels» (TargetMode External). → Map(Id → адрес). Адрес не открывается и
+// не проверяется здесь: что из него выдавать, решает вызывающий. Нет части связей — пустая карта.
+export async function readHyperlinkTargets(zip, sheetPart, limits) {
+  const rels = await readRelationships(zip, relsPathOf(sheetPart), limits)
+  return new Map(rels.filter((r) => r.external && r.type.endsWith('/hyperlink')).map((r) => [r.id, r.target]))
+}
+
 // Описание книги: основная часть, список листов и связанные части.
 //   → { date1904, sheets: [{ name, rid }], rels, workbookDir, sharedStringsPart, stylesPart }
 async function readWorkbookIndex(zip, limits) {
@@ -269,8 +276,9 @@ export const ALL_COLUMNS = Object.freeze({ has: () => true })
 
 // Потоковый разбор листа. onHeader(cells: Map<индекс, ячейка>) → { wanted: Set<индекс> } вызывается после строки 1
 // (или перед первой строкой, если строки 1 нет) и может бросить ошибку файла. onRow(номер, Map) — для каждой строки
-// ниже; хранятся только ячейки нужных столбцов. Возвращает { rows, cells } — сколько строк и ячеек просмотрено.
-export async function scanSheet(zip, partName, { limits, sst, onHeader, onRow }) {
+// ниже; хранятся только ячейки нужных столбцов. onHyperlink(ref, rid) — необязательный: гиперссылки листа (диапазон и Id связи).
+// Возвращает { rows, cells } — сколько строк и ячеек просмотрено.
+export async function scanSheet(zip, partName, { limits, sst, onHeader, onRow, onHyperlink = null }) {
   let rows = 0
   let cells = 0
   let lastRow = 0
@@ -292,7 +300,9 @@ export async function scanSheet(zip, partName, { limits, sst, onHeader, onRow })
 
   await scanXml(zip.readPart(partName), {
     open(name, a) {
-      if (name === 'row') {
+      if (name === 'hyperlink' && onHyperlink) {
+        if (a.ref !== undefined && a.id !== undefined) onHyperlink(a.ref, a.id)
+      } else if (name === 'row') {
         const n = a.r === undefined ? lastRow + 1 : /^\d{1,7}$/.test(a.r) ? Number(a.r) : 0
         if (n < 1 || n <= lastRow) throw invalid('номера строк листа не возрастают')
         if (++rows > limits.rows) throw new FocusParseError('cells_limit', 'в листе больше строк, чем допускает предел')
