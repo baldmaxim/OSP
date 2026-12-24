@@ -893,6 +893,12 @@
 .dc-person-name { min-width: 0; overflow-wrap: anywhere; }
 .dc-person-role { margin-left: auto; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); white-space: nowrap; }
 /* Назначить исполнителей — выбором прямо в разделе, без формы «Изменить». */
+.dc-larix-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; }
+.dc-larix-row input { flex: 1; min-width: 0; }
+.dc-larix-row button { flex: none; }
+.dc-larix-link { flex: 1; min-width: 0; }
+.dc-larix-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.dc-larix-error { color: var(--danger-color, #b42318); }
 .dc-assign { padding: 0.5rem 0.75rem; border-top: 1px solid var(--border-color); }
 .dc-assign .fdrop { display: block; width: 100%; }
 .dc-assign .fdrop-trigger { width: 100%; max-width: none; justify-content: flex-start; }
