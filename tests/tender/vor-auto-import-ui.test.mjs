@@ -81,7 +81,7 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
     const base = live ? 'liveVor=1&items=18&cps=2' : BASE
     await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&${base}&latency=0${query ? `&${query}` : ''}`)
     await page.locator('.tsc-head').first().waitFor({ timeout: 120000 })
-    await page.locator('.estimate-table').first().waitFor({ timeout: 120000 })
+    await page.locator('.vor-table').first().waitFor({ timeout: 120000 })
     await page.evaluate(installFakeReplace)
     // Строки tender-1 получают версии (по ВОР), как после миграции 20270317: запись и перечитывание идут версионным путём.
     if (!live) {
@@ -98,7 +98,7 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
         window.__fakeTouch('tender_estimate_versions'); window.__fakeTouch('tender_estimate_items')
       })
       await renav(page)
-      await page.locator('.estimate-table').first().waitFor()
+      await page.locator('.vor-table').first().waitFor()
     }
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
   }
@@ -476,7 +476,7 @@ describe('Вкладка «ВОР»: автоимпорт книги Excel и п
       const [call] = await calls(page)
       assert.deepEqual([call.p_estimate_name, call.p_expected_version, call.p_document], ['ВОР Корпус 1', null, 'doc-vor-1'])
       assert.deepEqual(call.p_rows.map((r) => r.cost_name), ['Из хранилища 1', 'Из хранилища 2'])
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       assert.equal(await page.locator('.empty-state').count(), 0, 'позиции загружены — пустого состояния нет')
       assert.equal(await tabText(page), 'Тендерный пакет ВОР: файлов 1 · позиций 2 · РД 2 · ТЗ · График')
       assert.deepEqual(errors, [])

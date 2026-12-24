@@ -99,7 +99,7 @@ describe('Э2: сравнение и загрузка КП по версиям',
     page.on('pageerror', e => errors.push(e.message))
     page.on('dialog', d => { dialogs.push(d.message()); d.accept() })
     await page.goto(`${stand.url}?route=/tenders/tender-1&screen=1&items=12&cps=3&latency=0${readOnly ? '&canEdit=0' : ''}`)
-    await page.locator('.estimate-table').first().waitFor({ timeout: 120000 })
+    await page.locator('.vor-table').first().waitFor({ timeout: 120000 })
     await page.evaluate(seedVersioned)
     await page.evaluate(async () => {
       window.__navigate('/tenders/tender-2')

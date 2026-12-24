@@ -1,5 +1,6 @@
 // Вид ВОР тендера (экран тендера сотрудника): числа и ключи строк, «Объединённый ВОР» и группировка разделов.
 // Чистые функции без React и сервера: их берут таблица ВОР (tender-screen/staff/TenderEstimateTable.jsx) и страница тендера.
+import { isWorkItem } from './vorMaterials.js'
 
 // task 410: с какого числа видимых строк включаем виртуализацию <tbody>.
 // Ниже порога — обычный рендер (поведение 1:1 как раньше, нулевой риск для мелких ВОР).
@@ -80,4 +81,71 @@ export function getHeaderKeys(items) {
     if (next && lvlOf(next) > lvlOf(items[i])) keys.push(sectionKey(items[i], i))
   }
   return keys
+}
+
+// Видимые строки таблицы ВОР в порядке вывода (компьютер и телефон берут один список): документы, разделы, работы, материалы и
+// пустые строки. Номера (работы 1, 2…; материалы 1.1, 1.2…) считаются по всем строкам документа, и свёрнутым тоже. Работа с
+// материалами сворачивает только их; строка, под которой глубже идут другие работы или разделы, — раздел.
+export function buildVorRows(items, collapsedSections) {
+  const lvlOf = makeLevelOf(items)
+  const rows = []
+  const stack = [] // уровни свёрнутых разделов
+  let works = 0
+  let materials = 0
+  let docHidden = false
+  let workHidden = false // материалы свёрнутой работы
+  const emptyName = (it) => !it.is_section && !String(it.cost_name || '').trim()
+  const isDivider = (it) => !it || it._isDocDivider
+  const isMaterialRow = (it) => !isDivider(it) && !it.is_section && !isWorkItem(it)
+  items.forEach((it, idx) => {
+    if (it._isDocDivider) {
+      works = 0
+      materials = 0
+      stack.length = 0
+      workHidden = false
+      const foldKey = docDividerKey(it._docName)
+      docHidden = collapsedSections.has(foldKey)
+      rows.push({ id: `doc:${it._docName}`, kind: 'doc', depth: 0, foldKey, collapsed: docHidden, item: it })
+      return
+    }
+    if (docHidden) return
+    const depth = lvlOf(it)
+    while (stack.length && depth <= stack[stack.length - 1]) stack.pop()
+    const hidden = stack.length > 0
+    const next = items[idx + 1]
+    const hasChildren = !isDivider(next) && lvlOf(next) > depth
+    // «Пустая» строка ВОР (без наименования) — всегда обычная строка, никогда не раздел.
+    const empty = emptyName(it)
+    const work = !empty && !it.is_section && isWorkItem(it)
+    const withMaterials = work && isMaterialRow(next) && lvlOf(next) >= depth && !(emptyName(next) && lvlOf(next) <= depth)
+    const section = !empty && (it.is_section || (hasChildren && !withMaterials))
+    const key = sectionKey(it, idx)
+    const collapsed = collapsedSections.has(key)
+
+    let number = ''
+    if (!section) {
+      if (isWorkItem(it)) {
+        works += 1
+        materials = 0
+        number = String(works)
+      } else {
+        materials += 1
+        number = works > 0 ? `${works}.${materials}` : String(materials)
+      }
+    }
+    if (section || isWorkItem(it)) workHidden = false
+    const material = !section && !isWorkItem(it)
+
+    if (!hidden && !(workHidden && material)) {
+      const foldKey = (section ? hasChildren : withMaterials) ? key : null
+      rows.push({
+        id: it.id ?? `idx:${idx}`,
+        kind: section ? 'section' : empty ? 'empty' : isWorkItem(it) ? 'work' : 'material',
+        depth, foldKey, collapsed: foldKey != null && collapsed, number, item: it,
+      })
+    }
+    if (section && hasChildren && collapsed && !hidden) stack.push(depth)
+    if (withMaterials && collapsed) workHidden = true
+  })
+  return rows
 }

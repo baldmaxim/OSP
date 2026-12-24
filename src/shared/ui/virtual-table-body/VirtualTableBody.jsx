@@ -42,7 +42,13 @@ function scrollParentOf(el) {
   return document.scrollingElement || document.documentElement
 }
 
-export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, scrollRef, viewport = false, rowHeight = 40, overscan = 14 }) {
+//
+// `tag="ul"` — то же окно для списка (телефон): строки и распорки — <li>, `label` — подпись списка.
+export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, scrollRef, viewport = false, rowHeight = 40, overscan = 14,
+  tag: Body = 'tbody', className, label }) {
+  const Spacer = (height) => (Body === 'tbody'
+    ? <tr aria-hidden className="vt-spacer"><td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} /></tr>
+    : <li aria-hidden className="vt-spacer" style={{ height, padding: 0, border: 0 }} />)
   const count = rows ? rows.length : (rowCount || 0)
   const tbodyRef = useRef(null)
   const heightsRef = useRef([])      // высота каждой строки: измеренная или оценочная
@@ -191,20 +197,12 @@ export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, s
   const padBottom = ready ? Math.max(0, off[count] - off[end]) : Math.max(0, (count - end) * rowHeight)
 
   return (
-    <tbody ref={tbodyRef} style={viewport ? { overflowAnchor: 'none' } : undefined}>
-      {padTop > 0 && (
-        <tr aria-hidden className="vt-spacer">
-          <td colSpan={colSpan} style={{ height: padTop, padding: 0, border: 0 }} />
-        </tr>
-      )}
+    <Body ref={tbodyRef} className={className} aria-label={label} style={viewport ? { overflowAnchor: 'none' } : undefined}>
+      {padTop > 0 && Spacer(padTop)}
       {rows
         ? rows.slice(start, end)
         : Array.from({ length: Math.max(0, end - start) }, (_, k) => renderRow(start + k))}
-      {padBottom > 0 && (
-        <tr aria-hidden className="vt-spacer">
-          <td colSpan={colSpan} style={{ height: padBottom, padding: 0, border: 0 }} />
-        </tr>
-      )}
-    </tbody>
+      {padBottom > 0 && Spacer(padBottom)}
+    </Body>
   )
 }

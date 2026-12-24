@@ -1,9 +1,8 @@
-import { memo, useMemo, useRef } from 'react'
+import { memo, useMemo } from 'react'
 import { isWorkItem } from '../../../utils/vorMaterials'
-import {
-  VIRTUALIZE_FROM, fmtNum, fmtMoney, sectionKey, docDividerKey, makeLevelOf,
-} from '../../../utils/tenderEstimateView'
-import VirtualTableBody from '../../VirtualTableBody'
+import { buildVorRows, fmtNum } from '../../../utils/tenderEstimateView'
+import VorTable, { VOR_PHONE_QUERY } from '../../vor-table/VorTable'
+import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { IconFileDown } from '../../icons/ActionIcons'
 import DocTree from '../../DocTree'
 import { mergeLiveVorTree, liveTreeKey, displayLinkOf } from '../../../utils/estimatLiveUiModel'
@@ -25,7 +24,7 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     </button>
   )
   const selectedKey = selectedSlotId ? liveTreeKey(selectedSlotId) : selected
-  return <DocTree label="Документы ВОР" selected={selectedKey} onSelect={key => {
+  return <DocTree label="Документы ВОР" arrowKeys selected={selectedKey} onSelect={key => {
     const row = rows.find(r => r.key === key)
     if (row?.slot) onSelectSlot?.(row.slot.slotId, row.docName)
     else onSelect(key)
@@ -47,211 +46,82 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
   })} />
 })
 
-// task 260/262: смета с многоуровневой группировкой/сворачиванием (как в Excel)
-export const EstimateTable = memo(function EstimateTable({ items, collapsedSections, onToggleSection, onSwitchToDoc, supplyCosts, showSupply = false, hideWorkVolume = false }) {
-  const scrollRef = useRef(null)
-  const sc = supplyCosts || { leaf: [], unitPrice: [], sectionTotals: new Map(), docTotals: new Map(), grand: 0 }
-  // colSpan «средних» колонок (КОД…Объём материалов) для строк-разделов/разделителей.
-  const midSpan = hideWorkVolume ? 4 : 5
-  const lvlOf = makeLevelOf(items)
-  const collapseStack = [] // активные свёрнутые заголовки: их уровни
-  // Фабрики строк, а не готовые <tr>: при виртуализации элементы создаются только
-  // для окна вокруг вьюпорта (на больших ВОР — десятки строк вместо тысяч).
-  const rendered = []
-  // task 347: иерархическая нумерация — работы 1, 2, 3…; материалы под ними
-  // 1.1, 1.2, 1.3… Разделы/подразделы не считаются. Счётчики инкрементятся
-  // в порядке обхода (для всех элементов, видимых или скрытых под свёрнутой
-  // секцией) — чтобы нумерация была стабильна при сворачивании.
-  let workCount = 0
-  let matCount = 0
-  // task 350: видимость разделителя документа (если он свёрнут — все items
-  // ВОРа до следующего разделителя пропускаются при рендере).
-  let docHidden = false
-  let docHiddenKey = null
-  for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx]
+const COLUMNS = [
+  { key: 'num', title: '№ п/п', width: 4.5, pin: 'left', mobile: 'num' },
+  { key: 'code', title: 'КОД', width: 4.4 },
+  { key: 'type', title: 'Тип', width: 3.6 },
+  { key: 'name', title: 'Наименование затрат', pin: 'left', offset: 4.5, align: 'left', mobile: 'name' },
+  { key: 'comment', title: 'Комментарий контрагента', width: 8.4 },
+  { key: 'unit', title: 'Ед. изм.', width: 4.2, mobile: 'sub' },
+  { key: 'volume', title: 'Объём по виду работ / материалов', width: 7.6, align: 'num', mobile: 'sub' },
+  { key: 'ratio', title: 'Коэф. расхода по материалу', width: 6, align: 'num' },
+  { key: 'note', title: 'Примечание', width: 8.4, align: 'left' },
+]
 
-    // task 350: разделитель документа — особая строка, не участвует в section-логике.
-    if (it._isDocDivider) {
-      // Сброс счётчиков для каждого документа — в исходном виде нумерация
-      // должна начинаться с 1 в каждом ВОРе.
-      workCount = 0
-      matCount = 0
-      const dkey = docDividerKey(it._docName)
-      docHidden = collapsedSections.has(dkey)
-      docHiddenKey = it._docName
-      const isDocHidden = docHidden
-      rendered.push(() => (
-        <tr key={`doc:${it._docName}`} className={`estimate-doc-divider-row${isDocHidden ? ' is-collapsed' : ''}`}>
-          <td className="estimate-num">
-            <button
-              type="button"
-              className="estimate-group-toggle estimate-doc-toggle"
-              onClick={() => onToggleSection(dkey)}
-              title={isDocHidden ? 'Развернуть документ' : 'Свернуть документ'}
-              aria-expanded={!isDocHidden}
-            >
-              {isDocHidden ? '▶' : '▼'}
-            </button>
-          </td>
-          <td colSpan={midSpan}>
-            <div className="estimate-doc-divider-content">
-              <span className="estimate-doc-divider-eyebrow">ВОР</span>
-              <span className="estimate-doc-divider-name">{it._docName}</span>
-              <span className="estimate-doc-divider-count">{it._docCount} позиций</span>
-              {onSwitchToDoc && (
-                <button
-                  type="button"
-                  className="estimate-doc-divider-link"
-                  onClick={() => onSwitchToDoc(it._docName)}
-                  title={`Открыть «${it._docName}» отдельно`}
-                >Открыть отдельно →</button>
-              )}
-            </div>
-          </td>
-          {showSupply && (
-            <>
-              <td className="estimate-num-cell estimate-supply-total" />
-              <td className="estimate-num-cell estimate-supply-total">
-                {sc.docTotals.get(it._docName) > 0 ? fmtMoney(sc.docTotals.get(it._docName)) : ''}
-              </td>
-            </>
-          )}
-        </tr>
-      ))
-      // Любые активные section-collapse сбрасываем на границе документа.
-      collapseStack.length = 0
-      continue
-    }
+const filled = (v) => v != null && v !== ''
 
-    // Если активный документ свёрнут — пропускаем его items.
-    if (docHidden) continue
-
-    const L = lvlOf(it)
-    while (collapseStack.length && L <= collapseStack[collapseStack.length - 1]) collapseStack.pop()
-    const hidden = collapseStack.length > 0
-    const next = items[idx + 1]
-    // Игнорируем доку-разделитель при поиске следующего «уровня».
-    const isHeader = !!next && !next._isDocDivider && lvlOf(next) > L
-    const key = sectionKey(it, idx)
-    const collapsed = collapsedSections.has(key)
-    // task 428: «пустая» строка ВОР (без наименования) — всегда обычная строка,
-    // никогда не секция/заголовок (иначе следующий более глубокий item сделал бы её
-    // сворачиваемым заголовком с пустым названием).
-    const isEmptyItem = !it.is_section && !String(it.cost_name || '').trim()
-    const isSectionLike = !isEmptyItem && (it.is_section || isHeader)
-
-    // Считаем номер заранее — даже для скрытых, чтобы порядок не «прыгал».
-    let displayNum = ''
-    if (!isSectionLike) {
-      if (isWorkItem(it)) {
-        workCount++
-        matCount = 0
-        displayNum = String(workCount)
-      } else {
-        matCount++
-        displayNum = workCount > 0 ? `${workCount}.${matCount}` : String(matCount)
-      }
-    }
-
-    if (!hidden) {
-      const indent = { paddingLeft: `${0.625 + L * 1.1}rem` }
-      if (isSectionLike) {
-        rendered.push(() => (
-          <tr key={it.id || idx} className="estimate-section-row">
-            <td className="estimate-num">
-              {isHeader && (
-                <button
-                  type="button"
-                  className="estimate-group-toggle"
-                  onClick={() => onToggleSection(key)}
-                  title={collapsed ? 'Развернуть' : 'Свернуть'}
-                  aria-expanded={!collapsed}
-                >
-                  {collapsed ? '+' : '−'}
-                </button>
-              )}
-            </td>
-            <td colSpan={midSpan} style={indent}>{it.cost_name}</td>
-            {showSupply && (
-              <>
-                <td className="estimate-num-cell estimate-supply-total" />
-                <td className="estimate-num-cell estimate-supply-total">
-                  {sc.sectionTotals.get(key) > 0 ? fmtMoney(sc.sectionTotals.get(key)) : ''}
-                </td>
-              </>
-            )}
-          </tr>
-        ))
-      } else {
-        // task 408/409: материал без ЦЕНЫ ЗА ЕД. от снабжения = нерасценён → жёлтая подсветка.
-        // Опираемся на unitPrice (а не на итог): итог может быть null из-за отсутствия
-        // объёма ВОР, хотя цена снабжения есть — это не «нерасценено».
-        const supplyMissing = showSupply && !isWorkItem(it) && sc.unitPrice[idx] == null
-        // task 428: строка без наименования — сохранённая «пустая» строка ВОР.
-        const isEmptyRow = isEmptyItem
-        const rowClass = isEmptyRow ? 'estimate-empty-row' : (supplyMissing ? 'supply-row-missing' : undefined)
-        rendered.push(() => (
-          <tr key={it.id || idx} className={rowClass}>
-            <td className="estimate-num">{displayNum}</td>
-            <td>{it.code || '—'}</td>
-            <td style={indent}>
-              {isEmptyRow ? <span className="estimate-empty-label">(пустая строка)</span> : it.cost_name}
-            </td>
-            <td>{it.unit || '—'}</td>
-            {!hideWorkVolume && <td className="estimate-num-cell">{fmtNum(it.work_volume)}</td>}
-            <td className="estimate-num-cell">{fmtNum(it.material_consumption)}</td>
-            {showSupply && (
-              <>
-                <td className={`estimate-num-cell estimate-supply-cell${supplyMissing && !isEmptyRow ? ' supply-price-missing' : ''}`}>
-                  {fmtMoney(sc.unitPrice[idx])}
-                </td>
-                <td className={`estimate-num-cell estimate-supply-cell estimate-supply-total-cell${supplyMissing && !isEmptyRow ? ' supply-price-missing' : ''}`}>
-                  {fmtMoney(sc.leaf[idx])}
-                </td>
-              </>
-            )}
-          </tr>
-        ))
-      }
-    }
-    if (isHeader && collapsed && !hidden) collapseStack.push(L)
-  }
-  // suppress unused warning
-  void docHiddenKey
-  // task 410: при большом числе видимых строк виртуализируем <tbody> (в DOM — окно,
-  // а не тысячи <tr>). Логика построения строк выше не меняется — окном управляет
-  // только VirtualTableBody. Число колонок нужно для colSpan строк-спейсеров.
-  const totalCols = 5 + (hideWorkVolume ? 0 : 1) + (showSupply ? 2 : 0)
-  const virtualize = rendered.length > VIRTUALIZE_FROM
+// Объём: у работы — объём работ, у материала — расход. В прежних ручных строках бывает заполнено поле «не своего» вида — оно
+// показывается под своей подписью и не теряется.
+function volumeCell(row) {
+  const it = row.item
+  const work = isWorkItem(it)
+  const own = work ? it.work_volume : it.material_consumption
+  const other = work ? it.material_consumption : it.work_volume
   return (
-    <div ref={scrollRef} className={`table-container${virtualize ? ' table-virtual' : ''}`}>
-      <table className="data-table estimate-table">
-        <thead>
-          <tr>
-            <th style={{ width: '64px' }}>№</th>
-            <th style={{ width: '110px' }}>КОД</th>
-            <th>Наименование затрат</th>
-            <th style={{ width: '90px' }}>Ед. изм.</th>
-            {!hideWorkVolume && <th style={{ width: '130px' }}>Объём работ</th>}
-            <th style={{ width: '130px' }}>Объём материалов</th>
-            {showSupply && <th style={{ width: '150px' }}>Цена за ед. от снабжения</th>}
-            {showSupply && <th style={{ width: '150px' }}>Итого от снабжения</th>}
-          </tr>
-        </thead>
-        {virtualize
-          ? <VirtualTableBody rowCount={rendered.length} renderRow={(i) => rendered[i]()} colSpan={totalCols} scrollRef={scrollRef} rowHeight={48} />
-          : <tbody>{rendered.map((row) => row())}</tbody>}
-        {showSupply && sc.grand > 0 && (
-          <tfoot>
-            <tr className="estimate-total-row">
-              <td colSpan={hideWorkVolume ? 5 : 6}>Итого от снабжения</td>
-              <td className="estimate-num-cell estimate-supply-total" />
-              <td className="estimate-num-cell estimate-supply-total">{fmtMoney(sc.grand)}</td>
-            </tr>
-          </tfoot>
-        )}
-      </table>
-    </div>
+    <>
+      {fmtNum(own)}
+      {filled(other) && <span className="vor-sub">{work ? 'Расход' : 'Объём работ'}: {fmtNum(other)}</span>}
+    </>
+  )
+}
+
+function cell(row, column) {
+  const it = row.item
+  switch (column.key) {
+    case 'num': return row.number
+    case 'code': return it.code || '—'
+    case 'name': return row.kind === 'empty' ? <span className="vor-empty-label">(пустая строка)</span> : it.cost_name
+    case 'unit': return it.unit || '—'
+    case 'volume': return volumeCell(row)
+    case 'note': return it.calculation_note || '—'
+    default: return '—' // типа, комментария контрагента и коэффициента в составе ВОР нет
+  }
+}
+
+// Колонка «№» с кнопкой материалов у работы.
+function tableCell(row, column, onToggle) {
+  if (column.key !== 'num' || row.foldKey == null) return cell(row, column)
+  const label = `Материалы к работе ${row.number} · ${row.item.cost_name}`
+  return (
+    <>
+      <button type="button" className="vor-fold is-compact" aria-expanded={!row.collapsed} aria-label={label} title={label}
+        onClick={() => onToggle(row.foldKey)} />
+      {row.number}
+    </>
+  )
+}
+
+const group = (row) => (row.kind === 'doc'
+  ? <><span className="vor-doc-eyebrow">ВОР</span>{row.item._docName}</>
+  : row.item.cost_name)
+
+// task 260/262: смета с многоуровневой группировкой/сворачиванием (как в Excel)
+export const EstimateTable = memo(function EstimateTable({ items, collapsedSections, onToggleSection, onSwitchToDoc }) {
+  const rows = useMemo(() => buildVorRows(items, collapsedSections).map((row) => (row.kind === 'work' && row.foldKey != null
+    ? { ...row, foldLabel: `Материалы к работе ${row.number} · ${row.item.cost_name}` } : row)), [items, collapsedSections])
+  const phone = useMediaQuery(VOR_PHONE_QUERY)
+  const aside = (row) => (row.kind === 'doc' ? (
+    <>
+      <span className="vor-muted">{row.item._docCount} позиций</span>
+      {onSwitchToDoc && (
+        <button type="button" className="vor-link" onClick={() => onSwitchToDoc(row.item._docName)} title={`Открыть «${row.item._docName}» отдельно`}>
+          Открыть отдельно
+        </button>
+      )}
+    </>
+  ) : null)
+  return (
+    <VorTable label="Состав ВОР" columns={COLUMNS} rows={rows} group={group} groupAside={aside} onToggle={onToggleSection}
+      cell={phone ? cell : (row, column) => tableCell(row, column, onToggleSection)} />
   )
 })

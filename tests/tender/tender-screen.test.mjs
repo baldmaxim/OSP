@@ -568,7 +568,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     const { page, errors, close } = await open()
     try {
       assert.deepEqual((await page.locator('.tsc-seg [role="tab"]').allInnerTexts()).map(text), ['ВОР 90', 'РД 2', 'ТЗ 1', 'График 1', 'БСМ'])
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       assert.equal(await page.locator('.doc-tree-tab').count(), 4, 'Объединённый + три документа')
       assert.deepEqual(await page.locator('.tsc-xlsx').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label'))), [
         'Скачать ВОР «Объединённый ВОР», xlsx', 'Скачать ВОР «Корпус 1», xlsx', 'Скачать ВОР «Корпус 2», xlsx', 'Скачать ВОР «Паркинг», xlsx',
@@ -594,7 +594,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('ARIA дерева ВОР: в списке вкладок только вкладки (role="tab"), значки xlsx лежат рядом с плашками и в него не входят', async () => {
     const { page, errors, close } = await open()
     try {
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       const tree = await page.evaluate(() => {
         const list = document.querySelector('.doc-tree [role="tablist"]')
         const owned = list.getAttribute('aria-owns').split(' ').map((id) => document.getElementById(id))
@@ -632,7 +632,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('xlsx у ВОР выгружает свой документ: 3 листа, имя файла, позиции только этого ВОР; у «Объединённого» — все', async () => {
     const { page, errors, close } = await open()
     try {
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       const items = (await fakeRows(page, 'tender_estimate_items')).filter((it) => it.tender_id === 'tender-1')
       const own = (doc) => items.filter((it) => it.estimate_name === doc && !it.is_section)
       const label = TENDER_WORKS.slice(0, 30)
@@ -672,7 +672,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('xlsx: цены снабжения подгружаются при выгрузке, как раньше; в «Работах» цен работ нет', async () => {
     const { page, errors, close } = await open()
     try {
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       await page.evaluate(() => {
         window.__fakeDb.tender_vor_supply_rates.push({ id: 'rate-x', tender_id: 'tender-1', estimate_name: 'Корпус 2', material_name: 'Материал 1-2', unit: 'шт', supply_price: 100 })
       })
@@ -695,7 +695,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('«Файлы ВОР ▾»: свёрнуты и не грузятся, пока не раскрыли; раскрываются списком файлов ВОР (РД здесь нет); прежние файлы — «Загружены ранее»', async () => {
     const { page, errors, close } = await open()
     try {
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       await settle(page)
       const btn = page.locator('.tsc-files-btn')
       assert.equal(text(await btn.innerText()), 'Файлы ВОР 1')
@@ -1161,7 +1161,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('удаление файла в окне «Документы (N)»: смонтированные панели «Файлы ВОР» и «РД» не остаются со старым списком', async () => {
     const vorTab = await open()
     try {
-      await vorTab.page.locator('.estimate-table').waitFor()
+      await vorTab.page.locator('.vor-table').waitFor()
       await vorTab.page.locator('.tsc-files-btn').click()
       const panel = vorTab.page.locator('.tsc-files')
       await panel.getByText('ВОР Корпус 1.xlsx').waitFor()
@@ -2039,7 +2039,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await page.locator('.sp-vor-tree.doc-tree').waitFor({ timeout: 60000 })
       shapes.mats = await treeShape(page, '.sp-vor-tree.doc-tree')
       await card(page, 'Тендерный пакет').click()
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       shapes.vor = await treeShape(page, '.tsc-pane:not([hidden]) .doc-tree')
       for (const [name, shape] of Object.entries(shapes)) assertTreeColumn(shape, name)
       assert.deepEqual(Object.values(shapes).map((s) => s.parentLabel), ['Объединённый КП', 'Объединённый ВОР', 'Объединённый ВОР'])
@@ -2214,7 +2214,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await page.locator('.tender-docs-tab').getByRole('button', { name: /Добавить|Редактировать|Удалить/ }).count(), 0)
       await card(page, 'Тендерный пакет').click()
       await page.getByRole('tab', { name: /^ВОР/ }).click()
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       assert.equal(await page.getByText('+ Добавить ВОР').count(), 0)
       assert.equal(await page.getByRole('button', { name: /^Удалить/ }).count(), 0)
       // Выгрузка и просмотр файлов ВОР остаются.
@@ -2233,7 +2233,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         main: (() => { const m = document.querySelector('.main-content'); return m ? m.scrollWidth - m.clientWidth : 0 })(),
       }))
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       assert.deepEqual(await overflow(), { doc: 0, main: 0 }, 'ВОР')
       const xlsx = await page.locator('.tsc-xlsx').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth && r.width > 0 }))
       assert.deepEqual(xlsx, [true, true, true, true], 'значки xlsx в пределах экрана')
@@ -2266,7 +2266,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     try {
       await page.locator('.theme-toggle').first().click()
       await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark')
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       const xlsx = await page.locator('.tsc-xlsx').first().evaluate((el) => getComputedStyle(el).color)
       assert.equal(xlsx, 'rgb(74, 222, 128)', 'значок xlsx — светло-зелёный на тёмном фоне')
       await page.locator('.tsc-files-btn').click()
@@ -2505,7 +2505,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   it('canEdit=0: нет ✎, «+ Добавить ВОР», «Удалить», «+ Пригласить», перетаскивания; просмотр и история на месте', async () => {
     const { page, errors, close } = await open('canEdit=0')
     try {
-      await page.locator('.estimate-table').waitFor()
+      await page.locator('.vor-table').waitFor()
       assert.equal(await page.getByRole('button', { name: 'Редактировать' }).count(), 0)
       assert.equal(await page.getByRole('button', { name: 'История' }).count(), 1)
       assert.equal(await page.getByText('+ Добавить ВОР').count(), 0)
