@@ -737,6 +737,36 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
+
+  it('окно: щелчок по подложке закрывает только с dismissOnBackdrop и не во время операции; нажатие внутри окна — не щелчок мимо', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const dialog = page.getByRole('dialog')
+      const outside = () => page.mouse.click(5, 5)
+      await page.locator('[data-dialog="plain"]').click()
+      await outside()
+      assert.equal(await dialog.count(), 1, 'без свойства окно остаётся')
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'detached' })
+
+      await page.locator('[data-dialog="dismiss"]').click()
+      await dialog.getByText('Текст окна').click()
+      assert.equal(await dialog.count(), 1, 'щелчок внутри окна')
+      const box = await dialog.getByText('Текст окна').boundingBox()
+      await page.mouse.move(box.x + 2, box.y + 2)
+      await page.mouse.down()
+      await page.mouse.move(5, 5)
+      await page.mouse.up()
+      assert.equal(await dialog.count(), 1, 'выделение, отпущенное за окном')
+      await outside()
+      await dialog.waitFor({ state: 'detached' })
+
+      await page.locator('[data-dialog="busy"]').click()
+      await outside()
+      assert.equal(await dialog.count(), 1, 'идёт операция')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 })
 
 // ── Чип контакта `ContactChip` (волна 18.12.2026, реестр кабинета подрядчика) — отдельный блок ──────────────────────────────────

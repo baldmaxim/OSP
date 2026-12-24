@@ -2,12 +2,14 @@
 // Компоненты показаны в обёртках фиксированной ширины 20rem, 35.9rem, 36.1rem и 60rem — по порогам контейнера (36rem и
 // 24rem у списка и декора, 60rem у баннера; у чипа контакта — 36rem, он внизу страницы, блок data-stand-block="contact-chip"). Страница вне среза хаба: ни .thp, ни CSS страницы — только слой и тема портала.
 // Тема — атрибут data-theme на <html> (тест ставит его сам).
+import { useState } from 'react'
 import IconTile from '../../../src/components/IconTile'
 import { IconDocument, IconPackage, IconCalculator, IconShieldCheck } from '../../../src/components/icons/TenderHubIcons'
 import { IconMail } from '../../../src/components/icons/ToolbarIcons'
 import { BlueprintDecor } from '../../../src/shared/ui/blueprint-decor'
 import { ContactChip } from '../../../src/shared/ui/contact-chip'
 import { CountChip } from '../../../src/shared/ui/count-chip'
+import { Dialog } from '../../../src/shared/ui/dialog'
 import { LinkBanner } from '../../../src/shared/ui/link-banner'
 import { LinkList, LinkListItem } from '../../../src/shared/ui/link-list'
 import { LoadingState } from '../../../src/shared/ui/loading-state'
@@ -138,6 +140,23 @@ function ContactChips() {
   )
 }
 
+// Окна: обычное, с закрытием щелчком по подложке и такое же во время операции (busy).
+function DialogDemo() {
+  const [open, setOpen] = useState(null)
+  return (
+    <section data-stand-block="dialog" style={{ display: 'flex', gap: '0.5rem' }}>
+      {['plain', 'dismiss', 'busy'].map((kind) => (
+        <button key={kind} type="button" data-dialog={kind} onClick={() => setOpen(kind)}>Окно {kind}</button>
+      ))}
+      {open && (
+        <Dialog title={`Окно ${open}`} onClose={() => setOpen(null)} busy={open === 'busy'} dismissOnBackdrop={open !== 'plain'}>
+          <p>Текст окна</p>
+        </Dialog>
+      )}
+    </section>
+  )
+}
+
 export default function SharedUiStand() {
   return (
     <div data-stand="shared-ui" style={{ padding: '1rem', display: 'grid', gap: '2rem', justifyItems: 'start' }}>
@@ -154,6 +173,7 @@ export default function SharedUiStand() {
         <LoadingState label="Загружаем записи…" />
       </section>
       <RegistryDemo />
+      <DialogDemo />
     </div>
   )
 }
