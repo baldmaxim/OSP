@@ -1255,6 +1255,47 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  it('реестр, меньше статусов (решение 24.12.2026 № 2): заявка на рассмотрении — «Участник», отклонённая — «Отклонена»; в сортировке заявка стоит вместе с участниками', async () => {
+    // Заявка «ООО Альфа» на открытый № 857 — на рассмотрении, на открытый № 911 (без приглашения) — отклонена.
+    const requests = () => {
+      let fdb
+      Object.defineProperty(window, '__fakeDb', {
+        configurable: true,
+        get() { return fdb },
+        set(v) {
+          fdb = v
+          v.tender_bid_requests.push(
+            { id: 'req-pending', tender_id: 't-open', counterparty_id: 'cp-alpha', status: 'pending', requested_at: '2026-10-20T10:00:00Z' },
+            { id: 'req-rejected', tender_id: 't-late', counterparty_id: 'cp-alpha', status: 'rejected', requested_at: '2026-10-20T10:00:00Z' },
+          )
+        },
+      })
+    }
+    const { page, errors, close } = await open('', undefined, { init: requests })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      const chip = (num) => page.locator('table.tenders-registry tbody tr', { has: page.locator('td.tp-num', { hasText: String(num) }) })
+        .locator('td[data-label="Ваше участие"] .cab-chip')
+      assert.equal(await text(chip(857)), 'Участник')
+      assert.match(await chip(857).getAttribute('class'), /\bis-done\b/)
+      assert.equal(await text(chip(911)), 'Отклонена')
+      assert.match(await chip(911).getAttribute('class'), /\bis-off\b/)
+      assert.equal(await page.getByText(/рассмотрени/).count(), 0)
+
+      // 857 (заявка) и 905 (приглашение) — одна группа, внутри по номеру; отклонённый 911 — после них.
+      const th = (name) => page.locator('table.tenders-registry thead th', { hasText: name })
+      await th('№').click()
+      assert.deepEqual(await registryOrder(page), ['911', '905', '857'])
+      await th('Ваше участие').click()
+      assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
+      await th('Ваше участие').click()
+      assert.deepEqual(await registryOrder(page), ['911', '857', '905'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('боковая панель кабинета: под логотипом только название организации, без подписи; «Тендеры» без счётчика; нижним блоком «Моя компания» и «Выйти», «Профиля» нет; уведомлений нет; раздел — в адресе, из окна тендера «Тендеры» возвращает реестр', async () => {
     const { page, errors, close } = await open()
     try {

@@ -96,14 +96,15 @@ const PARTICIPATION_CLASS = {
   accepted_for_work: 'is-done',
 }
 
-// Доступ организации к тендеру (bid_access): участник, заявка с сайта или ничего.
+// Доступ организации к тендеру (bid_access): участник, заявка с сайта или ничего. Заявку на рассмотрении подрядчик видит как
+// «Участник» (решение владельца 24.12.2026 № 2).
 const ACCESS_LABEL = {
   invited: 'Участник',
   accepted: 'Участник',
-  pending: 'Заявка на рассмотрении',
-  rejected: 'Заявка отклонена',
+  pending: 'Участник',
+  rejected: 'Отклонена',
 }
-const ACCESS_CLASS = { invited: 'is-done', accepted: 'is-done', pending: 'is-wait', rejected: 'is-off' }
+const ACCESS_CLASS = { invited: 'is-done', accepted: 'is-done', pending: 'is-done', rejected: 'is-off' }
 
 // Строка bid_contractor_tenders → вид тендера кабинета (как прежние приглашения).
 const fromCabinetRow = (r) => ({
@@ -155,9 +156,9 @@ function ResultCell({ result }) {
 // Поиск реестра: №, объект, адрес, описание — как у сотрудника.
 const tenderSearchText = (t) => [t.public_tender_number, t.objects?.name, t.objects?.address, t.work_description]
   .map((v) => String(v ?? '').toLowerCase().replace(/ё/g, 'е')).join(' ')
-// Порядок «Ваше участие» у открытых: сначала те, кто участвует, затем заявки, затем те, кто не участвует (порядок плашек реестра);
+// Порядок «Ваше участие» у открытых: участники и заявки вместе, затем отклонённые и те, кто не участвует (порядок плашек реестра);
 // у завершённых — по итогу (победил, второе место, итоги подводятся, перезапуск, прочее).
-const ACCESS_RANK = { invited: 0, accepted: 0, pending: 1, rejected: 2 }
+const ACCESS_RANK = { invited: 0, accepted: 0, pending: 0, rejected: 2 }
 const INVITE_RANK = { accepted_for_work: 0, proposal_provided: 1, request_sent: 2 }
 const participationRank = (t, bidsEnabled) => (bidsEnabled ? ACCESS_RANK[t.access] : INVITE_RANK[t.participationStatus]) ?? 3
 // Значение столбца для сортировки реестра. ctx: { bidsEnabled, done (вкладка «Завершённые»), resultOf (итог строки) }.

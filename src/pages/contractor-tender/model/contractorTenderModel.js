@@ -4,7 +4,8 @@
 // разбор файлов тендера на ВОР / РД / документы.
 //
 // Доступ организации (access из функции кабинета bid_contractor_tenders): invited | accepted — участник; pending — заявка на
-// рассмотрении; rejected — заявка отклонена; пусто — заявки нет.
+// рассмотрении; rejected — заявка отклонена; пусто — заявки нет. Подрядчику pending показывается как «Участник» (решение владельца
+// 24.12.2026 № 2: меньше статусов), rejected — «Отклонена».
 import { isWorkbookFileName } from '../../../utils/vorFiles.js'
 
 export const TENDER_OPEN_STATUS = 'Идет тендерная процедура'
@@ -43,8 +44,8 @@ export function offerDisabledReason(tender) {
 const ACCESS_CHIP = {
   invited: { label: 'Участник', tone: 'done' },
   accepted: { label: 'Участник', tone: 'done' },
-  pending: { label: 'Заявка на рассмотрении', tone: 'wait' },
-  rejected: { label: 'Заявка отклонена', tone: 'off' },
+  pending: { label: 'Участник', tone: 'done' },
+  rejected: { label: 'Отклонена', tone: 'off' },
 }
 
 // Итог завершённого тендера (fetchTenderResult: { kind, cheaperPct, scopeNote } | null) → плашка. null — итога нет (старая база без
@@ -72,7 +73,7 @@ export function resultChip(result) {
 // null — итога нет, иначе результат. Без заявки у идущего тендера — приглушённое «Не участвуете» (tone 'none').
 export function headChip(tender, resultState) {
   if (!isTenderOpen(tender)) return resultState === undefined ? null : resultChip(resultState)
-  if (isDeclined(tender)) return { label: 'Вы отказались от участия', tone: 'off', note: '' }
+  if (isDeclined(tender)) return { label: 'Отказались', tone: 'off', note: '' }
   const chip = ACCESS_CHIP[tender?.access]
   return chip ? { ...chip, note: '' } : { label: 'Не участвуете', tone: 'none', note: '' }
 }

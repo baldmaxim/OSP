@@ -63,10 +63,10 @@ describe('Плашка в шапке', () => {
   it('идущий тендер — участие организации', () => {
     assert.deepEqual(headChip(open(), null), { label: 'Участник', tone: 'done', note: '' })
     assert.deepEqual(headChip(open({ access: 'accepted' }), null), { label: 'Участник', tone: 'done', note: '' })
-    assert.deepEqual(headChip(open({ access: 'pending' }), null), { label: 'Заявка на рассмотрении', tone: 'wait', note: '' })
-    assert.deepEqual(headChip(open({ access: 'rejected' }), null), { label: 'Заявка отклонена', tone: 'off', note: '' })
+    assert.deepEqual(headChip(open({ access: 'pending' }), null), { label: 'Участник', tone: 'done', note: '' })
+    assert.deepEqual(headChip(open({ access: 'rejected' }), null), { label: 'Отклонена', tone: 'off', note: '' })
     assert.deepEqual(headChip(open({ access: null }), null), { label: 'Не участвуете', tone: 'none', note: '' })
-    assert.equal(headChip(open({ participationStatus: 'declined' }), null).label, 'Вы отказались от участия')
+    assert.equal(headChip(open({ participationStatus: 'declined' }), null).label, 'Отказались')
   })
 
   it('завершённый тендер — итог; пока итог читается, плашки нет', () => {
