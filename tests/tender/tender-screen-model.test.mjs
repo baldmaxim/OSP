@@ -9,7 +9,7 @@ import {
   toTenderView, tabSummaries, parseTabParam, defaultSub, tenderEndCountdown, tenderCrumbs, archiveRows, costPlanView,
   moscowDateKey, daysBetween, participantStats, pluralRu, formatTenderDate, tenderWinners, tenderResponsible, TENDER_RESPONSIBLE_EMAIL, safeHttpUrl,
   editRegistryPath, phaseSummaryText, STAFF_TABS, DOC_SECTIONS, docSectionOfSub, docSectionCounts, parseSummaryLinkInput,
-  CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, contractorMapLink,
+  CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, PACKAGE_BLOCKS, contractorMapLink,
 } from '../../src/utils/tenderScreenModel.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
@@ -509,10 +509,10 @@ const cabinetTender = (extra = {}) => ({
 })
 
 describe('Вид тендера для подрядчика (аудитория contractor)', () => {
-  it('две вкладки: «Тендерный пакет» (подвкладки ВОР, РД, Документы) и «Отправка КП»; вкладка — в параметре view, не tab', () => {
+  it('две вкладки без подвкладок: «Тендерный пакет» (блоки ВОР, РД, Документы) и «Отправка КП»; вкладка — в параметре view, не tab', () => {
     assert.deepEqual(CONTRACTOR_TABS.map((t) => [t.key, t.title]), [['package', 'Тендерный пакет'], ['offer', 'Отправка КП']])
-    assert.deepEqual(CONTRACTOR_TABS[0].subs.map((s) => s.key), ['vor', 'rd', 'docs'])
-    assert.deepEqual(CONTRACTOR_TABS[1].subs, [])
+    assert.deepEqual(CONTRACTOR_TABS.map((t) => t.subs), [[], []])
+    assert.deepEqual(PACKAGE_BLOCKS, ['vor', 'rd', 'docs'])
     assert.equal(CONTRACTOR_TAB_PARAM, 'view')
   })
 
@@ -563,15 +563,15 @@ describe('Вид тендера для подрядчика (аудитория 
     const only = (disabled) => [{ key: 'package', subs: CONTRACTOR_TABS[0].subs }, { key: 'offer', subs: [], disabled }]
     const opt = { param: 'view', fallback: 'package' }
     assert.deepEqual(parseTabParam('?view=offer', only(false), opt), { tab: 'offer', sub: null })
-    assert.deepEqual(parseTabParam('?view=package&sub=rd', only(false), opt), { tab: 'package', sub: 'rd' })
-    assert.deepEqual(parseTabParam('', only(false), opt), { tab: 'package', sub: 'vor' }, 'по умолчанию — «Тендерный пакет»')
-    assert.deepEqual(parseTabParam('?view=мусор', only(false), opt), { tab: 'package', sub: 'vor' })
-    assert.deepEqual(parseTabParam('?view=package&sub=мусор', only(false), opt), { tab: 'package', sub: 'vor' })
-    assert.deepEqual(parseTabParam('?tab=offer', only(false), opt), { tab: 'package', sub: 'vor' }, '?tab= экран подрядчика не читает')
+    // Прежняя ссылка на подвкладку пакета ведёт в пакет (блок раскрывает экран).
+    assert.deepEqual(parseTabParam('?view=package&sub=rd', only(false), opt), { tab: 'package', sub: null })
+    assert.deepEqual(parseTabParam('', only(false), opt), { tab: 'package', sub: null }, 'по умолчанию — «Тендерный пакет»')
+    assert.deepEqual(parseTabParam('?view=мусор', only(false), opt), { tab: 'package', sub: null })
+    assert.deepEqual(parseTabParam('?tab=offer', only(false), opt), { tab: 'package', sub: null }, '?tab= экран подрядчика не читает')
     assert.deepEqual(parseTabParam('?tab=company&view=offer', only(false), opt), { tab: 'offer', sub: null })
     // Недоступная «Отправка КП» (нет заявки, заявка отклонена): прямая ссылка ведёт в пакет.
-    assert.deepEqual(parseTabParam('?view=offer', only(true), opt), { tab: 'package', sub: 'vor' })
-    assert.deepEqual(parseTabParam('?view=offer&sub=docs', only(true), opt), { tab: 'package', sub: 'docs' })
+    assert.deepEqual(parseTabParam('?view=offer', only(true), opt), { tab: 'package', sub: null })
+    assert.deepEqual(parseTabParam('?view=offer&sub=docs', only(true), opt), { tab: 'package', sub: null })
     // Без параметра param — по-прежнему tab (сотрудник).
     assert.deepEqual(parseTabParam('?tab=part'), { tab: 'part', sub: null })
     assert.deepEqual(parseTabParam('?view=part'), { tab: 'pkg', sub: 'vor' })

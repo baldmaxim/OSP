@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   isTenderOpen, hasAccess, canOpenOffer, canEditOffer, canJoin, canDecline, offerDisabledReason, headChip, resultChip, packageSummary,
-  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE,
+  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageOpenKey, readOpenBlocks, writeOpenBlocks,
 } from '../../src/pages/contractor-tender/model/contractorTenderModel.js'
 import { isMissingResultFn, parseTenderResult, TENDER_RESULT_KINDS } from '../../src/utils/tenderResult.js'
 
@@ -87,13 +87,14 @@ describe('Плашка в шапке', () => {
 })
 
 describe('Сводки вкладок', () => {
-  it('пакет: с файлами — «ВОР N · РД N · документов N»; без доступа — файлов нет; учётка с регистрации — только ВОР', () => {
+  it('пакет: с файлами — «ВОР N · РД N · документов N»; без доступа — файлов нет; учётка с регистрации — ВОР и документы (шаблон)', () => {
     const counts = { vor: 2, rd: 4, docs: 2 }
     assert.equal(packageSummary(open(), { counts }).text, 'ВОР 2 · РД 4 · документов 2')
     assert.equal(packageSummary(open(), { counts: null }).text, 'загрузка…')
     assert.equal(packageSummary(open({ access: null }), { counts }).text, 'файлы — после заявки')
     assert.equal(packageSummary(open({ access: 'rejected' }), { counts }).text, 'сведения о тендере')
-    assert.equal(packageSummary(open(), { counts, selfRegistered: true }).text, 'ВОР 2')
+    assert.equal(packageSummary(open(), { counts, selfRegistered: true }).text, 'ВОР 2 · документов 2')
+    assert.equal(packageSummary(open(), { counts: { vor: 2, rd: 0, docs: 0 }, selfRegistered: true }).text, 'ВОР 2', 'без шаблона — только ВОР')
   })
 
   it('отправка КП: «расценено N из M», до открытия — по списку кабинета; завершённый и отказавшийся — «только чтение»', () => {
@@ -179,5 +180,27 @@ describe('Граница модели экрана подрядчика', () => 
     assert.match(src, /db\.rpc\('bid_tender_result'/)
     assert.match(src, /isMissingResultFn\(error\)\) return null/, 'функции нет — null без исключения')
     assert.doesNotMatch(src, /@supabase\//)
+  })
+})
+
+describe('Блоки пакета: память раскрытых по тендеру', () => {
+  const store = (initial = {}) => {
+    const data = { ...initial }
+    return { getItem: (k) => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = String(v) }, data }
+  }
+  it('ключ — по тендеру; чужое значение и недоступное хранилище — ничего не раскрыто', () => {
+    const s = store()
+    assert.deepEqual(readOpenBlocks(s, 't1'), [])
+    writeOpenBlocks(s, 't1', ['rd', 'docs'])
+    assert.equal(packageOpenKey('t1'), 'osp:contractor-package-open:t1')
+    assert.deepEqual(Object.keys(s.data), ['osp:contractor-package-open:t1'])
+    assert.deepEqual(readOpenBlocks(s, 't1'), ['rd', 'docs'])
+    assert.deepEqual(readOpenBlocks(s, 't2'), [])
+    for (const bad of ['не json', '{"vor":true}', '["x","rd"]']) {
+      assert.deepEqual(readOpenBlocks(store({ 'osp:contractor-package-open:t1': bad }), 't1'), bad.includes('rd') ? ['rd'] : [], bad)
+    }
+    const broken = { getItem: () => { throw new Error('запрещено') }, setItem: () => { throw new Error('запрещено') } }
+    assert.deepEqual(readOpenBlocks(broken, 't1'), [])
+    assert.doesNotThrow(() => writeOpenBlocks(broken, 't1', ['vor']))
   })
 })

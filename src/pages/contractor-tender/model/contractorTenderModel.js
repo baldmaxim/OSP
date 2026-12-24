@@ -82,11 +82,12 @@ export function headChip(tender, resultState) {
 
 const summary = (text) => ({ text, parts: [{ text }] })
 
-// «Тендерный пакет»: с файлами — «ВОР 2 · РД 4 · документов 2»; у учётки с регистрации — «ВОР N»; без доступа файлов нет.
+// «Тендерный пакет»: с файлами — «ВОР 2 · РД 4 · документов 2»; у учётки с регистрации — «ВОР N», а с шаблоном договора —
+// «ВОР N · документов 1»; без доступа файлов нет.
 export function packageSummary(tender, { counts = null, selfRegistered = false } = {}) {
   if (!hasAccess(tender?.access)) return summary(tender?.access === 'rejected' ? 'сведения о тендере' : 'файлы — после заявки')
   if (!counts) return summary('загрузка…')
-  if (selfRegistered) return summary(`ВОР ${counts.vor}`)
+  if (selfRegistered) return summary(counts.docs ? `ВОР ${counts.vor} · документов ${counts.docs}` : `ВОР ${counts.vor}`)
   return summary(`ВОР ${counts.vor} · РД ${counts.rd} · документов ${counts.docs}`)
 }
 
@@ -116,6 +117,31 @@ export function groupTenderFiles(docs, vorCategories) {
 }
 
 export const fileCounts = (groups) => ({ vor: groups.vor.length, rd: groups.rd.length, docs: groups.docs.length })
+
+// ── Блоки пакета ──────────────────────────────────────────────────────────────────────────────────────
+
+export const PACKAGE_BLOCK_TITLES = { vor: 'ВОР', rd: 'Рабочая документация', docs: 'Документы' }
+
+// Раскрытые блоки тендера запоминаются в браузере (решение В3.2): при следующем входе раскрыты те же.
+export const packageOpenKey = (tenderId) => `osp:contractor-package-open:${tenderId}`
+
+// Хранилище недоступно или значение чужое — ничего не раскрыто; storage передаётся вызывающим (в тестах — подделка).
+export function readOpenBlocks(storage, tenderId) {
+  try {
+    const list = JSON.parse(storage.getItem(packageOpenKey(tenderId)) || '[]')
+    return Array.isArray(list) ? list.filter((k) => k in PACKAGE_BLOCK_TITLES) : []
+  } catch {
+    return []
+  }
+}
+
+export function writeOpenBlocks(storage, tenderId, keys) {
+  try {
+    storage.setItem(packageOpenKey(tenderId), JSON.stringify(keys))
+  } catch {
+    // нет места или запрет хранилища — раскрытие просто не запомнится
+  }
+}
 
 // Расширение для метки у имени файла: «xlsx», «pdf»; без расширения — пусто.
 export function fileExt(name) {

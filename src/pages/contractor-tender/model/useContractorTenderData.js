@@ -3,7 +3,7 @@ import { loadTenderFiles, loadServerPositions, VOR_CATEGORIES } from '../../../s
 import { fetchTenderResult } from '../../../services/contractorTenderResult'
 import { downloadS3File, downloadVorFile } from '../../../components/FileDownload'
 import { releaseDownloadTransform, releaseTransformFor } from '../../../utils/estimatReleaseView'
-import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen } from './contractorTenderModel'
+import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen, readOpenBlocks, writeOpenBlocks } from './contractorTenderModel'
 
 // Файлы «Тендерного пакета». Читаются, когда у организации есть доступ (участник или заявка, не отклонённая): правило строк
 // s3_documents без доступа ничего не отдаёт, и запрос не нужен. Список — тот же запрос, что у расценки (loadTenderFiles с организацией:
@@ -47,6 +47,27 @@ export function useTenderFiles({ tender, contractorId, selfRegistered }) {
 
   const counts = useMemo(() => (state.groups ? fileCounts(state.groups) : null), [state.groups])
   return { groups: state.groups, counts, error: state.error, download, downloadError }
+}
+
+// Раскрытые блоки «Тендерного пакета»: всё свёрнуто, кроме раскрытых прежде (память тендера в браузере) и блока из прежней ссылки
+// ?sub=vor|rd|docs (linked — прочитан при монтировании экрана: переключение вкладок параметр из адреса убирает).
+export function usePackageBlocks(tenderId, linked) {
+  const [open, setOpen] = useState(() => {
+    const stored = readOpenBlocks(window.localStorage, tenderId)
+    if (!linked || stored.includes(linked)) return stored
+    const next = [...stored, linked]
+    writeOpenBlocks(window.localStorage, tenderId, next)
+    return next
+  })
+  const toggle = useCallback((key, isOpen) => {
+    setOpen((prev) => {
+      if (prev.includes(key) === isOpen) return prev
+      const next = isOpen ? [...prev, key] : prev.filter((k) => k !== key)
+      writeOpenBlocks(window.localStorage, tenderId, next)
+      return next
+    })
+  }, [tenderId])
+  return { open, toggle }
 }
 
 // Итог завершённого тендера (bid_tender_result). Идущему тендеру и учётке с регистрации он не нужен (ей функция пуста и вне списка
