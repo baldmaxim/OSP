@@ -138,7 +138,7 @@ const db = window.__fakeDb = {
   s3_documents: docs,
   section_templates: [{ id: 'tpl-contract', code: 'tenders_contract_works', title: 'Шаблон договора подряда' }],
   tender_counterparties: [], tender_bid_requests: [], tender_bid_rates: [],
-  // У № 451 ставка НДС уже указана: вкладка «Анкета» без своей отметки «!» (она есть, пока ставки нет), отметка о незаписанном видна отдельно.
+  // У № 451 ставка НДС уже указана, название и «посещение объекта» пусты — расценка пишет «не заполнено 2 поля».
   tender_bid_forms: [{ id: 'form-part', tender_id: 't-part', counterparty_id: 'cp-alpha', answers: { 'f-vat': { label: 'Ставка НДС', value: '22 %' } }, updated_at: '2026-11-01T10:00:00Z' }],
   bid_form_fields: [
     { id: 'f-name', label: 'Наименование контрагента', hint: null, kind: 'text', options: null, code: null, sort_order: 10, is_active: true, created_at: '2026-10-23T00:00:00Z' },

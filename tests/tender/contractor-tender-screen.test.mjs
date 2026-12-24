@@ -4,7 +4,9 @@
 //     тендеру, прежняя ссылка ?sub= раскрывает свой блок;
 //   • вход до заявки: «Отправка КП» недоступна (подсказка), «Участвовать и расценить» в шапке → заявка → вкладка доступна и открыта;
 //   • прямая ссылка ?view=offer и F5; у отклонённой заявки ссылка ведёт в пакет с объяснением;
-//   • один экземпляр рабочего места на тендер; цены и анкета не теряются при смене вкладки во время записи; отказ сервера → повтор;
+//   • один экземпляр рабочего места на тендер; цены не теряются при смене вкладки во время записи; отказ сервера → повтор;
+//   • анкета — в «Моей компании» (блок «Для тендера № N», стенд показывает его по ?tab=company&from=): ответ не теряется при уходе в
+//     тендер, повтор записи по отказу и сбою связи, отметка незаполненного у расценки и «Подставить»;
 //   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
 //   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
 //   • «Скачать все документы» — ZIP по папкам блоков с шаблоном договора: ход, итог, неполный архив, предупреждение о большом объёме;
@@ -216,7 +218,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(view(page), 'offer')
       assert.equal(await text(page.locator('.tsc-head [data-chip]')), 'Участник')
       assert.equal(await page.getByRole('button', { name: /Участвовать и расценить/ }).count(), 0, 'кнопка исчезает после заявки')
-      assert.match(await text(page.locator('[data-note="offer"]')), /^Что дальше: расцените ведомости/)
+      assert.equal(await text(page.locator('[data-note="offer"]')), 'Что дальше: расцените ведомости и заполните анкету в «Моей компании» до окончания приёма КП. Цены сохраняются сразу.')
       assert.equal(await page.locator('[data-note="offer"].is-warn').count(), 0, 'жёлтой плашки о заявке нет')
       assert.deepEqual(await page.evaluate(() => window.__tenderChanges), [{ access: 'pending' }], 'страница узнаёт о заявке')
       await concreteRow(page).waitFor({ timeout: 60000 })
@@ -356,65 +358,91 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('анкета: ответ, который записывается во время смены вкладки, не теряется', async () => {
+  // Анкета — в «Моей компании» (решение 24.12.2026 № 9): туда ведёт ссылка расценки «Анкета: не заполнено …», обратно —
+  // «Вернуться к тендеру № N»; поля этого тендера — в блоке «Для тендера № N».
+  const anketaLink = (page) => page.locator('.kp-anketa')
+  const visitField = (page) => page.locator('textarea#bid-f-f-visit')
+  const formRow = (page, label = 'Информация о посещении') => page.locator('.cab-org-form .cab-org-row', { hasText: label })
+  const formNote = (page) => page.locator('.cab-org .cab-note.is-warn')
+  const savedVisit = (page) => page.evaluate(() => window.__fakeDb.tender_bid_forms.find((f) => f.tender_id === 't-part').answers['f-visit']?.value)
+  const openAnketa = async (page) => {
+    await anketaLink(page).click()
+    await visitField(page).waitFor({ timeout: 60000 })
+  }
+  const backToTender = async (page) => {
+    await page.getByRole('link', { name: /^← Вернуться к тендеру № / }).click()
+    await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+  }
+
+  it('анкета: ответ, который записывается во время ухода в тендер, не теряется и при возврате читается после записи', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      assert.equal(await text(page.locator('#cab-org-tender')), 'Для тендера № 451 · ЖК «Северный квартал»')
+      const field = visitField(page)
       await page.evaluate(() => { window.__hold = { bid_form_save: new Promise((resolve) => { window.__release = resolve }) } })
       await field.fill('Объект посетили 12.12')
       await field.blur()
       await waitCalls(page, 'bid_form_save', 1)
-      await tab(page, 'package').click()
+      await backToTender(page)
+      assert.equal(view(page), 'offer')
+      // Кнопкой «назад» — снова в анкету, пока запись идёт: анкета читается после записи, прежний пустой ответ не показывается.
+      await page.goBack()
+      await page.locator('.cab-org .cab-state', { hasText: 'Загрузка анкеты' }).waitFor()
+      assert.equal(await field.count(), 0)
+      assert.equal(await savedVisit(page), undefined, 'в базе ответа ещё нет')
       await page.evaluate(() => window.__release())
-      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'])
-      await tab(page, 'offer').click()
+      await field.waitFor()
       assert.equal(await field.inputValue(), 'Объект посетили 12.12')
-      await page.locator('.bid-form-row', { hasText: 'Информация о посещении' }).locator('.bid-form-state.is-saved').waitFor()
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
+      assert.equal(await savedVisit(page), 'Объект посетили 12.12')
+      assert.equal((await calls(page, 'bid_form_save')).length, 1)
+      // Расценка видит записанный ответ: незаполненным осталось одно поле.
+      await backToTender(page)
+      await page.getByRole('link', { name: 'Анкета: не заполнено 1 поле — заполнить в «Моей компании»' }).waitFor()
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('анкета: отказ сервера — ответ остаётся, панель не закрывается вместе с подвкладкой, запись повторяется (по потере фокуса и по «Повторить»)', async () => {
+  it('анкета: отказ сервера — ответ остаётся, запись повторяется (по потере фокуса и по «Повторить»); уход в тендер дописывает несохранённое', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       await openOffer(page)
-      const formTab = page.locator('.bid-tab', { hasText: 'Анкета' })
-      await formTab.click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 2, code: '42501', message: 'Нет доступа к анкете' } } })
       await field.fill('Объект посетили 12.12')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      await row.locator('.bid-form-state.is-error').waitFor()
-      assert.match(await text(row.locator('.bid-form-state')), /не сохранено/)
-      assert.match(await text(page.locator('.bid-form .bid-note.is-warn')), /Нет доступа к анкете/)
-
-      // Уход на другую подвкладку расценки и в «Тендерный пакет»: панель остаётся смонтированной (скрытой), вкладка помечена «!».
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).click()
-      assert.equal(await formTab.locator('.bid-tab-warn').getAttribute('title'), 'Часть ответов анкеты не записалась')
-      await tab(page, 'package').click()
-      await tab(page, 'offer').click()
-      assert.equal(await page.locator('.bid-form').count(), 1)
+      const row = formRow(page)
+      await row.locator('.cab-org-state.is-error').waitFor()
+      assert.match(await text(row.locator('.cab-org-state')), /не сохранено/)
+      assert.match(await text(formNote(page)), /Нет доступа к анкете/)
       assert.equal(await field.inputValue(), 'Объект посетили 12.12', 'ответ на месте')
-      await formTab.click()
-      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка ещё видна')
 
-      // 1) Потеря фокуса без правки повторяет запись (раньше — только у «изменённого» поля): вторая попытка тоже отказана.
+      // 1) Потеря фокуса без правки повторяет запись (не только у «изменённого» поля): вторая попытка тоже отказана.
       await field.focus()
       await field.blur()
       await waitCalls(page, 'bid_form_save', 2)
-      await row.locator('.bid-form-state.is-error').waitFor()
+      await row.locator('.cab-org-state.is-error').waitFor()
       // 2) «Повторить» — третья попытка проходит.
-      await page.locator('.bid-form .bid-note.is-warn').getByRole('button', { name: 'Повторить' }).click()
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await formNote(page).getByRole('button', { name: 'Повторить' }).click()
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_form_save')).length, 3)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Объект посетили 12.12')
-      assert.equal(await formTab.locator('.bid-tab-warn').count(), 0, 'отметка снимается (ставка НДС у № 451 указана)')
+      assert.equal(await savedVisit(page), 'Объект посетили 12.12')
+      assert.equal(await formNote(page).count(), 0)
+
+      // 3) Отказ и сразу уход в тендер: блок при закрытии пишет несохранённое ещё раз — ввод не пропадает.
+      await page.evaluate(() => { window.__fail = { bid_form_save: { times: 1, code: '42501', message: 'Нет доступа к анкете' } } })
+      await field.fill('Объект посетили 13.12')
+      await field.blur()
+      await row.locator('.cab-org-state.is-error').waitFor()
+      await backToTender(page)
+      await waitCalls(page, 'bid_form_save', 5)
+      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit']?.value === 'Объект посетили 13.12')
+      await page.goBack()
+      await field.waitFor()
+      assert.equal(await field.inputValue(), 'Объект посетили 13.12')
+      assert.equal((await calls(page, 'bid_form_save')).length, 5)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -423,21 +451,20 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     const { page, errors, close } = await open('s=participant', { clock: true })
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       // Шесть отказов подряд (первая запись и пять автоповторов), седьмая попытка — по кнопке — проходит.
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 6, message: 'Failed to fetch' } } })
       await field.fill('Ответ после сбоя')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      const note = page.locator('.bid-form .bid-note.is-warn')
+      const row = formRow(page)
+      const note = formNote(page)
       const saves = async () => (await calls(page, 'bid_form_save')).length
       // n-й отказ получен и показан (плашка и состояние поля), повтор по таймеру назначен.
       const refused = async (n) => {
         await page.waitForFunction((k) => (window.__refused || []).length >= k, n)
         await page.waitForTimeout(200)
-        await row.locator('.bid-form-state.is-error').waitFor()
+        await row.locator('.cab-org-state.is-error').waitFor()
         await note.waitFor()
       }
       // Время страницы идёт вперёд: до паузы повтора нет, после неё — ровно один.
@@ -460,13 +487,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await note.getAttribute('role'), 'status')
       // Автоповторов больше нет: сколько бы времени ни прошло.
       await notYet(10 * 60 * 1000, 6)
-      assert.equal(await row.locator('.bid-form-state.is-error').count(), 1, 'ошибка остаётся на виду')
-      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).locator('.bid-tab-warn').count(), 1, 'вкладка помечена')
+      assert.equal(await row.locator('.cab-org-state.is-error').count(), 1, 'ошибка остаётся на виду')
       // «Повторить» — работает и после последнего автоповтора.
       await note.getByRole('button', { name: 'Повторить' }).click()
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal(await saves(), 7)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.equal(await savedVisit(page), 'Ответ после сбоя')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -475,19 +501,56 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     const { page, errors, close } = await open('s=participant', { clock: true })
     try {
       await openOffer(page)
-      await page.locator('.bid-tab', { hasText: 'Анкета' }).click()
-      const field = page.locator('textarea#bid-f-f-visit')
-      await field.waitFor()
+      await openAnketa(page)
+      const field = visitField(page)
       await page.evaluate(() => { window.__fail = { bid_form_save: { times: 1, message: 'Failed to fetch' } } })
       await field.fill('Ответ после сбоя')
       await field.blur()
-      const row = page.locator('.bid-form-row', { hasText: 'Информация о посещении' })
-      await row.locator('.bid-form-state.is-error').waitFor()
+      const row = formRow(page)
+      await row.locator('.cab-org-state.is-error').waitFor()
       await page.waitForTimeout(200)
       await page.clock.fastForward(3500)
-      await row.locator('.bid-form-state.is-saved').waitFor({ timeout: 15000 })
+      await row.locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_form_save')).length, 2)
-      assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_forms[0].answers['f-visit'].value), 'Ответ после сбоя')
+      assert.equal(await savedVisit(page), 'Ответ после сбоя')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('анкета: отметка у расценки — сколько полей пусто; «Подставить» ответы прошлой анкеты заполняет блок, и отметка снимается', async () => {
+    const { page, errors, close } = await open('s=other') // № 452: анкета по этому тендеру ещё не заполнялась
+    try {
+      // Прошлая анкета — до открытия расценки: выборки стенда кэшируются.
+      await page.evaluate(() => window.__fakeDb.tender_bid_forms.push({
+        id: 'form-prev', tender_id: 't-done', counterparty_id: 'cp-alpha', updated_at: '2026-11-20T10:00:00Z',
+        answers: {
+          'f-name': { label: 'Наименование контрагента', value: 'ООО Альфа' },
+          'f-vat': { label: 'Ставка НДС', value: '7 %' },
+          'f-visit': { label: 'Информация о посещении объекта', value: 'Были на объекте 10.11' },
+        },
+      }))
+      await openOffer(page)
+      assert.equal(await text(anketaLink(page)), '! Анкета: не заполнено 3 поля — заполнить в «Моей компании»')
+      await page.locator('.kp-confirm[title*="анкета — не заполнено 3 поля"]').first().waitFor()
+      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).count(), 0, 'вкладки «Анкета» в расценке нет')
+
+      await openAnketa(page)
+      const fill = page.getByRole('button', { name: 'Подставить ответы из прошлой анкеты' })
+      await fill.click()
+      await formRow(page).locator('.cab-org-state.is-saved').waitFor({ timeout: 15000 })
+      assert.equal(await visitField(page).inputValue(), 'Были на объекте 10.11')
+      assert.equal(await page.locator('select#bid-f-f-vat').inputValue(), '7 %')
+      assert.equal(await fill.count(), 0, 'после подстановки кнопки нет')
+      const saved = await calls(page, 'bid_form_save')
+      assert.equal(saved.length, 1)
+      assert.equal(saved[0].p_tender, 't-other')
+      assert.deepEqual(saved[0].answers, { 'f-name': 'ООО Альфа', 'f-vat': '7 %', 'f-visit': 'Были на объекте 10.11' })
+
+      await backToTender(page)
+      // Анкета прочитана (остались только цены) — отметки больше нет.
+      await page.locator('.kp-confirm[title^="Осталось: без цены"]').first().waitFor({ timeout: 60000 })
+      assert.doesNotMatch(await page.locator('.kp-confirm').first().getAttribute('title'), /анкета/)
+      assert.equal(await anketaLink(page).count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
