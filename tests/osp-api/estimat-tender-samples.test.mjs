@@ -5,15 +5,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { SAMPLE_DIR } from './lib/estimat-tender-samples.mjs'
+import { VOR_DIVISIONS } from '../../src/utils/vorDivisions.js'
 import { TENDER_LIST_REFUSALS,TENDER_VOR_LINK_REFUSALS,isEstimatContentToken } from '../../server/osp-api/src/lib/estimatVorContract.js'
 const read=file=>JSON.parse(fs.readFileSync(path.join(SAMPLE_DIR,file+'.json'),'utf8'))
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)&&v.length===36
 const keys=(v,expected)=>assert.deepEqual(Object.keys(v).sort(),expected.sort())
-const successNames=['get-bound','get-not-bound','get-disabled','post-created','post-replaced','post-replay-created','post-replay-replaced']
+const successNames=['get-bound','get-bound-divisions','get-not-bound','get-disabled','post-created','post-replaced','post-replay-created','post-replay-replaced']
 const refusalNames=[...Object.keys(TENDER_LIST_REFUSALS).map(c=>'get-refusal-'+c),...Object.keys(TENDER_VOR_LINK_REFUSALS).map(c=>'post-refusal-'+c)]
 const all=[...successNames,...refusalNames]
 describe('У6: фактические образцы Tender',()=>{
-  it('ровно 34 обмена и зафиксированные SHA-256, без ключей/цен',()=>{
+  it('ровно 35 обменов и зафиксированные SHA-256, без ключей/цен',()=>{
     const files=fs.readdirSync(SAMPLE_DIR).filter(n=>n.endsWith('.json')).sort()
     assert.deepEqual(files,all.map(n=>n+'.json').sort())
     const checks=fs.readFileSync(path.join(SAMPLE_DIR,'SHA256SUMS'),'utf8').trim().split('\n')
@@ -27,14 +28,21 @@ describe('У6: фактические образцы Tender',()=>{
     }
   })
   it('GET: три состояния привязки и точная форма связанных/ручных слотов',()=>{
-    for(const state of ['bound','not_bound','disabled']){
-      const s=read('get-'+state.replace('_','-')),r=s.response
+    // get-bound — ответ без миграции 20270417 (прежняя форма), get-bound-divisions — после неё.
+    for(const [name,state] of [['get-bound','bound'],['get-bound-divisions','bound'],['get-not-bound','not_bound'],['get-disabled','disabled']]){
+      const s=read(name),r=s.response,withDivisions=name==='get-bound-divisions'
       assert.equal(r.status,200);assert.equal(r.body.binding.state,state)
-      keys(r.body,['binding','items','nextCursor']);keys(r.body.binding,['state','objectId','objectName'])
+      keys(r.body,['binding','items','nextCursor',...(withDivisions?['divisions']:[])]);keys(r.body.binding,['state','objectId','objectName'])
       if(state!=='bound'){assert.deepEqual(r.body.items,[]);continue}
       assert.ok(r.body.items.length)
+      if(withDivisions){
+        assert.deepEqual(r.body.divisions,VOR_DIVISIONS.map(d=>({code:d.value,label:d.label})),'справочник совпадает с src/utils/vorDivisions.js')
+        const codes=r.body.divisions.map(d=>d.code)
+        assert.ok(r.body.items.every(t=>t.division===null||codes.includes(t.division)))
+        assert.ok(r.body.items.some(t=>t.division===null)&&r.body.items.some(t=>t.division!==null))
+      }
       for(const t of r.body.items){
-        keys(t,['tenderId','number','name','status','type','url','canAttach','canCreateVor','vors'])
+        keys(t,['tenderId','number','name','status','type','url','canAttach','canCreateVor','vors',...(withDivisions?['division']:[])])
         assert.ok(uuid(t.tenderId));assert.equal(t.type,'main')
         keys(t.status,['code','label']);assert.ok(['request','vor_prep','procedure','summary','suspended'].includes(t.status.code))
         for(const v of t.vors){

@@ -20,12 +20,15 @@ import { ESTIMAT_LIVE_SCOPES } from '../../server/osp-api/src/lib/estimatCapabil
 import { registerEstimatIntegration, ESTIMAT_LIST_URL } from '../../server/osp-api/src/routes/estimatIntegration.js'
 import { OPEN_ROUTES } from '../../server/osp-api/src/open-routes.js'
 import { captureTenderSample } from './lib/estimat-tender-samples.mjs'
+import { VOR_DIVISIONS } from '../../src/utils/vorDivisions.js'
 
-const E6='20270323_estimat_inbound_links'
+const E6='20270323_estimat_inbound_links',DIV='20270417_estimat_inbound_division'
 const ya=n=>path.join(ROOT,'migration','yandex',n+'.sql')
 const read=n=>fs.readFileSync(n,'utf8')
 const check=ya(E6+'.check'),backup=path.join(ROOT,'migration','backup','checks',E6+'.sql')
 const rollback=path.join(ROOT,'migration','rollback',E6+'_rollback.sql')
+const divCheck=ya(DIV+'.check'),divRollback=path.join(ROOT,'migration','rollback',DIV+'_rollback.sql')
+const DIVISIONS=VOR_DIVISIONS.map(d=>({code:d.value,label:d.label}))
 const dto=JSON.parse(read(path.join(ROOT,'integration','osp-tender','samples','content-200-regular.json'))).response.body.data
 const id=n=>uuid('e6',n)
 const q=v=>v==null?'null':"'"+String(v).replaceAll("'","''")+"'"
@@ -78,6 +81,18 @@ describe('Э6а: канонический отпечаток и закрытос
       assert.doesNotMatch(read(path.join(ROOT,'server','osp-api','src','data',name)),/estimat_inbound_/)
     }
   })
+  it('20270417: копия проверки, откат — дословно прежнее тело функции, миграция меняет только её',()=>{
+    const fn='osp_private.estimat_inbound_list',sql=read(ya(DIV))
+    assert.equal(read(divCheck),read(path.join(ROOT,'migration','backup','checks',DIV+'.sql')))
+    assert.equal(fnText(divRollback,fn),fnText(ya(E6),fn))
+    for(const text of [sql,read(divRollback)]){
+      assert.equal(text.match(/CREATE OR REPLACE FUNCTION/g).length,1)
+      assert.doesNotMatch(text.replace(/--.*$/gm,''),/DROP |ALTER |GRANT |REVOKE |DELETE FROM|INSERT |UPDATE /i)
+    }
+    // Кроме подразделения тело прежнее: охват, статусы, порядок и курсор не тронуты.
+    const plain=fnText(ya(DIV),fn).replaceAll("'hasDivision',true,",'').replace("    'division',t.vor_division,\n",'').replace(',t.vor_division\n','\n')
+    assert.equal(plain,fnText(ya(E6),fn))
+  })
 })
 
 describe('Э6а: реальные SQL и транзакции', {skip,timeout:900000},()=>{
@@ -114,7 +129,8 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     fixture=await startSignalDb({migrate:false})
     fixture.sql(`create table public.tenders(id uuid primary key,object_id uuid references public.objects(id) on delete set null,
       work_description text not null,status text not null,tender_type text not null default 'main',deleted_at timestamptz,
-      department text not null default 'construction',public_tender_number integer,created_at timestamptz default now());
+      department text not null default 'construction',public_tender_number integer,created_at timestamptz default now(),
+      vor_division text check(vor_division is null or vor_division in (${VOR_DIVISIONS.map(d=>q(d.value)).join(',')})));
       create table public.s3_documents(id uuid primary key,owner_type text not null,owner_id uuid not null,s3_key text not null,
         file_name text not null,doc_category text,version_group_id uuid,created_at timestamptz not null default now());
       create table public.tender_supply_sources(id uuid primary key default gen_random_uuid(),tender_id uuid,s3_document_id uuid,
@@ -137,6 +153,8 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
       on public.s3_documents for each row when (new.version_group_id is not null) execute function public.s3_documents_version_guard();`)
     assert.match(fixture.sql(read(check)),/^FAIL/m)
     assert.match(fixture.sqlError(read(ya(E6))).message,/требует каркаса/)
+    assert.match(fixture.sql(read(divCheck)),/^FAIL/m)
+    assert.match(fixture.sqlError(read(ya(DIV))).message,/требует 20270323/)
     fixture.applyFile(ya('20261111_api_keys'));fixture.applyFile(ya('20270319_estimat_live_vor'))
     fixture.applyFile(ya('20270320_estimat_api_key_scope'));fixture.applyFile(ya('20270321_estimat_live_read'))
     fixture.applyFile(ya(E6));fixture.applyFile(ya(E6))
@@ -252,6 +270,41 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
     const v1=Buffer.from(JSON.stringify({v:1,projectId:c.projectId,q:Q,objectId:c.objectId,at:c.at,id:c.id})).toString('base64url')
     await reject(list(P.a,U.a,{q:Q,cursor:v1}),'invalid_request')
     await internal('delete from public.tenders where work_description='+q(Q))
+  })
+
+  it('подразделение: до миграции 20270417 полей нет, после — справочник и код, остальное прежнее; откат возвращает прежний ответ',async()=>{
+    const people=[[P.a,U.a],[P.a,U.admin],[P.a,U.view],[P.a,U.b],[P.b,U.b],[P.new,U.a]]
+    const all=()=>Promise.all(people.map(([p,u])=>list(p,u)))
+    const plain=r=>{const {divisions:_,...rest}=r;return{...rest,items:rest.items.map(({division:_d,...t})=>t)}}
+    const codes=r=>Object.fromEntries(r.items.map(t=>[t.tenderId,t.division]))
+    await internal("update public.tenders set vor_division=case id when $1::uuid then 'monolith' when $2::uuid then 'finishing' end where id in ($1,$2)",[T.main,T.procedure])
+    await internal(`insert into public.tenders(id,object_id,work_description,status,public_tender_number,vor_division,created_at) values ${
+      Array.from({length:55},(_,i)=>`(${q(id(500+i))},${q(O.a)},'Страницы','Подготовка ВОР',${700+i},'electrical','2026-12-03 12:00:00.5+00')`).join(',')}`)
+    const before=await all(),page=await list(P.a,U.a,{q:'Страницы'}),empty=await list(P.a,U.a,{q:'нет такого'})
+    for(const r of [...before,page,empty]){
+      assert.equal('divisions' in r,false);assert.ok(r.items.every(t=>!('division' in t)))
+    }
+    assert.match(fixture.sql(read(divCheck)),/^FAIL/m)
+
+    fixture.applyFile(ya(DIV));fixture.applyFile(ya(DIV))
+    assert.doesNotMatch(fixture.sql(read(divCheck)),/^FAIL/m);assert.doesNotMatch(fixture.sql(read(check)),/^FAIL/m)
+    const after=await all()
+    assert.deepEqual(after.map(plain),before,'те же тендеры, права, порядок и привязка у каждого пользователя')
+    for(const r of after)assert.deepEqual(r.divisions,DIVISIONS,'справочник в порядке показа — и у not_bound/disabled')
+    const own=codes(after[0])
+    assert.equal(own[T.main],'monolith');assert.equal(own[T.procedure],'finishing');assert.equal(own[T.manual],null)
+    assert.deepEqual(await list(P.a,U.a,{q:'нет такого'}),{...empty,divisions:DIVISIONS},'пустой поиск не прячет фильтр')
+    // Курсор, выданный до миграции, годится после неё.
+    const second=await list(P.a,U.a,{q:'Страницы',cursor:page.nextCursor})
+    assert.equal(second.items.length,5);assert.deepEqual(second.divisions,DIVISIONS)
+    assert.ok(second.items.every(t=>t.division==='electrical'))
+    assert.equal((await list(P.a,U.a,{q:'Страницы'})).nextCursor,page.nextCursor)
+    for(const u of [U.contractor,U.none]) await reject(list(P.a,u),'actor_forbidden')
+
+    fixture.sql(read(divRollback))
+    assert.match(fixture.sql(read(divCheck)),/^FAIL/m);assert.doesNotMatch(fixture.sql(read(check)),/^FAIL/m)
+    assert.deepEqual(await all(),before)
+    await internal("delete from public.tenders where work_description='Страницы'")
   })
 
   it('preflight без мутаций: actor/edit/охват/closed/suspended/project/live/version',async()=>{
@@ -716,6 +769,20 @@ describe('Э6а: реальные SQL и транзакции', {skip,timeout:90
           assert.ok(item.vors.some(v=>v.kind==='linked'&&v.link.linkedByName==='Сотрудник теста'))
           assert.ok(item.vors.some(v=>v.kind==='manual'&&v.link===null&&v.actuality===null))
         }else assert.deepEqual(r.json().items,[])
+        assert.doesNotMatch(r.body,/division/i,'без миграции 20270417 — прежний ответ')
+      }
+      // Тот же обработчик после миграции 20270417: справочник и код подразделения.
+      const extra=[id(1020),id(1021)]
+      await internal("update public.tenders set vor_division='monolith' where id=$1",[tender])
+      await internal(`insert into public.tenders(id,object_id,work_description,status,public_tender_number,vor_division,created_at) values
+        ($1,$3,'Отделочные работы','Подготовка ВОР',998,'finishing','2026-12-02T09:00:00Z'),($2,$3,'Без подразделения','Подведение итогов',997,null,'2026-12-01T09:00:00Z')`,[...extra,object])
+      fixture.applyFile(ya(DIV))
+      try {
+        const r=await capture('get-bound-divisions','Список после миграции 20270417: справочник divisions и division у тендера.',{method:'GET',url:listUrl(project),headers:h()})
+        assert.equal(r.statusCode,200,r.body);assert.deepEqual(r.json().divisions,DIVISIONS)
+        assert.deepEqual(r.json().items.map(t=>[t.tenderId,t.division]),[[tender,'monolith'],[extra[0],'finishing'],[extra[1],null]])
+      } finally {
+        fixture.sql(read(divRollback));await internal('delete from public.tenders where id=any($1::uuid[])',[extra])
       }
       const bad=await app.inject({method:'GET',url:listUrl(project),headers:{...h(),authorization:'Bearer '+rateSecret}})
       assert.equal(bad.statusCode,401);assert.equal(bad.json().error,'api_key_invalid')

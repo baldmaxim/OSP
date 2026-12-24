@@ -337,10 +337,10 @@ describe('F6: курсор входящего списка — отпечато�
   const Q=Array.from({length:300},(_,i)=>'абвгдежзийклмнопрстуфхцчшщъыьэюя'[i%32]).join('')
   const OBJ=id(20),AT='2026-12-01T12:00:00.123456+00:00'
   const row=n=>({tenderId:id(100+n),createdAt:AT,number:String(n),name:Q,status:'Подготовка ВОР',department:null,canAttach:true,vors:[]})
-  const fake=()=>{
+  const fake=(extra={})=>{
     const calls=[]
     const store=createEstimatIntegrationStore({db:{read:async(_who,fn)=>fn({query:async(_sql,args)=>{calls.push(args)
-      return{rows:[{r:{binding:{state:'bound',objectId:OBJ,objectName:'Объект'},items:Array.from({length:51},(_,i)=>row(i))}}]}}})},
+      return{rows:[{r:{...extra,binding:{state:'bound',objectId:OBJ,objectName:'Объект'},items:Array.from({length:51},(_,i)=>row(i))}}]}}})},
     liveStore:{},publicOrigin:origin,isReadOnly:()=>false})
     return{calls,list:(query={},project=dto.projectId)=>store.listTenders({userId:USER},{estimatProjectId:project,...query})}
   }
@@ -383,5 +383,11 @@ describe('F6: курсор входящего списка — отпечато�
     assert.equal(f.calls.length,0,'отклонённый курсор не доходит до SQL')
     assert.equal((await f.list({q:Q,cursor:first.nextCursor})).items.length,50)
     assert.deepEqual(f.calls[0],[dto.projectId,Q,AT,id(149),OBJ])
+  })
+  it('подразделение не меняет курсор; без признака функции БД нет ни division, ни divisions',async()=>{
+    const old=await fake().list({q:Q}),now=await fake({hasDivision:true}).list({q:Q})
+    assert.equal('divisions' in old,false);assert.ok(old.items.every(t=>!('division' in t)))
+    assert.equal(now.divisions[0].code,'monolith');assert.ok(now.items.every(t=>t.division===null))
+    assert.equal(now.nextCursor,old.nextCursor)
   })
 })

@@ -6,6 +6,7 @@ import { validateVorContent, isEstimatContentToken, TENDER_VOR_LINK_REFUSALS } f
 import { EstimatLiveStoreError, decodeEstimatContent } from './estimatLiveStore.js'
 import { buildEstimatBasis, estimatActuality } from '../shared/estimatLiveDiff.js'
 import { shownMainTenderStatus } from '../shared/tenderStatuses.js'
+import { VOR_DIVISIONS } from '../shared/vorDivisions.js'
 import { DB_COMMIT_UNCERTAIN, DB_DEADLINE, dbDeadlineError } from './db.js'
 import { ESTIMAT_NO_SCHEMA_CODES } from './estimatCapability.js'
 
@@ -17,6 +18,8 @@ const STATUS_CODE = Object.freeze({
   'Заявка на тендер':'request','Подготовка ВОР':'vor_prep','Идет тендерная процедура':'procedure',
   'Подведение итогов':'summary','Приостановка тендера':'suspended',
 })
+// Справочник подразделений в ответе списка: коды и подписи — src/utils/vorDivisions.js.
+const DIVISIONS = Object.freeze(VOR_DIVISIONS.map(d=>Object.freeze({code:d.value,label:d.label})))
 const MSG = Object.freeze({
   invalid_request:'Неверные данные запроса',
   api_key_invalid:'Ключ интеграции недействителен',
@@ -299,16 +302,19 @@ export function createEstimatIntegrationStore({db,liveStore,now=Date.now,publicO
           await verifyActor?.(tx)
           return (await tx.query('select osp_private.estimat_inbound_list($1,$2,$3,$4,$5) as r',[projectId,q,c.at,c.id,c.objectId])).rows[0].r
         }, verifyActor?{...dbOptions,repeatableRead:true}:dbOptions)
+        // Без миграции 20270417 подразделений в ответе нет совсем: по отсутствию divisions EstiMat прячет фильтр.
+        const hasDivision=raw.hasDivision===true
         const items=raw.items.slice(0,PAGE).map(t=>{
           const statusCode=STATUS_CODE[t.status]
           const label=statusCode==='procedure'?'Идёт тендерная процедура':shownMainTenderStatus(t.status,t.department)
           return {tenderId:t.tenderId,number:t.number,name:t.name,status:{code:statusCode,label},type:'main',
+            ...(hasDivision?{division:t.division??null}:{}),
             url:url(t.tenderId),canAttach:t.canAttach,canCreateVor:t.canAttach,
             vors:t.vors.map(v=>({targetVorId:v.targetVorId,name:v.name,kind:v.link?'linked':'manual',
               canAttach:t.canAttach,targetVersion:v.targetVersion,link:v.link,
               actuality:v.link?estimatActuality(v.source,v.link.releasedToken,{now:at(),intervalSec}).actuality:null}))}
         })
-        return {binding:raw.binding,items,nextCursor:raw.items.length>PAGE?nextCursor(raw.items[PAGE-1],projectId,q,raw.binding.objectId):null}
+        return {binding:raw.binding,...(hasDivision?{divisions:DIVISIONS}:{}),items,nextCursor:raw.items.length>PAGE?nextCursor(raw.items[PAGE-1],projectId,q,raw.binding.objectId):null}
       },true)
     },
     async preflightAttach(who,tenderId,body,{dbOptions,verifyActor}={}) {
