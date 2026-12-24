@@ -44,6 +44,7 @@ function VorsOf({ ids, titleOf, total }) {
 
 function ChangeMark({ c, withTitle, unit }) {
   const where = withTitle && c.title ? ` в «${c.title}»` : ''
+  if (c.op === 'unmatched') return <span className="bid-change">Состав по единицам не сопоставлен{where}</span>
   if (c.op === 'added') return <span className="bid-change is-added">новая{where}</span>
   if (c.op === 'unit') {
     return <span className="bid-change">ед. изм.{where}: было {c.oldUnit || '—'}{c.oldVolume != null ? `, ${fmtVolume(c.oldVolume)}` : ''}</span>
@@ -51,7 +52,7 @@ function ChangeMark({ c, withTitle, unit }) {
   return <span className="bid-change">объём{where}: было {fmtVolume(c.oldVolume)}{unit ? ` ${unit}` : ''}</span>
 }
 
-export default function BidPositionsTable({
+export default function BidPositionsTable({ blockedKeys,
   kind, positions, rates, history, tenderNumbers, canEdit, vors, vorId = '', onVorChange, titleOf, changes = null,
   supply = null, supplyDocs = null, onSupplyDoc, onTakeSupply, supplyBusy = false, vatExempt = false, onCommit,
 }) {
@@ -94,6 +95,7 @@ export default function BidPositionsTable({
   const noun = kind === 'material' ? 'материал' : 'работу'
   const renderRow = (i) => {
     const p = list[i]
+    const allowed = canEdit && !blockedKeys?.has(p.key)
     const r = rates.get(p.key)
     const price = r?.price ?? null
     const volume = volumeOf(p)
@@ -111,7 +113,7 @@ export default function BidPositionsTable({
           <span className="bid-name">{p.name}</span>
           {multi && !vorId && <VorsOf ids={p.files} titleOf={titleOf} total={vors.length} />}
           {marks.map((c) => <ChangeMark key={c.id} c={c} withTitle={multi && !vorId} unit={p.unit} />)}
-          {hist && canEdit && (
+          {hist && allowed && (
             <span className="bid-hint">
               ваша цена{tenderNumbers?.get(hist.tender_id) ? ` в тендере № ${tenderNumbers.get(hist.tender_id)}` : ' в другом тендере'}:
               {' '}{formatAmount(hist.price)} ₽
@@ -126,7 +128,7 @@ export default function BidPositionsTable({
             {sp == null ? <span className="bid-muted-cell">—</span> : (
               <>
                 <span>{formatAmount(sp)}</span>
-                {canEdit && !(fromSupply && price === sp) && (
+                {allowed && !(fromSupply && price === sp) && (
                   <button type="button" className="bid-link bid-take" disabled={supplyBusy}
                     aria-label={`Взять цену снабжения ${formatAmount(sp)} ₽: ${p.name}`} onClick={() => onTakeSupply(p)}>
                     взять
@@ -150,10 +152,10 @@ export default function BidPositionsTable({
           <SupplyMoneyCell
             className="bid-money-input"
             value={price}
-            disabled={!canEdit}
+            disabled={!allowed}
             cellId={`${kind}-${i}`}
             label={`Цена за единицу: ${p.name}`}
-            placeholder={canEdit ? 'цена' : '—'}
+            placeholder={allowed ? 'цена' : '—'}
             onCommit={(raw) => {
               const v = parseAmount(raw)
               onCommit(p, { price: v == null || v < 0 ? null : Math.round(v * 100) / 100, source: 'manual' })
@@ -165,7 +167,7 @@ export default function BidPositionsTable({
           {price != null && volume != null ? formatAmount(lineTotal(price, volume)) : <span className="bid-muted-cell" title={price == null ? 'Нет цены — нет суммы' : 'В ВОР нет объёма — нет суммы'}>—</span>}
         </td>
         <td className="bid-col-note">
-          <NoteInput value={r?.note || ''} disabled={!canEdit} label={`Примечание: ${p.name}`} onCommit={(note) => onCommit(p, { note })} />
+          <NoteInput value={r?.note || ''} disabled={!allowed} label={`Примечание: ${p.name}`} onCommit={(note) => onCommit(p, { note })} />
         </td>
       </tr>
     )

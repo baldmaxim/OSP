@@ -47,7 +47,7 @@ export default function BidImportDialog({ positions, rates, vat: ownVat = null, 
         try {
           const bytes = new Uint8Array(await file.arrayBuffer())
           const res = await readBidPriceDoc(bytes, file.name)
-          if (res.error) { failed.push(`«${file.name}» — ${DOC_ERROR_TEXT[res.error] || 'файл не распознан'}`); continue }
+          if (res.error) { failed.push(`«${file.name}» — ${DOC_ERROR_TEXT[res.error] || res.message || 'файл не распознан'}`); continue }
           names.push(file.name)
           if (!first) first = res
           // НДС «как в документе» — свой у каждого файла.
@@ -60,7 +60,7 @@ export default function BidImportDialog({ positions, rates, vat: ownVat = null, 
       // Одна и та же строка в нескольких своих ВОР: с той же ценой — одной строкой (файлы — списком), с другой — без сопоставления, позицию
       // выбирает человек: иначе повтор ушёл бы на похожую позицию (точная уже занята первой строкой) и поставил бы туда чужую цену.
       const sameKey = (it) => `${it.kindHint || ''}|${bidItemKey(it.name)}|${bidUnitKey(it.unit)}`
-      const sameCost = (a, b) => a.price === b.price && a.sum === b.sum && a.qty === b.qty && a.priceVat === b.priceVat && a.sumVat === b.sumVat
+      const sameCost = (a, b) => a.layoutKey === b.layoutKey && a.price === b.price && a.sum === b.sum && a.qty === b.qty && a.priceVat === b.priceVat && a.sumVat === b.sumVat
       const firstOf = new Map()
       const uniq = []
       const dupOf = new Map() // индекс в uniq → файл первой такой строки
@@ -89,6 +89,7 @@ export default function BidImportDialog({ positions, rates, vat: ownVat = null, 
   }, [vatMode, vatRate, doc])
 
   const priceOf = (item) => {
+    if (item.layoutKey) return item.price
     const v = vatMode === 'auto' && item.docVat !== undefined ? { ...(item.docVat || {}), rate: item.docVat?.rate ?? vatRate } : vat
     const p = unitPriceWithVat(item, v)
     return p == null ? null : Math.round(p * 100) / 100
@@ -109,7 +110,7 @@ export default function BidImportDialog({ positions, rates, vat: ownVat = null, 
     return m
   }, [rows])
 
-  const toApply = rows.filter((r) => r.on && r.match && priceOf(r.item) != null)
+  const toApply = rows.filter((r) => r.on && r.match && (!r.item.layoutKey || r.match.group.key === r.item.layoutKey) && priceOf(r.item) != null)
   const matchedCount = rows.filter((r) => r.match).length
   // Расхождения: у позиции уже стоит ваша цена, в файле — другая. Та же цена — не расхождение, ставить нечего.
   const ownOf = (r) => (r.match ? rates.get(r.match.group.key)?.price ?? null : null)
@@ -130,7 +131,7 @@ export default function BidImportDialog({ positions, rates, vat: ownVat = null, 
     })
   }
 
-  const searchResults = searchRow != null && query.trim() ? searchBidGroups(query, groups, rows[searchRow]?.item.kindHint || null) : []
+  const searchResults = searchRow != null && query.trim() ? searchBidGroups(query, groups, rows[searchRow]?.item.kindHint || null).filter((g) => !rows[searchRow].item.layoutKey || g.key === rows[searchRow].item.layoutKey) : []
 
   return (
     <div className="bid-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>

@@ -5,6 +5,8 @@ import PizZipNs from 'pizzip'
 import { safeFileName, splitExtension } from './fileNames.js'
 import { archiveBaseName, uniqueName, ENTRY_PATH_MAX, FAILED_LIST_NAME } from './tenderFilesArchive.js'
 import { fillBidVorBytes, FILL_ERROR_TEXT } from './bidVorFill.js'
+import { readBidFileBytes } from './bidVor.js'
+import { bidPositions, sameBidPositions } from './bidPrice.js'
 import { releaseView } from './estimatReleaseView.js'
 
 const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
@@ -30,10 +32,13 @@ const listText = (head, lines) => `\uFEFF${[head, '', ...lines].join('\r\n')}\r\
 // Опубликованный выпуск живого ВОР EstiMat — оформленной книгой EstiMat с ценами подрядчика и посчитанными итогами
 // (estimatReleaseView.js, решение владельца 2026-12-21); анкеты в нём нет, как и в машинной книге.
 export async function pricedVor(file, bytes, fill, company) {
+  if (fill?.expected && !sameBidPositions(fill.expected.get(file.id), bidPositions(readBidFileBytes(bytes)))) {
+    return { error: 'changed', text: 'Ведомость изменилась. Обновите страницу.' }
+  }
   const view = await releaseView(bytes, { prices: fill?.rates })
   if (view) return { bytes: new Uint8Array(view.bytes), name: pricedFileName(view.name, company), stats: { prices: view.prices } }
   const res = fillBidVorBytes(bytes, fill)
-  if (res.error) return { error: res.error, text: FILL_ERROR_TEXT[res.error] || 'цены вписать не удалось' }
+  if (res.error) return { error: res.error, text: (res.error === 'incompatible' && res.message) || FILL_ERROR_TEXT[res.error] || 'цены вписать не удалось' }
   return { bytes: res.bytes, name: pricedFileName(file.file_name, company), stats: res.stats }
 }
 

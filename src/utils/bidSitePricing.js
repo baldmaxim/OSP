@@ -105,6 +105,11 @@ export function vorChanges(current, prior) {
   const counts = { added: 0, removed: 0, volume: 0, unit: 0 }
   for (const [g, units] of now) {
     const old = before.get(g)
+    if (old && (old.size > 1 || units.size > 1) && (old.size !== units.size || [...old.keys()].some((k) => !units.has(k)))) {
+      for (const p of units.values()) byKey.set(p.key, { op: 'unmatched' })
+      counts.unmatched = (counts.unmatched || 0) + 1
+      continue
+    }
     for (const [unitKey, p] of units) {
       if (!old) { byKey.set(p.key, { op: 'added' }); counts.added += 1; continue }
       const same = old.get(unitKey)

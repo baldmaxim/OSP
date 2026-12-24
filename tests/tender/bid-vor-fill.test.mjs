@@ -10,12 +10,13 @@ import { Buffer } from 'node:buffer'
 import * as XLSX from 'xlsx'
 import PizZip from 'pizzip'
 import { fillBidVorBytes, labelScore, priceColumns } from '../../src/utils/bidVorFill.js'
-import { patchSheetXml, setFullCalcOnLoad, stripFormulaValues, setFormulaValues } from '../../src/utils/xlsxXml.js'
+import { patchSheetXml, setFullCalcOnLoad, stripFormulaValues, setFormulaValues, sheetPaths } from '../../src/utils/xlsxXml.js'
 import { workbookEvaluator, isXlError } from '../../src/utils/xlsxFormula.js'
 import { bidKey } from '../../src/utils/bidPrice.js'
 import { buildVorArchive, pricedFileName, NOT_FILLED_NAME } from '../../src/utils/bidVorArchive.js'
 import { readBidFileBytes } from '../../src/utils/bidVor.js'
 import { isGeneratedEstimatVorBook } from '../../src/utils/estimatVorBook.js'
+import { readBidPriceDoc, bidGroups, matchBidItems } from '../../src/utils/bidImport.js'
 import { bookSamples, bookSample } from './lib/estimat-book-samples.mjs'
 
 const book = (sheets) => {
@@ -364,14 +365,18 @@ describe('ВОР с ценами по книге EstiMat', () => {
     for (const s of bookSamples()) {
       const bytes = asBytes(s)
       const res = fillBidVorBytes(bytes, { rates: ratesFor(bytes), fields: FORM, answers: ANSWERS })
+      // names: «КП» делит наименование по единицам, а списки — нет: копию с ценами не отдаём.
+      if (s.name === 'names') { assert.equal(res.error, 'incompatible'); continue }
       assert.ok(res.bytes, `${s.name}: ${JSON.stringify(res)}`)
       const a = new PizZip(bytes)
       const b = new PizZip(res.bytes)
-      assert.deepEqual(Object.keys(b.files).sort(), Object.keys(a.files).sort(), s.name)
+      // Добавляется только метка копии с ценами в свойствах книги (и её регистрация, если свойств не было).
+      const marker = ['docProps/custom.xml', '_rels/.rels', '[Content_Types].xml']
+      assert.deepEqual(Object.keys(b.files).sort(), [...new Set([...Object.keys(a.files), 'docProps/custom.xml'])].sort(), s.name)
       const parts = sheetParts(a)
       for (const hidden of ['ДАННЫЕ', '_ESTIMAT']) assert.ok(sameBytes(a, b, parts.get(hidden)), `${s.name}: ${hidden} — побайтно прежний`)
       const changed = Object.keys(a.files).filter((n) => !a.files[n].dir && !sameBytes(a, b, n))
-      const allowed = new Set(['xl/workbook.xml', ...['Главный лист', 'КП', 'МАТЕРИАЛЫ', 'РАБОТЫ'].map((n) => parts.get(n))])
+      const allowed = new Set(['xl/workbook.xml', ...marker, ...['Главный лист', 'КП', 'МАТЕРИАЛЫ', 'РАБОТЫ'].map((n) => parts.get(n))])
       assert.ok(changed.every((n) => allowed.has(n)), `${s.name}: изменены ${changed.join(', ')}`)
       assert.match(b.file('xl/workbook.xml').asText(), /<calcPr[^>]*fullCalcOnLoad="1"/, s.name)
       // Якорь читается и после заполнения — файл подрядчика примет «Заполненный ВОР» EstiMat, пока ВОР не обновлён.
@@ -389,6 +394,144 @@ describe('ВОР с ценами по книге EstiMat', () => {
     assert.equal(res.stats.answers, 4)
     const ws = read(res.bytes).Sheets['МАТЕРИАЛЫ']
     assert.equal(ws.E4, undefined, 'материалов нет — цен нет')
+  })
+})
+
+// Обратная загрузка копии с ценами: цена приходит в ту же позицию по полному ключу, 0 и пустая ячейка различаются.
+describe('Копия «ВОР с ценами» по книге EstiMat: обратная загрузка', () => {
+  const positionsOf = (bytes) => { const p = readBidFileBytes(bytes); return [...p.materials, ...p.works] }
+  const apply = async (bytes, positions) => {
+    const doc = await readBidPriceDoc(bytes, 'ВОР с ценами.xlsx')
+    assert.equal(doc.error, undefined, doc.message)
+    return { doc, matched: matchBidItems(doc.items, bidGroups(positions)) }
+  }
+  const textCache = (bytes, sheet, ref) => XLSX.read(bytes, { type: 'array', sheets: [sheet] }).Sheets[sheet][ref].v
+
+  it('все образцы, кроме names: выгрузка → загрузка возвращает каждую цену своей позиции, ноль — ценой, примечание — на месте', async () => {
+    for (const s of bookSamples().filter((x) => x.name !== 'names')) {
+      const bytes = new Uint8Array(s.bytes)
+      const positions = positionsOf(bytes)
+      const rates = new Map(positions.map((p, i) => [p.key, { price: i ? 100.5 + i : 0, note: `прим. ${i}` }]))
+      const res = fillBidVorBytes(bytes, { rates })
+      assert.ok(res.bytes, `${s.name}: ${JSON.stringify(res)}`)
+      const { matched } = await apply(res.bytes, positions)
+      assert.deepEqual(new Map(matched.map((m) => [m.match.group.key, [m.item.price, m.item.note]])),
+        new Map(positions.map((p) => [p.key, [rates.get(p.key).price, rates.get(p.key).note]])), s.name)
+      // Повторное чтение состава — те же позиции и объёмы.
+      assert.deepEqual(positionsOf(res.bytes).map((p) => [p.key, p.volume]), positions.map((p) => [p.key, p.volume]), s.name)
+    }
+  })
+
+  it('позиция без цены остаётся без цены; формулы и порядок строк книги с одной единицей не переписываются', async () => {
+    const bytes = new Uint8Array(bookSample('regular').bytes)
+    const positions = positionsOf(bytes)
+    const priced = positions[0]
+    const res = fillBidVorBytes(bytes, { rates: new Map([[priced.key, { price: 7, note: '' }]]) })
+    const before = XLSX.read(bytes, { type: 'array', cellFormula: true, sheetStubs: true })
+    const after = XLSX.read(res.bytes, { type: 'array', cellFormula: true, sheetStubs: true })
+    for (const sheet of ['КП', 'МАТЕРИАЛЫ', 'РАБОТЫ']) {
+      for (const [ref, cell] of Object.entries(before.Sheets[sheet])) {
+        if (ref[0] === '!') continue
+        if (cell.f) assert.equal(after.Sheets[sheet][ref].f, cell.f, `${sheet}!${ref}`)
+        else if (!/^[EG]\d+$/.test(ref) || sheet === 'КП') assert.equal(after.Sheets[sheet][ref]?.v, cell.v, `${sheet}!${ref}`)
+      }
+    }
+    const { doc, matched } = await apply(res.bytes, positions)
+    assert.deepEqual(matched.map((m) => [m.item.layoutKey, m.item.price]), [[priced.key, 7]])
+    assert.equal(doc.blank, false)
+    const all = await readBidPriceDoc(res.bytes, 'ВОР.xlsx', { keepBlank: true })
+    assert.equal(all.items.length, positions.length)
+  })
+
+  it('подписи шапок пересчитываются по ставке НДС из анкеты и читаются без пересчёта книги', async () => {
+    const bytes = new Uint8Array(bookSample('small-1').bytes)
+    const positions = positionsOf(bytes)
+    const rates = new Map(positions.map((p) => [p.key, { price: 10 }]))
+    for (const [answer, suffix] of [['7 %', 'с НДС 7%'], ['Без НДС', 'без НДС']]) {
+      const res = fillBidVorBytes(bytes, { rates, fields: [{ id: 'v', label: 'Ставка НДС', code: 'vat' }], answers: { v: answer } })
+      assert.equal(textCache(res.bytes, 'РАБОТЫ', 'E2'), `ЦЕНА руб., ${suffix}`)
+      assert.equal(textCache(res.bytes, 'КП', 'I8'), `Цена за единицу, руб. ${suffix}`)
+      assert.equal((await apply(res.bytes, positions)).doc.items.length, positions.length, answer)
+    }
+  })
+
+  it('цена, которую в копии подменили формулой или текстом, не читается — с названием ячейки', async () => {
+    const bytes = new Uint8Array(bookSample('small-1').bytes)
+    const res = fillBidVorBytes(bytes, { rates: new Map(positionsOf(bytes).map((p) => [p.key, { price: 10 }])) })
+    const zip = new PizZip(res.bytes)
+    const path = sheetPaths(zip).get('РАБОТЫ')
+    for (const value of ['<f>5+5</f><v>10</v>', '<v>-1</v>']) {
+      const xml = zip.file(path).asText().replace(/(<c r="E4"[^>]*?)(\/>|>[\s\S]*?<\/c>)/, (_, open) => `${open}>${value}</c>`)
+      const copy = new PizZip(res.bytes)
+      copy.file(path, xml)
+      const doc = await readBidPriceDoc(copy.generate({ type: 'uint8array' }), 'ВОР.xlsx')
+      assert.equal(doc.error, 'invalid_layout', value)
+      assert.match(doc.message, /E4 листа «РАБОТЫ»/, value)
+    }
+  })
+})
+
+// Исправленная редакция ВОР: одно наименование в двух единицах, в списках — по строке на единицу, формулы ещё по наименованию.
+describe('Книга формы v12 с одним наименованием в двух единицах', () => {
+  const vat = (p) => `"${p}"&IF('Главный лист'!$C$26="Без НДС","без НДС","с НДС "&'Главный лист'!$C$26&"%")`
+  const edition = () => {
+    const header = (p) => ({ t: 's', f: vat(p), v: `${p}с НДС 22%` })
+    const main = XLSX.utils.aoa_to_sheet([])
+    XLSX.utils.sheet_add_aoa(main, [['', 'Указать % НДС из выпадающего списка', 22]], { origin: 'A26' })
+    const kp = XLSX.utils.aoa_to_sheet([])
+    XLSX.utils.sheet_add_aoa(kp, [['№ п/п', 'КОД', 'Тип', 'Наименование затрат', 'Примечание (комментарии) от контрагента', 'Ед. изм.',
+      'Объем по виду работ/ материалов', 'Коэф. расхода по материалу', 'Цена материалы', 'Цена СМР', '', '', '', '', 'Примечание']], { origin: 'A8' })
+    const lookup = (sheet, row) => ({ t: 'n', f: `IFERROR(LOOKUP(2,1/(${sheet}!$B$4:$B$5=D${row}),${sheet}!$E$4:$E$5),0)`, v: 0 })
+    XLSX.utils.sheet_add_aoa(kp, [
+      ['1', 'Работа', '', 'Монтаж', '', 'шт', 2, '', '', lookup('РАБОТЫ', 11)],
+      ['', 'Мат', '', 'Кронштейн', '', 'шт', 10, '', lookup('МАТЕРИАЛЫ', 12)],
+      ['2', 'Работа', '', 'Монтаж', '', 'компл', 3, '', '', lookup('РАБОТЫ', 13)],
+      ['', 'Мат', '', 'Кронштейн', '', 'компл', 20, '', lookup('МАТЕРИАЛЫ', 14)],
+    ], { origin: 'A11' })
+    const list = (title, code, name, volumes) => {
+      const ws = XLSX.utils.aoa_to_sheet([])
+      XLSX.utils.sheet_add_aoa(ws, [['№', title, 'Ед. изм.', 'Объем', header('ЦЕНА руб., '), header('ИТОГО, руб. '), 'Примечание от контрагента']], { origin: 'A2' })
+      volumes.forEach(([unit, volume], i) => {
+        const r = i + 4
+        XLSX.utils.sheet_add_aoa(ws, [[i + 1, name, unit,
+          { t: 'n', f: `SUMPRODUCT((КП!$D$11:$D$14=B${r})*(КП!$B$11:$B$14="${code}"),КП!$G$11:$G$14)`, v: volume }, '', { t: 'n', f: `E${r}*D${r}`, v: 0 }]], { origin: `A${r}` })
+      })
+      XLSX.utils.sheet_add_aoa(ws, [['', 'Итого', '', '', '', { t: 'n', f: 'SUBTOTAL(9,F4:F5)', v: 0 }]], { origin: 'A6' })
+      return ws
+    }
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, main, 'Главный лист')
+    XLSX.utils.book_append_sheet(wb, kp, 'КП')
+    XLSX.utils.book_append_sheet(wb, list('Наименование материала', 'Мат', 'Кронштейн', [['шт', 10], ['компл', 20]]), 'МАТЕРИАЛЫ')
+    XLSX.utils.book_append_sheet(wb, list('Наименование работ', 'Работа', 'Монтаж', [['шт', 2], ['компл', 3]]), 'РАБОТЫ')
+    return new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }))
+  }
+
+  it('разные ставки по единицам: формулы объёма и цены различают единицу, обратная загрузка возвращает обе', async () => {
+    const bytes = edition()
+    const parsed = readBidFileBytes(bytes)
+    assert.deepEqual([parsed.v12, parsed.collision, parsed.sources.work], [true, false, 'kp'])
+    const price = { 'material|шт': 11, 'material|компл': 33, 'work|шт': 101, 'work|компл': 303 }
+    const positions = [...parsed.materials, ...parsed.works]
+    const rates = new Map(positions.map((p) => [p.key, { price: price[`${p.kind}|${p.unit}`] }]))
+    const res = fillBidVorBytes(bytes, { rates })
+    assert.ok(res.bytes, JSON.stringify(res))
+    const wb = XLSX.read(res.bytes, { type: 'array', cellFormula: true, sheetStubs: true })
+    assert.deepEqual(['J11', 'J13', 'I12', 'I14'].map((ref) => wb.Sheets['КП'][ref].v), [101, 303, 11, 33])
+    assert.equal(wb.Sheets['КП'].J11.f, 'IFERROR(LOOKUP(2,1/((РАБОТЫ!$B$4:$B$5=D11)*(РАБОТЫ!$C$4:$C$5=F11)),РАБОТЫ!$E$4:$E$5),0)')
+    assert.equal(wb.Sheets['РАБОТЫ'].D4.f, 'SUMPRODUCT((КП!$D$11:$D$14=B4)*(КП!$F$11:$F$14=C4)*(КП!$B$11:$B$14="Работа"),КП!$G$11:$G$14)')
+    assert.deepEqual(['D4', 'D5', 'F6'].map((ref) => wb.Sheets['РАБОТЫ'][ref].v), [2, 3, 2 * 101 + 3 * 303])
+    assert.equal(wb.Sheets['МАТЕРИАЛЫ'].F6.v, 10 * 11 + 20 * 33)
+    // Формулы считаются тем же результатом, что записан: пересчёт книги чисел не меняет.
+    const ev = workbookEvaluator(XLSX, wb)
+    for (const [sheet, ref] of [['КП', 'J13'], ['КП', 'I12'], ['РАБОТЫ', 'D5'], ['РАБОТЫ', 'F6']]) {
+      const { r, c } = XLSX.utils.decode_cell(ref)
+      const got = ev.value(sheet, r, c)
+      if (got.ok) assert.equal(got.value, wb.Sheets[sheet][ref].v, `${sheet}!${ref}`)
+    }
+    const doc = await readBidPriceDoc(res.bytes, 'ВОР.xlsx')
+    assert.equal(doc.error, undefined, doc.message)
+    assert.deepEqual(new Map(doc.items.map((i) => [i.layoutKey, i.price])), new Map(positions.map((p) => [p.key, rates.get(p.key).price])))
   })
 })
 

@@ -7,7 +7,8 @@ import {
 import { vatFromAnswers, vatField, vatIncluded, vatLabel } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { effectiveAnswers } from '../../utils/bidFormLinks'
-import { rateKey, BID_KIND_LABEL } from '../../utils/bidPrice'
+import { ownDbEnabled } from '../../api/db'
+import { rateKey, BID_KIND_LABEL, bidPositions, sameBidPositions } from '../../utils/bidPrice'
 import { buildBidView, heldBackFiles, vorChanges, vorTotals, supplyByPosition, carryTargets } from '../../utils/bidSitePricing'
 import { isWorkbookFileName } from '../../utils/vorFiles'
 import { formatAmount } from '../../utils/money'
@@ -67,7 +68,7 @@ const SAVE_DELAY_MS = 600
 
 // Разобранные в браузере файлы — на время открытой страницы: переключение между тендерами не скачивает их заново.
 const parsedCache = new Map()
-const parsedKey = (f) => `${f.s3_key}|${f.size_bytes || ''}`
+const parsedKey = (f) => `${ownDbEnabled() ? 'legacy' : 'verified'}|${f.s3_key}|${f.size_bytes || ''}`
 // Файлы для разбора в браузере качаются по нескольку сразу: почти всё время уходит на ожидание ссылки и хранилища, а не на работу
 // страницы (по одному 21 файл тендера № 704 читался несколько секунд). Больше 4 не нужно: ссылки на файлы выдаёт /api/ с пределом
 // запросов в секунду на адрес, а весь офис выходит с одного. Разбор — по одному: он нагружает страницу.
@@ -93,7 +94,7 @@ function readInBrowser(todo, onResult) {
         // Разбор большой книги занимает время — даём странице отрисоваться перед ним.
         await new Promise((resolve) => setTimeout(resolve, 0))
         if (cancelled) return
-        const result = readBidFileBytes(bytes)
+        const result = readBidFileBytes(bytes, { legacy: ownDbEnabled() })
         if (!result.error) parsedCache.set(parsedKey(f), result)
         if (!cancelled) onResult(f, result.error ? { status: 'error', error: result.error } : { status: 'ok', result })
       } catch (e) {
@@ -176,6 +177,7 @@ export default function BidWorkspace({
   const ownCp = previewCounterpartyId || counterpartyId
   // Ведомости: files — актуальные (без заменённых новой версией); server — разбор службы по id; meta — bid_vor_changes по id
   // (null — функции нет).
+  const [vorRevision, setVorRevision] = useState(0)
   const [vor, setVor] = useState({ files: null, server: new Map(), meta: null, error: '' })
   const [browser, setBrowser] = useState({}) // id → { status, result?, error? } — разбор в браузере
   const [vorError, setVorError] = useState('')
@@ -245,7 +247,7 @@ export default function BidWorkspace({
       })
       .catch((e) => { if (!cancelled) setVor({ files: [], server: new Map(), meta: null, error: e.message || String(e) }) })
     return () => { cancelled = true }
-  }, [tenderId, preview, serverOnly, ownCp])
+  }, [tenderId, preview, serverOnly, ownCp, vorRevision])
 
   // Файлы, которые служба ещё не разобрала (или все — просмотр до миграции 20270304), — в браузере: скачивание по нескольку сразу,
   // разбор по одному (readInBrowser).
@@ -267,6 +269,8 @@ export default function BidWorkspace({
   const okFiles = useMemo(() => files
     .filter((f) => parsedOf(f).status === 'ok')
     .map((f) => ({ id: f.id, title: fileTitle(f.file_name), name: fileTitle(f.file_name), parsed: parsedOf(f).result })), [files, parsedOf])
+  const blockedKeys = useMemo(() => new Set(okFiles.flatMap((f) => ownDbEnabled() && f.parsed.collision
+    ? bidPositions(f.parsed).map((p) => p.key) : [])), [okFiles])
   const parsing = files.some((f) => parsedOf(f).status === 'loading')
   const preparing = files.some((f) => parsedOf(f).status === 'pending')
   const fileProblems = files.filter((f) => parsedOf(f).status === 'error')
@@ -474,7 +478,7 @@ export default function BidWorkspace({
 
   // Цена и (или) примечание позиции. patch: { price?, note?, source? }. Позиция — из ведомостей или цена без позиции (её убирают).
   const commit = useCallback((position, patch) => {
-    if (!editable) return
+    if (!editable || blockedKeys.has(position.key)) return
     setRates((prev) => {
       const next = new Map(prev)
       const cur = next.get(position.key) || { price: null, note: '' }
@@ -490,7 +494,7 @@ export default function BidWorkspace({
     setSave((s) => ({ ...s, failed: pending.current.size }))
     clearTimeout(timer.current)
     timer.current = setTimeout(() => flushRef.current(), SAVE_DELAY_MS)
-  }, [editable])
+  }, [editable, blockedKeys])
 
   const commitMany = useCallback((list) => {
     for (const { position, patch } of list) commit(position, patch)
@@ -552,6 +556,7 @@ export default function BidWorkspace({
 
   // Взять цены снабжения: replace — и вместо своих цен. Цену записывает база (браузер её не присылает), затем цены перечитываются.
   const takeSupply = async (positions, replace) => {
+    positions = positions.filter((p) => !blockedKeys.has(p.key))
     if (!editable || !positions.length) return
     setSupply((s) => ({ ...s, busy: true, error: '', message: '' }))
     try {
@@ -689,26 +694,45 @@ export default function BidWorkspace({
   const pricedReady = ratesState === 'ok' && formFields !== null && companyReady
   const pricedHint = ratesState === 'error' ? 'Ваши цены не загрузились — обновите страницу' : 'Загружаем ваши цены и анкету…'
   const vorBytes = (f) => (f.s3_key ? downloadFileBytes(f.s3_key) : fetchVorFileBytes(f.id))
-  const fillOptions = () => ({ rates, fields: formFields || [], answers: shownAnswers })
+  const fillOptions = () => ({ rates: new Map(rates), fields: formFields || [], answers: { ...shownAnswers },
+    expected: new Map(okFiles.map((f) => [f.id, bidPositions(f.parsed)])) })
   // Список ведомостей — заново перед скачиванием: отдел мог заменить ВОР новой версией или добавить новый, пока страница открыта; тогда
   // скачивать прежний набор нельзя. Без организации loadTenderFiles читает список заново, а не из общего ответа страницы.
-  const vorListChanged = async () => {
+  const vorListChanged = async (priced = false) => {
     try {
-      const [list, sup] = await Promise.all([
+      const [list, sup, changes, positions] = await Promise.all([
         serverOnly
           ? loadServerPositions(tenderId).then((rows) => rows.map(({ id, file_name: fileName }) => ({ id, file_name: fileName })))
           : loadTenderFiles(tenderId).then((all) => all.filter((f) => VOR_CATEGORIES.includes(f.doc_category) && isWorkbookFileName(f.file_name))),
-        loadVorSuperseded(tenderId),
+        loadVorSuperseded(tenderId, priced),
+        priced ? loadVorChanges(tenderId) : null,
+        priced && ownDbEnabled() ? loadServerPositions(tenderId) : null,
       ])
+      if (priced) {
+        if (ownDbEnabled() && (!changes || !sup)) return true
+        const meta = new Map((changes || []).map((r) => [r.file_id, r]))
+        const nextHeld = heldBackFiles(files.map((f) => ({ id: f.id, title: fileTitle(f.file_name) })), meta)
+        if (files.some((f) => held.has(f.id) !== nextHeld.has(f.id))) return true
+        const server = new Map((positions || []).map((r) => [r.id, r.parsed]))
+        if (positions && (server.size !== files.length || files.some((f) => !server.has(f.id)))) return true
+        for (const f of files) {
+          if (held.has(f.id)) continue
+          const before = parsedOf(f)
+          const next = server.get(f.id)
+          if (before.status !== 'ok' || (positions && (next?.status !== 'ok' ||
+            !sameBidPositions(bidPositions(before.result), bidPositions(next.result))))) return true
+        }
+      }
       const now = new Set(currentVorFiles(list, sup).current.map((f) => f.id))
       return now.size !== files.length || files.some((f) => !now.has(f.id))
     } catch (e) {
       // Проверка не прошла (связь) — скачиваем то, что на странице: она показывает именно эти ведомости.
       console.error('Проверка списка ВОР перед скачиванием:', e)
+      if (priced) throw new Error('Проверка актуальности ВОР не удалась. Повторите скачивание.')
       return false
     }
   }
-  const LIST_CHANGED = 'Отдел обновил ведомости ВОР, пока страница была открыта. Обновите страницу (F5) и скачайте снова — иначе попадут прежние версии.'
+  const LIST_CHANGED = 'Ведомость изменилась или состав ещё не подтверждён. Обновите страницу (F5) и скачайте снова — иначе попадут прежние версии.'
 
   const downloadAll = async (priced) => {
     if (dl) return
@@ -716,7 +740,7 @@ export default function BidWorkspace({
     setVorError('')
     setDl({ kind, done: 0, total: 0 })
     try {
-      if (await vorListChanged()) { setVorError(LIST_CHANGED); return }
+      if (await vorListChanged(priced)) { setVorError(LIST_CHANGED); return }
       // Новая версия ВОР, которую отдел ещё не подтвердил, не расценивается — в архив с ценами не входит.
       const list = priced ? files.filter((f) => !held.has(f.id)) : files
       const archive = await import('../../utils/bidVorArchive')
@@ -725,6 +749,7 @@ export default function BidWorkspace({
         fill: priced ? fillOptions() : null, company: counterpartyName, onProgress: (p) => setDl({ kind, ...p }),
       })
       if (!res.bytes) { setVorError(`Ни один ВОР не скачался: ${res.failed[0]?.error || 'нет ответа хранилища'}`); return }
+      if (priced && await vorListChanged(true)) { setVorError(LIST_CHANGED); return }
       saveAs(new Blob([res.bytes], { type: 'application/zip' }), archive.vorArchiveName(tender, priced))
       const notes = []
       if (res.failed.length) notes.push(`не скачалось ${res.failed.length} из ${list.length} (список — в «${archive.FAILED_LIST_NAME}» в архиве)`)
@@ -744,10 +769,11 @@ export default function BidWorkspace({
     setVorError('')
     setDl({ kind: 'one', id: f.id })
     try {
-      if (await vorListChanged()) { setVorError(LIST_CHANGED); return }
+      if (held.has(f.id) || await vorListChanged(true)) { setVorError(LIST_CHANGED); return }
       const [archive, bytes] = await Promise.all([import('../../utils/bidVorArchive'), vorBytes(f)])
       const res = await archive.pricedVor(f, bytes, fillOptions(), counterpartyName)
       if (res.error) { setVorError(`В «${fileTitle(f.file_name)}» цены не вписались: ${res.text}. Скачайте файл отдела значком «Исходный ВОР» (файл со стрелкой) слева в строке.`); return }
+      if (await vorListChanged(true)) { setVorError(LIST_CHANGED); return }
       saveAs(new Blob([res.bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), res.name)
     } catch (e) {
       setVorError(`«${fileTitle(f.file_name)}» не скачался: ${e.message || e}`)
@@ -805,6 +831,10 @@ export default function BidWorkspace({
         <div className="bid-note">ВОР ещё не опубликован — расценка появится, когда отдел загрузит ведомость в Excel.</div>
       )}
       {parsing && <div className="bid-note">Читаем ведомости ВОР…</div>}
+      {(preparing || blockedKeys.size > 0) && <div className="bid-note">
+        {blockedKeys.size > 0 && 'Для спорных единиц ждём подтверждение состава сервером. '}
+        <button type="button" className="bid-link" onClick={() => setVorRevision((n) => n + 1)}>Обновить</button>
+      </div>}
       {preparing && <div className="bid-note">Готовим позиции ВОР: обычно это занимает до 10 минут. Обновите страницу чуть позже.</div>}
       {fileProblems.length > 0 && (
         <div className="bid-note is-warn">
@@ -904,6 +934,7 @@ export default function BidWorkspace({
           <BidPositionsTable
             key={tab}
             kind={tab}
+            blockedKeys={blockedKeys}
             positions={tab === 'material' ? view.materials : view.works}
             rates={rates}
             history={history}
@@ -974,7 +1005,7 @@ export default function BidWorkspace({
       {importOpen && (
         <Suspense fallback={null}>
           <BidImportDialog
-            positions={view.positions}
+            positions={view.positions.filter((p) => !blockedKeys.has(p.key))}
             rates={rates}
             vat={vat}
             onApply={applyImport}

@@ -77,7 +77,7 @@ export default function BidVorSummary({
               const isSel = selected === r.id
               const f = fileById.get(r.id)
               const oneBusy = busy?.kind === 'one' && busy.id === r.id
-              const changed = ch && ch.counts.added + ch.counts.removed + ch.counts.volume + ch.counts.unit > 0
+              const changed = ch && ch.counts.added + ch.counts.removed + ch.counts.volume + ch.counts.unit + (ch.counts.unmatched || 0) > 0
               return (
                 <tr key={r.id} className={`bid-vs-row${isSel ? ' is-selected' : ''}${heldBy ? ' is-held' : ''}`}>
                   <td className="bid-vs-dl">
@@ -114,6 +114,7 @@ export default function BidVorSummary({
                         Отдел обновил ВОР{dateOf(ch.at) ? ` ${dateOf(ch.at)}` : ''}:
                         {ch.counts.added > 0 && ` новых ${ch.counts.added}`}
                         {ch.counts.removed > 0 && ` · убрано ${ch.counts.removed}`}
+                        {!!ch.counts.unmatched && ' · Состав по единицам не сопоставлен'}
                         {ch.counts.volume + ch.counts.unit > 0 && ` · изменено ${ch.counts.volume + ch.counts.unit}`}
                       </span>
                     )}

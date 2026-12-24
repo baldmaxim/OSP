@@ -73,3 +73,16 @@ export function priceStructure(rows, prices) {
   totals.works = roundMoney2(totals.works)
   return { rows: out, totals }
 }
+
+// Для того же ID список из старого браузера, подтверждённый снимок и КП должны совпадать.
+export const bidPositions = (parsed) => [...(parsed?.materials || []), ...(parsed?.works || [])]
+export function sameBidPositions(a, b) {
+  if (!a || !b || a.length !== b.length) return false
+  const byKey = new Map(a.map((p) => [p.key, p]))
+  if (byKey.size !== a.length) return false
+  return b.every((p) => {
+    const prev = byKey.get(p.key)
+    return prev && byKey.delete(p.key) && prev.kind === p.kind && prev.unitKey === p.unitKey
+      && (prev.volume ?? null) === (p.volume ?? null)
+  })
+}

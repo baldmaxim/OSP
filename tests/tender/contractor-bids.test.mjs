@@ -555,7 +555,7 @@ describe('Книга EstiMat: кабинет подрядчика читает �
     return { works, mats }
   }
 
-  it('листы «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» найдены; скрытые «ДАННЫЕ» и «_ESTIMAT» — не среди прочитанных; позиции — из списков', () => {
+  it('листы «Главный лист», «КП», «МАТЕРИАЛЫ», «РАБОТЫ» найдены; скрытые «ДАННЫЕ» и «_ESTIMAT» — не среди прочитанных; позиции — из «КП», если совпадают со списками', () => {
     for (const s of samples) {
       const r = readBidFileBytes(bytesOfSample(s))
       assert.equal(r.error, undefined, s.name)
@@ -563,12 +563,16 @@ describe('Книга EstiMat: кабинет подрядчика читает �
       const full = XLSX.read(bytesOfSample(s), { type: 'array' })
       assert.deepEqual(full.Workbook.Sheets.map((x) => [x.name, x.Hidden]), [['Главный лист', 0], ['КП', 0], ['МАТЕРИАЛЫ', 0], ['РАБОТЫ', 0], ['ДАННЫЕ', 1], ['_ESTIMAT', 2]], s.name)
       for (const hidden of ['ДАННЫЕ', '_ESTIMAT']) assert.ok(!Object.values(r.sheets).includes(hidden), `${s.name}: ${hidden} не читается`)
-      // Список непуст — позиции вида из него; нет материалов в составе (no-materials) — лист «МАТЕРИАЛЫ» пуст, и в «КП» их тоже нет.
-      assert.deepEqual(r.sources, { material: s.name === 'no-materials' ? null : 'sheet', work: 'sheet' }, s.name)
+      // Позиции вида — из строк «КП» по полному ключу, когда они совпадают со списком; в names «КП» делит наименование по единицам,
+      // а список — нет, поэтому позиции остаются списочными. Нет материалов в составе (no-materials) — их нет ни там, ни там.
+      const from = s.name === 'names' ? 'sheet' : 'kp'
+      assert.deepEqual(r.sources, { material: s.name === 'no-materials' ? null : from, work: from }, s.name)
+      assert.deepEqual(r.listSources || r.sources, { material: s.name === 'no-materials' ? null : 'sheet', work: 'sheet' }, s.name)
+      assert.deepEqual([r.v12, r.collision], [true, s.name === 'names'], s.name)
     }
   })
 
-  it('позиции — из списков: объём — сохранённое значение D (формула массива с результатом); сумма объёмов равна количествам снимка', () => {
+  it('позиции сходятся со списками: объём — сохранённое значение D (формула массива с результатом); сумма объёмов равна количествам снимка', () => {
     for (const s of samples) {
       const r = readBidFileBytes(bytesOfSample(s))
       // Строки листа глазами: наименование (B), ед. изм. (C), объём — сохранённый результат формулы (D), данные с 4-й строки.

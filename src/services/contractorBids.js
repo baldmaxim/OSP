@@ -319,15 +319,17 @@ export const downloadFileBytes = (s3Key) => fetchFileBytes(s3Key)
 // Ведомости, заменённые новой версией (миграция 20270114, тендер № 847): [{ file_id, current_file_id }] — по отметке снабжения, как
 // «Сравнение КП». null — функции ещё нет или ответ не пришёл: тогда кабинет показывает все файлы, как раньше (лишний файл лучше, чем
 // пропавшая ведомость).
-export async function loadVorSuperseded(tenderId) {
+export async function loadVorSuperseded(tenderId, strict = false) {
   try {
     const { data, error } = await db.rpc('bid_vor_superseded', { p_tender: tenderId })
     if (error) {
+      if (strict && !isMissingBids(error)) throw error
       if (!isMissingBids(error)) console.error('Заменённые ведомости ВОР:', error)
       return null
     }
     return Array.isArray(data) ? data.filter((r) => r?.file_id) : null
   } catch (e) {
+    if (strict) throw e
     console.error('Заменённые ведомости ВОР:', e)
     return null
   }
