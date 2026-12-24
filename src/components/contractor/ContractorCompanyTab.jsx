@@ -23,6 +23,9 @@ import './ContractorCompanyTab.css'
 // «заполнить в „Моей компании“» (?tab=company&from=<тендер>): вверху «← Вернуться к тендеру № N» и блок «Для тендера № N» с полями
 // этого тендера (BidFormPanel). Без from — ни ссылки, ни блока.
 //
+// Карточка не прочиталась — плашка на месте раздела «Компания»; остальное (анкета тендера, ответы о компании, пароль) от неё не
+// зависит: анкета заполняется только здесь.
+//
 // preview — просмотр от имени подрядчика: сведения прочитаны из таблиц (сведения учётки — учётки организации), ответы анкеты идут в
 // черновик просмотра (services/contractorBids.js), а не в базу; смена пароля сменила бы пароль администратора — вместо формы пояснение.
 const ROWS = [
@@ -189,8 +192,7 @@ export default function ContractorCompanyTab({
     return () => { cancelled = true }
   }, [])
 
-  if (card === undefined) return <div className="cab-state">Загрузка…</div>
-  if (error) return <div className="cab-state cab-state-error">{error}</div>
+  if (card === undefined && !error) return <div className="cab-state">Загрузка…</div>
 
   const shown = card || { name: contractorInfo?.name }
   const contacts = Array.isArray(shown.contacts) ? shown.contacts : []
@@ -221,11 +223,13 @@ export default function ContractorCompanyTab({
       )}
       <section className="cab-section">
         <h3>Компания</h3>
+        {error ? <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились: {error}</div> : (
         <dl className="cab-org-list">
           {shown.counterparty_number != null && <Row label="Номер на сайте" value={shown.counterparty_number} />}
           <Rows card={shown} rows={ROWS} />
           {('vat_rate' in shown || 'vat_exempt' in shown) && <Row label="Ставка НДС" value={vatText(shown)} />}
         </dl>
+        )}
         {linkedLabels.length > 0 && (
           <p className="cab-hint cab-org-linked">Сами подставляются в анкету каждого тендера: {linkedLabels.join(', ')}.</p>
         )}
@@ -250,7 +254,7 @@ export default function ContractorCompanyTab({
       )}
       <section className="cab-section">
         <h3>Учётная запись</h3>
-        <dl className="cab-org-list"><Rows card={shown} rows={ACCOUNT} /></dl>
+        {!error && <dl className="cab-org-list"><Rows card={shown} rows={ACCOUNT} /></dl>}
       </section>
       <p className="cab-hint">Чтобы изменить сведения, напишите на <a href="mailto:tender.osp@su10.ru">tender.osp@su10.ru</a>.</p>
       {auth.isSso && (
