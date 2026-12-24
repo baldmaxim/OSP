@@ -72,6 +72,12 @@
     "bid_form_save": [
       "authenticated"
     ],
+    "bid_kp_confirm": [
+      "authenticated"
+    ],
+    "bid_kp_state": [
+      "authenticated"
+    ],
     "bid_positions": [
       "authenticated"
     ],

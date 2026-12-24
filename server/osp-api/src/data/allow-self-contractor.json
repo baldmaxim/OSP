@@ -12,6 +12,8 @@
     "bid_company_save": ["authenticated"],
     "bid_contractor_tenders": ["authenticated"],
     "bid_form_save": ["authenticated"],
+    "bid_kp_confirm": ["authenticated"],
+    "bid_kp_state": ["authenticated"],
     "bid_positions": ["authenticated"],
     "bid_rate_history": ["authenticated"],
     "bid_rates_save": ["authenticated"],
