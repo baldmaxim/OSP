@@ -49,7 +49,7 @@ function KpToolbarActions({ tenderId, canEdit, completed, summary, docs }) {
 
 // Вкладка «Сводные КП» (2.3) экрана тендера сотрудника: «Прочие документы тендера» свёрнуто, ниже сравнение КП, а в его строке
 // инструментов — кнопки «Сводная КП» и «Итоговый документ». Разметка перенесена из TenderDetailPage; данные и права — у страницы (props):
-//   tenderId; canEdit — правка «Тендеров»; status — статус тендера;
+//   tenderId; canEdit — правка «Тендеров» (она же ставит цвет шапок компаний в сравнении); status — статус тендера;
 //   summary — { link, canEdit, onSave }: tenders.summary_proposal_link, право правки ссылки и итогового документа (правка «Тендеров»
 //     у неудалённого тендера), onSave(value | null) → Promise<{ ok, message }> — запись, история и сводка карточки — у страницы;
 //   docs — { version, onChange, count, sectionsSupported }: карточки документов; count — число «Прочих» для заголовка (лёгкая
@@ -92,6 +92,7 @@ export default function TenderProposalsSection({ tenderId, canEdit, status, summ
         <div className="tsc-kept-pane" style={{ display: 'contents' }} inert={compare.blocked ? '' : undefined} aria-busy={compare.blocked || undefined}><TenderProposalsCompare
         tenderId={tenderId}
         canEdit={canEdit}
+        canMark={canEdit}
         estimateItems={compare.estimateItems}
         allEstimateItems={compare.allEstimateItems}
         docNames={compare.docNames}
