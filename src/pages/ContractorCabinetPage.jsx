@@ -7,6 +7,7 @@ import { IconHardHat } from '../components/icons/TenderHubIcons'
 import { IconSearch, IconMail } from '../components/icons/ToolbarIcons'
 import { TenderNumCell, TenderObjectCell, TenderDescCell, TenderDeadlineCell, ResponsibleCell, TenderOpenCell } from '../components/tender-registry'
 import { ContactChip } from '../shared/ui/contact-chip'
+import { LoadingState } from '../shared/ui/loading-state'
 import {
   loadCabinetTenders, loadCabinetTendersPreview, loadOrgCard, loadOrgCardPreview, loadCompanyAnswers, setCabinetPreview, loadPreviewAccount,
 } from '../services/contractorBids'
@@ -420,7 +421,7 @@ function ContractorCabinetPage() {
   return (
     <div className="cab-page">
       {loading ? (
-        <div className="cab-state">Загрузка…</div>
+        <LoadingState label="Загружаем записи…" />
       ) : previewAccountError ? (
         <div className="cab-state cab-state-error">{previewAccountError}</div>
       ) : loadError ? (

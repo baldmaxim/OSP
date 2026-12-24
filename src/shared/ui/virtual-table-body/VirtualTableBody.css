@@ -1,0 +1,4 @@
+/* Распорки окна строк. Имена vt-spacer и vt-part — общие с CSS таблиц, поэтому без префикса sh-. */
+.vt-spacer td {
+  background: transparent;
+}

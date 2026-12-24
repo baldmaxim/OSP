@@ -39,7 +39,7 @@ describe('Реестр по договорам: сотрудник объект�
     page.on('dialog', (d) => d.accept())
     await page.goto(`${stand.url}?${BASE}${query ? `&${query}` : ''}`)
     await page.locator('.contracts-page-v2 .status-tabs .cr-status-chip').first().waitFor({ timeout: 120000 })
-    await page.locator('.contracts-page-v2 .loading').waitFor({ state: 'detached' }).catch(() => {})
+    await page.locator('.contracts-page-v2 .sh-loading-state').waitFor({ state: 'detached' }).catch(() => {})
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
   // Что стоит в действиях шапки по порядку: кнопки — текстом, кнопка заявки — классом.

@@ -171,7 +171,7 @@ describe('Реестр договоров × SIGNAL: без меток; сооб
       await page.locator('.modal form button[type="submit"]').click()
       await page.locator('.modal form').waitFor({ state: 'detached' })
       await page.waitForFunction(() => window.__signal.held.length === 1, null, { timeout: 5000 })
-      await page.waitForFunction(() => !document.querySelector('.loading') && document.querySelectorAll('.contracts-table tbody tr.contract-row').length > 0)
+      await page.waitForFunction(() => !document.querySelector('.contracts-page-v2 .sh-loading-state') && document.querySelectorAll('.contracts-table tbody tr.contract-row').length > 0)
       await rows.last().scrollIntoViewIfNeeded()
       const barBottom = await page.evaluate(() => document.querySelector('.cr-toolbar').getBoundingClientRect().bottom)
       assert.ok(barBottom < 0, `панель фильтров ушла за верхний край страницы (${barBottom}), сообщение появится выше видимой части`)

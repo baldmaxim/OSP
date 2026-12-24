@@ -6,6 +6,8 @@
 Состав: `count-chip/CountChip` (чип «число + подпись»), `link-banner/LinkBanner` (баннер-ссылка),
 `link-list/LinkList` + `LinkListItem` (карточка-список ссылок), `blueprint-decor/BlueprintDecor` (декор «калька»: сетка и встроенный рисунок),
 `notice/Notice` (уведомление), `field-list/FieldList` (список полей), `dialog/Dialog` (модальное окно),
+`loading-state/LoadingState` (состояние загрузки), `registry-table/RegistryTable` (таблица реестра),
+`virtual-table-body/VirtualTableBody` (окно строк), `icon-action/IconAction` и `action-button/ActionButton` (действия),
 `tokens.css` (токены слоя). Стенд для проверки вида — `tests/tender/ui/shared-ui-stand.jsx` (адрес `/__shared-ui`),
 тест — `tests/tender/shared-ui.test.mjs`. Чип контакта — `contact-chip/ContactChip` (см. ниже).
 
@@ -70,6 +72,57 @@
   `overflow: hidden`) — `-2px`.
 - Наведение — только `@media (hover: hover)`; при `prefers-reduced-motion: reduce` нет сдвигов и переходов; при
   `forced-colors: active` декор скрыт. Цели касания при `(pointer: coarse)`: строка ≥ 3.5rem, «кнопка» баннера ≥ 2.75rem.
+
+## Состояние загрузки `LoadingState`
+
+`import { LoadingState } from '…/shared/ui/loading-state'`. Через `label` передаётся подпись состояния, по умолчанию «Загрузка…».
+Кольцо находится над подписью и использует цвета текущей темы. Текст имеет роль `status`. При настройке
+`prefers-reduced-motion: reduce` кольцо остаётся видимым статично.
+
+## Таблица реестра `RegistryTable`
+
+`import { RegistryTable, ExpandToggle, ExpandChevron, RowLead, nextSort, compareRegistryValues } from '…/shared/ui/registry-table'`.
+Основа строит `<colgroup>`, шапку, строки и `colSpan` из одного списка `columns`; данные, отбор, сортировку, раскрытие,
+права и сохранение вида держит экран.
+
+| Свойство | Что задаёт |
+|---|---|
+| `label` | имя таблицы и области прокрутки |
+| `columns` | видимые колонки по порядку (ложные элементы пропускаются) |
+| `rows`, `rowKey(row)`, `rowProps(row, { index, expanded })` | строки, ключ, свойства `tr` |
+| `cellContext` | общие значения экрана; приходят в `cell(row, ctx)` вместе с `index`, `expanded`, `canOpen`, `toggleProps(row)` |
+| `sort { key, dir }`, `onSort(key, firstDir)` | сортировка; ключ без столбца не активирует ни один заголовок и не сбрасывается |
+| `sortClassNames { header, active, button }` | классы сортируемого заголовка; по умолчанию `sortable-th` и `is-sorted` |
+| `expand { isOpen, canOpen, onToggle, render(row, { id, colSpan }), idPrefix, detailRowProps, detailCellProps }` | раскрытие |
+| `density="dense"` | данные 12/16, заголовки 11/15, ячейка 6px; без него шкала берётся от корня экрана |
+| `className`, `containerRef`, `containerClassName` | семейство таблицы экрана и обёртка `.table-container` |
+| `status` (`ready`, `loading`, `error`), `loadingLabel`, `error`, `empty` | состояния; обёртка остаётся в DOM |
+| `virtual { from, rowHeight, viewport }` | окно строк, когда строк больше `from`; `viewport: false` — прокручивается сама обёртка |
+| `phone="cards"` | карточки по `data-label` до 640px; без него таблица прокручивается в обёртке |
+
+Колонка: `key`, `header`, `headerTitle`, `colClassName`, `headerClassName`, `cellClassName`, `sortKey`, `firstDir`,
+`align` (`start`, `center`, `end`), `numeric` (`ui-num`), `money` (`ui-money`), `role: 'actions'` (`actions-cell`),
+`phoneLabel` (`null` — без подписи), `cell(row, ctx)`, `cellProps(row, ctx)`.
+
+- На `th` и `td` — только классы из описания колонки; у несортируемого заголовка без них атрибута `class` нет.
+  Ширины колонок и предметные классы задаёт экран. Структурные стили основы — с нулевой специфичностью (`:where`).
+- `ExpandChevron` внутри основы поворачивает значок сам (`is-open`); CSS экрана не должен поворачивать тот же элемент ещё раз.
+- Распорки окна и раскрытая строка помечены `vt-spacer` и `vt-part` — эти имена общие с CSS таблиц, без префикса `sh-`.
+- **Отступления от правил слоя.** Карточки переключаются по окну (640px), а не по контейнеру: таблица и телефонный список
+  экрана должны меняться на одной ширине. `virtual-table-body/index.js` не подключает базовый слой и токены: у окна строк
+  нет текста и цветов, а их подключение отсюда сдвинуло бы порядок CSS у экранов, берущих его по прежнему пути
+  `src/components/VirtualTableBody.jsx`.
+- **Тесты.** `tests/tender/registry-table.test.mjs`; стенд — блоки «Реестр» на `/__shared-ui`.
+
+## Действия `IconAction` и `ActionButton`
+
+- `IconAction` — очевидное действие значком: `label` (обязательно, `aria-label`), `title` (по умолчанию `label`), `icon`,
+  `onClick`, `to` или `href` (с `state`, `target`, `rel`), `tone` (`neutral`, `danger`), `size` (`md` 1.75rem, `sm`
+  1.625rem, `xs` 1.5rem), `disabled`, `className`. Ставит класс `.btn-icon`, поэтому в таблицах действует оформление
+  рабочего слоя и экрана.
+- `ActionButton` — значимое действие с подписью: `as`, `to`, `href` или `onClick`, `tone` (пока только `accent`), `block`,
+  `trailingIcon`, `ariaLabel`, `className`.
+- Подсказка — атрибут `title`; с клавиатуры она не появляется, поэтому имя действия обязательно у каждого значка.
 
 ## Чип `CountChip`
 

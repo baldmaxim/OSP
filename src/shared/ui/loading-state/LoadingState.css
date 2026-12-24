@@ -1,0 +1,40 @@
+.sh-loading-state {
+  display: grid;
+  justify-items: center;
+  gap: 0.5rem;
+  padding: 1.5rem 1rem;
+  color: var(--text-primary);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  text-align: center;
+}
+
+.sh-loading-state__spinner {
+  box-sizing: border-box;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0.125rem solid var(--table-divider, var(--border-color));
+  border-top-color: var(--ui-link);
+  border-radius: 50%;
+  animation: sh-loading-state-spin 0.8s linear infinite;
+}
+
+.sh-loading-state__label {
+  font-weight: var(--ui-medium);
+}
+
+@keyframes sh-loading-state-spin {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sh-loading-state__spinner { animation: none; }
+}
+
+@media (forced-colors: active) {
+  .sh-loading-state__spinner {
+    forced-color-adjust: none;
+    border-color: GrayText;
+    border-top-color: CanvasText;
+  }
+}

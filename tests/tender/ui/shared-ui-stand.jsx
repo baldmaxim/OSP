@@ -10,6 +10,8 @@ import { ContactChip } from '../../../src/shared/ui/contact-chip'
 import { CountChip } from '../../../src/shared/ui/count-chip'
 import { LinkBanner } from '../../../src/shared/ui/link-banner'
 import { LinkList, LinkListItem } from '../../../src/shared/ui/link-list'
+import { LoadingState } from '../../../src/shared/ui/loading-state'
+import RegistryDemo from './shared-ui-registry.jsx'
 
 const WIDTHS = ['20rem', '35.9rem', '36.1rem', '60rem']
 
@@ -148,6 +150,10 @@ export default function SharedUiStand() {
         </section>
       ))}
       <ContactChips />
+      <section data-stand-block="loading-state">
+        <LoadingState label="Загружаем записи…" />
+      </section>
+      <RegistryDemo />
     </div>
   )
 }
