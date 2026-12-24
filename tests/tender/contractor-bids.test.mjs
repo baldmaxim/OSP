@@ -757,3 +757,55 @@ describe('Разбор «КП»: причины пропуска наимено�
     assert.equal(r.consumptionFactor, false)
   })
 })
+
+describe('Иерархия КП и видимость листов', () => {
+  it('regular: разделы без номеров, включая явный уровень 0, повтор названия и пустое место', () => {
+    const bytes = bookSamples().find((b) => b.name === 'regular').bytes
+    const parsed = readBidFileBytes(bytes)
+    const prices = new Map([...parsed.materials, ...parsed.works].map((p) => [p.key, 10]))
+    const priced = priceStructure(parsed.structure, prices)
+    const group = (row) => priced.rows.find((r) => r.row === row)
+    for (const [row, amount] of [[11, 8125], [12, 6500], [26, 125]]) {
+      assert.equal(group(row).works + group(row).materials, amount)
+    }
+    assert.equal(group(11).level, 0)
+    assert.equal(group(13), undefined)
+    assert.equal(priced.totals.materials + priced.totals.works, 11570)
+    const sheet = XLSX.read(bytes, { cellStyles: true }).Sheets.КП
+    sheet['!outline'] = { above: true }
+    sheet.D13 = { t: 's', v: 'Корпус 2' }
+    const place = parseKpSheet(sheet).rows.find((r) => r.row === 13)
+    assert.equal(place.sectionLevel, 2)
+    assert.equal(place.name, 'Корпус 2')
+  })
+  it('пустое место закрывает предыдущее, outline только у материалов не отменяет номера', () => {
+    const ws = XLSX.utils.aoa_to_sheet([['№', 'Код', 'Наименование', 'Объём'], ['1', '', 'Раздел'], ['1.1', '', 'Вид'],
+      ['', '', 'Место'], ['1', 'Работа', 'Х', 1], ['', '', ''], ['2', 'Работа', 'Х', 3]])
+    ws['!outline'] = { above: true }
+    ws['!rows'] = [0, 0, 0, 2, 3, 2, 3].map((level) => ({ level }))
+    const { rows } = priceStructure(parseKpSheet(ws).rows, new Map([[bidKey('work', 'Х', ''), 10]]))
+    assert.equal(rows[0].level, 1)
+    assert.equal(rows.find((r) => r.name === 'Место').works, 10)
+  })
+  it('старые номера и граница файла не зависят от порядка документов', () => {
+    const data = priceStructure([{ type: 'section', num: '1.1', fileId: 'a' },
+      { type: 'work', name: 'X', volume: 2, fileId: 'b' }], new Map([[bidKey('work', 'X', ''), 10]]))
+    assert.equal(data.rows[0].level, 2)
+    assert.equal(data.rows[0].works, 0)
+    assert.equal(data.totals.works, 20)
+  })
+  for (const bookType of ['xlsx', 'xlsm', 'xls']) {
+    it(bookType + ' — скрытые списки и резервная структура не попадают в разбор', () => {
+      const wb = XLSX.utils.book_new()
+      const table = [['Код', 'Наименование', 'Ед.', 'Объём'], ['Работа', 'Скрытая', 'шт', 1]]
+      for (const [name, data, hidden] of [['Работы', [['Наименование', 'Ед.', 'Объём'], ['Открытая', 'шт', 1]], 0],
+        ['КП', table, 1], ['Прочее', table, 2]]) {
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(data), name)
+        XLSX.utils.book_set_sheet_visibility(wb, name, hidden)
+      }
+      const result = readBidFileBytes(XLSX.write(wb, { type: 'array', bookType }))
+      assert.deepEqual(result.works?.map((r) => r.name), ['Открытая'])
+      assert.deepEqual(result.structure, [])
+    })
+  }
+})

@@ -12,6 +12,7 @@
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { parseInChild } from './supplyImport.js'
+import { validSectionLevel } from '../shared/bidPrice.js'
 import { BID_PARSER_VERSION } from './bidParserVersion.js'
 
 // Версия разбора — в bidParserVersion.js (без зависимостей: её берут и стенды тестов). Меняется вместе с разбором (shared/bidVor.js):
@@ -64,7 +65,10 @@ export function positionsPayload(result, { maxPositions = BID_POSITIONS_DEFAULTS
   const positions = [...(result.materials || []), ...(result.works || [])]
     .map(({ kind, key, itemKey, unitKey, name, unit, volume, rows }) => ({ kind, key, itemKey, unitKey, name, unit, volume, rows }))
   const structure = (result.structure || [])
-    .map(({ type, num, code, name, unit, volume }) => ({ type, num, code, name, unit, volume }))
+    .map(({ type, num, code, name, unit, volume, sectionLevel }) => ({
+      type, num, code, name, unit, volume,
+      ...(type === 'section' && validSectionLevel(sectionLevel) ? { sectionLevel } : {}),
+    }))
   if (positions.length > maxPositions || structure.length > maxStructureRows) return { error: 'too_many' }
   return { positions, structure, conditions: result.conditions || [] }
 }

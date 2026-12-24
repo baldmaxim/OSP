@@ -26,6 +26,7 @@ export function lineTotal(price, volume) {
 }
 
 // Уровень раздела «КП»: без номера — 0 (заголовок системы), «1» — 1, «1.2» — 2.
+export const validSectionLevel = (level) => Number.isInteger(level) && level >= 0 && level <= 7
 export const sectionLevel = (num) => {
   const n = String(num ?? '').trim().replace(/\.$/, '')
   return n ? n.split('.').length : 0
@@ -38,9 +39,14 @@ export function priceStructure(rows, prices) {
   const out = []
   const totals = { materials: 0, works: 0, priced: 0, items: 0 }
   const open = []
+  let file
   for (const r of rows) {
+    if (file !== r.fileId) {
+      file = r.fileId
+      open.length = 0
+    }
     if (r.type === 'section') {
-      const level = sectionLevel(r.num)
+      const level = validSectionLevel(r.sectionLevel) ? r.sectionLevel : sectionLevel(r.num)
       while (open.length && open[open.length - 1].level >= level) open.pop()
       const section = { ...r, level, materials: 0, works: 0 }
       open.push(section)

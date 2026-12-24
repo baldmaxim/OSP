@@ -18,6 +18,8 @@
 // Цена подрядчика одна на позицию тендера: вид (материал / работа) + наименование (normName) + ед. изм.
 // (normUnit). Так же их хранит база (tender_bid_rates: kind, item_key, unit_key).
 import * as XLSX from 'xlsx'
+import { sheetPaths } from './xlsxXml.js'
+import { validSectionLevel } from './bidPrice.js'
 import { detectMaterialsColumns, parseMaterialsSheet, parseVolume } from './vorMaterialsSheet.js'
 import { bidItemKey, bidUnitKey, bidKey, roundMoney2, lineTotal, priceStructure, sectionLevel, rateKey, BID_KINDS, BID_KIND_LABEL } from './bidPrice.js'
 
@@ -135,9 +137,20 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
   if (!range || !det) return out
   const col = det.columns
   let items = 0
+  const outline = ws['!outline']?.above && ws['!rows']
+  const levels = []
+  const levelAt = (r) => outline?.[r]?.level ?? 0
   for (let r = det.headerRow; r <= range.e.r; r++) {
     const name = clean(cellValue(ws, r, col.name))
-    if (!name) continue
+    if (!name) {
+      // Пустое место после подписанного закрывает его ветку, без выдуманной подписи.
+      const level = levelAt(r)
+      if (outline && levels.some((l) => l >= level) && levelAt(r + 1) > level && !cellValue(ws, r, col.code)) {
+        while (levels.length && levels.at(-1) >= level) levels.pop()
+        out.rows.push({ type: 'section', num: '', code: '', name: '', unit: '', volume: null, row: r + 1, sectionLevel: level })
+      }
+      continue
+    }
     const skip = kpSkipReason(name)
     if (skip === 'total_word' && items > 0) break
     // «Итого» до позиций, строка номеров колонок под шапкой и повтор шапки — пропуск.
@@ -154,7 +167,15 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
       type = unit && positive(consumption ?? volume) ? 'material' : 'section'
     }
     if (type === 'section') {
-      out.rows.push({ type, num, code: '', name, unit: '', volume: null, row: r + 1 })
+      const section = { type, num, code: '', name, unit: '', volume: null, row: r + 1 }
+      // В OOXML уровень 0 обычно опущен. Применяем outline только для итогов сверху.
+      const level = levelAt(r)
+      if (outline && validSectionLevel(level) && (level > 0 || !num) && levelAt(r + 1) > level) {
+        while (levels.length && levels.at(-1) >= level) levels.pop()
+        levels.push(level)
+        section.sectionLevel = level
+      }
+      out.rows.push(section)
       continue
     }
     out.rows.push({ type, num, code, name, unit, volume: type === 'work' ? (volume ?? consumption) : null, raw: { volume, consumption }, row: r + 1 })
@@ -262,23 +283,45 @@ export function readBidWorkbook(wb) {
   return { materials, works, structure, conditions, sheets: { ...sheets, kp: kpSheet || null }, sources }
 }
 
-// Байты файла → разбор. Читаются только нужные листы: прочие соседи бывают тяжёлыми.
-export function readBidFileBytes(bytes) {
-  let names
-  try {
-    const book = XLSX.read(bytes, { type: 'array', bookSheets: true })
-    // Скрытые листы не читаем: подрядчику — только то, что отдел показывает.
-    const hidden = new Set((book.Workbook?.Sheets || []).filter((s) => s.Hidden).map((s) => s.name))
-    names = (book.SheetNames || []).filter((n) => !hidden.has(n))
-  } catch (e) {
-    return { error: 'broken', message: String(e?.message || e) }
+// bookSheets не возвращает Hidden. Не предполагаем видимость по имени даже у резервного листа.
+export function visibleBidSheets(book) {
+  const meta = book.Workbook?.Sheets
+  return (book.SheetNames || []).filter((name, i) => meta?.[i]?.name === name && meta[i].Hidden === 0)
+}
+
+// SheetJS читает уровни с cellStyles, но не направление outline. В OOXML оно задано в sheetPr.
+function outlineSheets(book, names) {
+  const text = (path) => {
+    const data = book.files?.[path]?.content
+    return data && new TextDecoder().decode(data)
   }
-  const s = findBidSheets(names)
-  // «КП» не нашли по имени — читаем все листы: шапку с «КОД» ищет readBidWorkbook.
-  const wanted = s.kp ? [s.materials, s.works, s.kp, s.main].filter(Boolean) : names
+  const paths = sheetPaths({ file: (path) => ({ asText: () => text(path) }) })
+  return names.filter((name) => {
+    const bytes = book.files?.[paths.get(name)]?.content
+    return bytes && /<(?:\w+:)?outlinePr\b[^>]*\bsummaryBelow=["'](?:0|false)["']/.test(
+      new TextDecoder().decode(bytes.subarray(0, 16384)))
+  })
+}
+
+export function readBidFileBytes(bytes) {
+  let names = []
   try {
-    const wb = XLSX.read(bytes, { ...READ_OPTIONS, sheets: wanted })
-    return readBidWorkbook({ SheetNames: names, Sheets: wb.Sheets })
+    const meta = XLSX.read(bytes, { ...READ_OPTIONS, sheets: [], bookFiles: true })
+    names = visibleBidSheets(meta)
+    const s = findBidSheets(names)
+    const wanted = s.kp ? [s.materials, s.works, s.kp, s.main].filter(Boolean) : names
+    const outlined = outlineSheets(meta, s.kp ? [s.kp] : names)
+    const plain = wanted.filter((name) => !outlined.includes(name))
+    const sheets = plain.length ? XLSX.read(bytes, { ...READ_OPTIONS, sheets: plain }).Sheets : {}
+    if (outlined.length) {
+      const styled = XLSX.read(bytes, { ...READ_OPTIONS, sheets: outlined, cellStyles: true }).Sheets
+      for (const name of outlined) {
+        if (!styled[name]?.['!rows']?.some((row) => row?.level > 0)) continue
+        styled[name]['!outline'] = { above: true }
+      }
+      Object.assign(sheets, styled)
+    }
+    return readBidWorkbook({ SheetNames: names, Sheets: sheets })
   } catch (e) {
     return { error: 'broken', message: String(e?.message || e), sheetNames: names }
   }
