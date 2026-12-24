@@ -1,6 +1,7 @@
 import PersonName from '../../PersonName'
 import SupplyPricingPanel from '../../supply/SupplyPricingPanel'
 import WorkPricingPanel from '../../pricing/WorkPricingPanel'
+import TenderDocumentsTab from '../../TenderDocumentsTab'
 import TenderFacts from '../TenderFacts'
 import { IconCalendar, IconFile, IconFlag } from '../../icons/ActionIcons'
 import { IconCoins, IconUser } from '../../icons/ToolbarIcons'
@@ -9,13 +10,30 @@ import { safeHttpUrl } from '../../../utils/tenderScreenModel'
 
 // Вкладка «Анализ расценок и ПЗ» (2.2) экрана тендера сотрудника. Разметка перенесена из TenderDetailPage; данные и права — у
 // страницы (props). Подвкладки: «План затрат» (карточка из cost_plan_*), «Работы» (расценка работ ВОР, WorkPricingPanel) и «Материалы»
-// (расценка снабжения): обе таблицы после первого открытия остаются смонтированными (keepAlive экрана).
+// (расценка снабжения): обе таблицы после первого открытия остаются смонтированными (keepAlive экрана). «Прочие документы» —
+// карточки документов тендера раздела analysis (миграция 20270412) для промежуточных расчётов, как «ТЗ» пакета; docs — те же
+// свойства, что у подвкладок пакета (version, onChange, sectionsSupported).
 // «Тендер на материалы» — строка архива вкладки (TenderArchive, строки считает модель).
 
 // План затрат — полоса сведений, как в шапке: статус-капсула, срок, ответственный, документ (плашка «ПЗ ↗»). Своего заголовка нет:
 // «План затрат» — уже подпись подвкладки. Без данных — «План затрат не заполнен».
 // costPlan — view.costPlan из tenderScreenModel (costPlanView).
-export default function TenderAnalysisSection({ sub, costPlan: cp }) {
+export default function TenderAnalysisSection({ sub, costPlan: cp, tenderId, canEdit, docs }) {
+  if (sub === 'docs') {
+    return (
+      <TenderDocumentsTab
+        key="analysis"
+        tenderId={tenderId}
+        canEdit={canEdit}
+        version={docs.version}
+        onChange={docs.onChange}
+        section="analysis"
+        includeFinal={false}
+        addLabel="Добавить документ"
+        sectionsSupported={docs.sectionsSupported}
+      />
+    )
+  }
   if (sub !== 'pz') return null
   const dash = <span className="tsc-muted">—</span>
   return (

@@ -100,7 +100,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.ctp-files').count(), 0, 'без заявки файлов нет')
 
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('[data-note="offer"]', { hasText: 'Заявка на рассмотрении' }).waitFor()
+      await page.locator('[data-note="offer"]', { hasText: 'Что дальше' }).waitFor()
       assert.equal((await calls(page, 'bid_request')).length, 1)
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
       // Решение 18.12.2026 (отмена решения 11.11.2026): файл ВОР — и в «Тендерном пакете» (скачивание), и в «Отправке КП».
@@ -420,8 +420,43 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  it('цены снабжения без разрешения: просьба скрыта (решение 24.12.2026 № 6)', async () => {
+    // Открыть «Отправку КП» № 857 и дождаться чтения разрешения и кадра после него — иначе «0 блоков» мог бы значить «ещё не дорисовано».
+    const openSupply = async (query) => {
+      const view = await open(query)
+      const { page } = view
+      await openTender(page, 857)
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => window.__supabaseStats.requests.some((r) => r.table === 'tender_bid_supply_access'))
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      return view
+    }
+    for (const status of ['none', 'requested', 'denied']) {
+      const { page, errors, close } = await openSupply(`&supply=${status}`)
+      try {
+        assert.equal(await page.locator('.bid-supply').count(), 0, status)
+        assert.equal(await page.getByRole('button', { name: /Попросить (разрешение|снова)/ }).count(), 0, status)
+        assert.equal(await page.locator('th', { hasText: 'Цена СУ-10' }).count(), 0, status)
+        assert.equal((await calls(page, 'bid_supply_request')).length, 0, status)
+        assert.equal((await calls(page, 'bid_supply_prices')).length, 0, status)
+        assert.deepEqual(errors, [], status)
+      } finally {
+        await close()
+      }
+    }
+    // Положительный контроль с тем же ожиданием: с включённой просьбой блок на месте.
+    const { page, errors, close } = await openSupply('&supply=requested&supplyRequest=1')
+    try {
+      await page.locator('.bid-supply.is-wait').waitFor({ timeout: 10000 })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('цены снабжения: попросить → ждёт отдела; разрешено — колонка «Цена СУ-10», взять для позиций без цены и заменить свою; цену пишет база', async () => {
-    let { page, errors, close } = await open('&supply=none')
+    let { page, errors, close } = await open('&supply=none&supplyRequest=1')
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
@@ -1249,6 +1284,47 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Сортировка работает и вместе с отбором: «Участвую» оставляет одну строку при любой сортировке.
       await page.getByRole('switch', { name: /Участвую/ }).click()
       assert.deepEqual(await registryOrder(page), ['905'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('реестр, меньше статусов (решение 24.12.2026 № 2): заявка на рассмотрении — «Участник», отклонённая — «Отклонена»; в сортировке заявка стоит вместе с участниками', async () => {
+    // Заявка «ООО Альфа» на открытый № 857 — на рассмотрении, на открытый № 911 (без приглашения) — отклонена.
+    const requests = () => {
+      let fdb
+      Object.defineProperty(window, '__fakeDb', {
+        configurable: true,
+        get() { return fdb },
+        set(v) {
+          fdb = v
+          v.tender_bid_requests.push(
+            { id: 'req-pending', tender_id: 't-open', counterparty_id: 'cp-alpha', status: 'pending', requested_at: '2026-10-20T10:00:00Z' },
+            { id: 'req-rejected', tender_id: 't-late', counterparty_id: 'cp-alpha', status: 'rejected', requested_at: '2026-10-20T10:00:00Z' },
+          )
+        },
+      })
+    }
+    const { page, errors, close } = await open('', undefined, { init: requests })
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      const chip = (num) => page.locator('table.tenders-registry tbody tr', { has: page.locator('td.tp-num', { hasText: String(num) }) })
+        .locator('td[data-label="Ваше участие"] .cab-chip')
+      assert.equal(await text(chip(857)), 'Участник')
+      assert.match(await chip(857).getAttribute('class'), /\bis-done\b/)
+      assert.equal(await text(chip(911)), 'Отклонена')
+      assert.match(await chip(911).getAttribute('class'), /\bis-off\b/)
+      assert.equal(await page.getByText(/рассмотрени/).count(), 0)
+
+      // 857 (заявка) и 905 (приглашение) — одна группа, внутри по номеру; отклонённый 911 — после них.
+      const th = (name) => page.locator('table.tenders-registry thead th', { hasText: name })
+      await th('№').click()
+      assert.deepEqual(await registryOrder(page), ['911', '905', '857'])
+      await th('Ваше участие').click()
+      assert.deepEqual(await registryOrder(page), ['857', '905', '911'])
+      await th('Ваше участие').click()
+      assert.deepEqual(await registryOrder(page), ['911', '857', '905'])
       assert.deepEqual(errors, [])
     } finally {
       await close()

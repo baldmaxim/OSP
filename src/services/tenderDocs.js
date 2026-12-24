@@ -37,9 +37,11 @@ function sortLinks(d) {
 // Ответ базы «столбца раздела нет» (миграция 20270314_tender_docs_section не применена): чтение — 42703, запись — PGRST204.
 export const isMissingSectionColumn = (err) => (err?.code === '42703' || err?.code === 'PGRST204')
   && /section/.test(String(err?.message || ''))
+// База не знает значения раздела (20270412 не применена, прежний портал): запись раздела «Прочие документы» анализа — отказ CHECK.
+export const isRejectedSection = (err) => err?.code === '23514' && /tender_docs_section_check/.test(String(err?.message || ''))
 
 // Карточки документов тендера (итоговая — первой), с ссылками и файлами.
-// opts.section: не задан — все карточки; 'tz' | 'schedule' | 'bsm' — карточки раздела; null — «Прочие» (section IS NULL; итоговая
+// opts.section: не задан — все карточки; 'tz' | 'schedule' | 'bsm' | 'analysis' — карточки раздела; null — «Прочие» (section IS NULL; итоговая
 // карточка раздела не имеет, поэтому она здесь). Без столбца раздела (миграции нет): для раздела — пусто и sectionsSupported: false,
 // для «Прочих» — все карточки (раздела у них нет). sectionsSupported: true — база отдала раздел, null — выборка без раздела.
 export async function loadTenderDocs(tenderId, { section } = {}) {

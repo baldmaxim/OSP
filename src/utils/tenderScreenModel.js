@@ -30,7 +30,10 @@ export const STAFF_TABS = [
   {
     key: 'anl',
     title: 'Анализ расценок и ПЗ',
-    subs: [{ key: 'pz', label: 'План затрат' }, { key: 'works', label: 'Работы' }, { key: 'mats', label: 'Материалы' }],
+    subs: [
+      { key: 'pz', label: 'План затрат' }, { key: 'works', label: 'Работы' }, { key: 'mats', label: 'Материалы' },
+      { key: 'docs', label: 'Прочие документы' },
+    ],
   },
   { key: 'kp', title: 'Сводные КП', subs: [] },
   { key: 'part', title: 'Участники', subs: [] },
@@ -38,15 +41,17 @@ export const STAFF_TABS = [
 
 // ── Разделы документов тендера (tender_docs.section, миграция 20270314) ──────────────────────────────
 
-// ТЗ, график и БСМ — подвкладки «Тендерного пакета»; остальные карточки (section = null) — «Прочие документы тендера» (2.3).
-// sub — ключ подвкладки в адресе (?sub=graph), key — значение в базе (schedule).
+// ТЗ, график и БСМ — подвкладки «Тендерного пакета», «Прочие документы» (analysis, миграция 20270412) — подвкладка «Анализа
+// расценок и ПЗ»; карточки без раздела (section = null) — «Прочие документы тендера» во вкладке «Сводные КП» (2.3).
+// sub — ключ подвкладки в адресе (?sub=graph), key — значение в базе (schedule), tab — вкладка этой подвкладки.
 export const DOC_SECTIONS = [
-  { key: 'tz', sub: 'tz', label: 'ТЗ' },
-  { key: 'schedule', sub: 'graph', label: 'График' },
-  { key: 'bsm', sub: 'bsm', label: 'БСМ' },
+  { key: 'tz', sub: 'tz', tab: 'pkg', label: 'ТЗ' },
+  { key: 'schedule', sub: 'graph', tab: 'pkg', label: 'График' },
+  { key: 'bsm', sub: 'bsm', tab: 'pkg', label: 'БСМ' },
+  { key: 'analysis', sub: 'docs', tab: 'anl', label: 'Прочие документы' },
 ]
 
-// Раздел документов по подвкладке: 'tz' | 'schedule' | 'bsm'; у остальных подвкладок — undefined.
+// Раздел документов по подвкладке: 'tz' | 'schedule' | 'bsm' | 'analysis'; у остальных подвкладок — undefined.
 export function docSectionOfSub(sub) {
   return DOC_SECTIONS.find((s) => s.sub === sub)?.key
 }
@@ -54,7 +59,7 @@ export function docSectionOfSub(sub) {
 // Сколько карточек в каждом разделе по лёгкой выборке tender_docs (id, section, is_final). Итоговая карточка раздела не имеет
 // (запрет в базе) и в «Прочих» считается, пока includeFinal (до «Завершен»: после него итоговый документ — отдельным блоком).
 export function docSectionCounts(rows, { includeFinal = true } = {}) {
-  const counts = { tz: 0, schedule: 0, bsm: 0, other: 0 }
+  const counts = { tz: 0, schedule: 0, bsm: 0, analysis: 0, other: 0 }
   for (const r of rows || []) {
     if (DOC_SECTIONS.some((s) => s.key === r?.section)) counts[r.section] += 1
     else if (includeFinal || !r?.is_final) counts.other += 1
@@ -202,7 +207,8 @@ const plain = (parts) => parts.map((p) => p.text).join('')
 
 // Сводки четырёх вкладок. Каждая — { text, parts }: text — одной строкой (подсказка, тесты), parts — куски для вёрстки
 // (число жирным, отказы красным). Сводки считаются без обращений к серверу из того, что страница уже загрузила.
-// docSections — { tz, schedule, bsm }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела.
+// docSections — { tz, schedule, bsm, … }: сколько карточек в разделе; слова «ТЗ», «График», «БСМ» — только при документах раздела и
+// только у разделов пакета (tab 'pkg').
 // Файл ВОР (вложение) и позиции ВОР (строки состава) — разные вещи: vorFilesCount — число файлов ВОР, estimateCount — позиций. Известны
 // оба — «ВОР: файлов N · позиций M» (файл загружен, а позиций 0 — видно сразу, а не «ВОР 0 поз.»); число файлов ещё не прочитано
 // (null) — «ВОР: позиций M», файлов не называем.
@@ -215,7 +221,7 @@ export function tabSummaries({
   const pkg = [seg(vor), seg(' · '), seg(`РД ${rdCount}`)]
   if (live?.live > 0) pkg.push(seg(' · '), seg(`живых ${live.live}`), seg(' · '), seg(`требуют внимания ${live.attention}`, { bad: live.attention > 0 }))
   for (const section of DOC_SECTIONS) {
-    if (docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
+    if (section.tab === 'pkg' && docSections[section.key] > 0) pkg.push(seg(' · '), seg(section.label))
   }
   const anl = [seg(`ПЗ: ${costPlanText || 'не начат'}`)]
   const kp = [seg(`КП ${kpCount}`), seg(' · '), seg(hasSummaryLink ? 'сводная есть' : 'сводной нет')]

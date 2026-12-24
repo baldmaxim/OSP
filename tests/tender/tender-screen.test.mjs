@@ -538,10 +538,12 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="works"]').waitFor({ timeout: 5000 })
       await page.keyboard.press('ArrowRight')
       await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="mats"]').waitFor({ timeout: 5000 })
+      await page.keyboard.press('ArrowRight')
+      await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="docs"]').waitFor({ timeout: 5000 })
       await page.keyboard.press('Home')
       await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="pz"]').waitFor({ timeout: 5000 })
       await page.keyboard.press('End')
-      await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="mats"]').waitFor({ timeout: 5000 })
+      await page.locator('.tsc-seg .btn-view-toggle.active[data-sub="docs"]').waitFor({ timeout: 5000 })
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -806,7 +808,11 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       const form = await fillDocForm(page, 'Бюджет строительных материалов')
       const field = form.getByLabel('Раздел')
       assert.equal(await field.inputValue(), 'bsm', 'раздел — подвкладки')
-      assert.deepEqual(await field.locator('option').allInnerTexts(), ['ТЗ', 'График', 'БСМ', 'Прочие'])
+      assert.deepEqual(await field.locator('optgroup').evaluateAll((els) => els.map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)])), [
+        ['Тендерный пакет', ['ТЗ', 'График', 'БСМ']],
+        ['Анализ расценок и ПЗ', ['Прочие документы']],
+        ['Сводные КП', ['Прочие документы тендера']],
+      ])
       await form.getByRole('button', { name: 'Сохранить' }).click()
       await form.waitFor({ state: 'detached' })
       await page.locator('.tender-docs-tab .gd-title-text', { hasText: 'Бюджет строительных материалов' }).waitFor()
@@ -943,6 +949,98 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
+  it('«Анализ расценок и ПЗ» → «Прочие документы»: карточки раздела analysis — добавить со ссылкой и файлом, изменить, удалить; сводка пакета и «Прочие документы тендера» не меняются', async () => {
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=anl&sub=docs')
+    try {
+      const subs = async () => (await page.locator('.tsc-seg [role="tab"]').allInnerTexts()).map(text)
+      await page.locator('.tender-docs-tab .tsc-empty').waitFor()
+      assert.deepEqual((await subs()).map((s) => s.replace(/ \d+$/, '')), ['План затрат', 'Работы', 'Материалы', 'Прочие документы'])
+      assert.equal((await subs()).at(-1), 'Прочие документы', 'у пустого раздела счётчика нет')
+      assert.equal(await page.locator('.tsc-seg .btn-view-toggle.active').getAttribute('data-sub'), 'docs', 'прямая ссылка')
+      assert.equal(text(await page.locator('.tender-docs-tab .tsc-empty').innerText()), 'Документов нет')
+
+      await page.getByRole('button', { name: '+ Добавить документ' }).click()
+      const form = await fillDocForm(page, 'Промежуточный расчёт')
+      assert.equal(await form.getByLabel('Раздел').inputValue(), 'analysis', 'раздел — подвкладки')
+      await form.locator('input[type="file"]').setInputFiles({ name: 'Расчёт.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.waitFor({ state: 'detached' })
+      const row = page.locator('.tender-docs-tab tbody tr', { hasText: 'Промежуточный расчёт' })
+      await row.waitFor()
+      await row.locator('button.gd-material-file', { hasText: 'Расчёт.pdf' }).waitFor()
+      const saved = (await fakeRows(page, 'tender_docs')).find((d) => d.title === 'Промежуточный расчёт')
+      assert.equal(saved.section, 'analysis')
+      assert.equal(saved.tender_id, 'tender-1')
+      await page.waitForFunction(() => document.querySelector('.tsc-seg [data-sub="docs"]').textContent.includes('1'))
+      assert.equal((await subs()).at(-1), 'Прочие документы 1')
+      await page.getByRole('tab', { name: /^Тендерный пакет ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ · График$/ }).waitFor()
+
+      await row.getByRole('button', { name: 'Редактировать документ' }).click()
+      const edit = page.locator('.gd-modal')
+      await edit.getByLabel('Наименование документа').fill('Расчёт монолита')
+      await edit.getByRole('button', { name: 'Сохранить' }).click()
+      await edit.waitFor({ state: 'detached' })
+      const renamed = page.locator('.tender-docs-tab tbody tr', { hasText: 'Расчёт монолита' })
+      await renamed.waitFor()
+
+      await card(page, 'Сводные КП').click()
+      assert.equal(text(await page.locator('details.tsc-other summary').innerText()), 'Прочие документы тендера 1', 'карточка анализа туда не попала')
+      await card(page, 'Анализ расценок').click()
+      await page.getByRole('tab', { name: /^Прочие документы/ }).click()
+      await renamed.getByRole('button', { name: 'Удалить' }).click()
+      await page.locator('.tender-docs-tab .tsc-empty', { hasText: 'Документов нет' }).waitFor()
+      assert.equal((await fakeRows(page, 'tender_docs')).some((d) => d.section === 'analysis'), false)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  // База без 20270412 (прежний портал): столбец есть, значения analysis нет — запись отвечает нарушением CHECK.
+  const sectionValueRefused = () => {
+    window.__fakeHold = ({ table, op }) => (table === 'tender_docs' && (op === 'insert' || op === 'update')
+      ? { error: { code: '23514', message: 'new row for relation "tender_docs" violates check constraint "tender_docs_section_check"' } }
+      : {})
+  }
+  const ANALYSIS_REFUSED = 'Раздел «Прочие документы» появится после обновления базы — документ не сохранён.'
+
+  it('без 20270412 (23514): в форме понятный текст, карточка не создаётся, подвкладка переходит в подсказку без кнопки; перенос из «Сводных КП» — тот же текст, карточка на месте', async () => {
+    {
+      const { page, errors, close } = await open('', '/tenders/tender-1?tab=anl&sub=docs', { init: sectionValueRefused })
+      try {
+        await page.getByRole('button', { name: '+ Добавить документ' }).click()
+        const form = await fillDocForm(page, 'Промежуточный расчёт')
+        await form.getByRole('button', { name: 'Сохранить' }).click()
+        await form.getByText(ANALYSIS_REFUSED).waitFor()
+        assert.equal(await form.getByText(/Не удалось сохранить документ/).count(), 0, 'сырой ошибки нет')
+        assert.equal((await fakeRows(page, 'tender_docs')).some((d) => d.title === 'Промежуточный расчёт'), false, 'карточка не создана')
+        await page.locator('.tender-docs-tab > .tsc-empty', { hasText: 'Разделы документов появятся после обновления базы' }).waitFor()
+        assert.equal(await page.getByRole('button', { name: '+ Добавить документ' }).count(), 0)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+    const { page, errors, close } = await open('', '/tenders/tender-1?tab=kp', { init: sectionValueRefused })
+    try {
+      const other = page.locator('details.tsc-other')
+      await other.locator('summary').click()
+      const row = other.locator('.tender-docs-tab tbody tr', { hasText: 'Сводка по тендеру' })
+      await row.getByRole('button', { name: 'Редактировать документ' }).click()
+      const form = page.locator('.gd-modal')
+      await form.getByLabel('Раздел').selectOption('analysis')
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.getByText(ANALYSIS_REFUSED).waitFor()
+      assert.equal((await fakeRows(page, 'tender_docs')).find((d) => d.id === 'td-1').section, null, 'раздел не менялся')
+      await form.getByRole('button', { name: 'Отмена' }).click()
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await other.locator('.gd-title-text', { hasText: 'Сводка по тендеру' }).count(), 1, 'карточка на месте')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('без столбца раздела (миграция не применена): подвкладки ТЗ / График / БСМ — подсказка без кнопок, «Прочие» — все карточки, сводка без слов, ошибок нет', async () => {
     const { page, errors, close } = await open('screenNoSection=1', '/tenders/tender-1?tab=pkg&sub=tz')
     try {
@@ -956,6 +1054,12 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         assert.equal(await page.locator('.tender-docs-tab button').count(), 0, `${sub}: кнопок добавления нет`)
         assert.equal(await page.locator('.tender-docs-tab table').count(), 0)
       }
+      // «Прочие документы» анализа — та же подсказка без кнопок.
+      await card(page, 'Анализ расценок').click()
+      await page.getByRole('tab', { name: /^Прочие документы/ }).click()
+      await page.locator('.tender-docs-tab .tsc-empty').waitFor()
+      assert.equal(text(await page.locator('.tender-docs-tab').innerText()), 'Разделы документов появятся после обновления базы', 'docs')
+      assert.equal(await page.locator('.tender-docs-tab button').count(), 0)
       // Одна лёгкая выборка при открытии (с откатом на прежние столбцы); раздельных запросов с разделом не было.
       const docsSelects = await selects(page, 'tender_docs')
       assert.deepEqual(docsSelects.map((r) => Boolean(r.missing)), [true, false], 'выборка с разделом отвечена 42703, затем прежняя')
@@ -2086,8 +2190,8 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('canEdit=0: в ТЗ, Графике, БСМ и «Прочих» нет кнопок добавления, редактирования и удаления; карточки и «Документов нет» видны', async () => {
-    const { page, errors, close } = await open('canEdit=0&screenFinal=1', '/tenders/tender-1?tab=pkg&sub=tz')
+  it('canEdit=0: в ТЗ, Графике, БСМ, «Прочих» и «Прочих документах» анализа нет кнопок добавления, редактирования и удаления; карточки и «Документов нет» видны', async () => {
+    const { page, errors, close } = await open('canEdit=0&screenFinal=1&screenAnlDocs=1', '/tenders/tender-1?tab=pkg&sub=tz')
     try {
       await page.locator('.tender-docs-tab tbody tr').first().waitFor()
       assert.equal(await page.getByRole('button', { name: /Добавить/ }).count(), 0, 'нет «Добавить ТЗ»')
@@ -2104,6 +2208,10 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await other.locator('.tender-docs-tab tbody tr').first().waitFor()
       assert.equal(await other.getByRole('button', { name: /Добавить|Редактировать|Удалить/ }).count(), 0)
       assert.equal(await page.locator('.tender-docs-tab select, .gd-modal').count(), 0)
+      await card(page, 'Анализ расценок').click()
+      await page.getByRole('tab', { name: /^Прочие документы/ }).click()
+      await page.locator('.tender-docs-tab tbody tr', { hasText: 'Промежуточный расчёт монолита' }).waitFor()
+      assert.equal(await page.locator('.tender-docs-tab').getByRole('button', { name: /Добавить|Редактировать|Удалить/ }).count(), 0)
       await card(page, 'Тендерный пакет').click()
       await page.getByRole('tab', { name: /^ВОР/ }).click()
       await page.locator('.estimate-table').waitFor()
@@ -2430,6 +2538,23 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await other.page.locator('.participants-section').count(), 0)
     } finally {
       await other.close()
+    }
+  })
+
+  it('телефон 390: четыре подвкладки «Анализа» в одну строку, «Прочие документы» видны после прокрутки, без лишней ширины', async () => {
+    const { page, errors, close } = await open('shell=1&screenAnlDocs=1', '/tenders/tender-1?tab=anl&sub=docs', { width: 390, height: 844 })
+    try {
+      await page.locator('.tender-docs-tab tbody tr').first().waitFor()
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390))
+      const tabs = page.locator('.tsc-seg [role="tab"]')
+      assert.equal(await tabs.count(), 4)
+      assert.equal(new Set(await tabs.evaluateAll((els) => els.map((el) => el.offsetTop))).size, 1, 'одна строка')
+      await tabs.last().scrollIntoViewIfNeeded()
+      const box = await tabs.last().boundingBox()
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 + 0.5, JSON.stringify(box))
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
     }
   })
 

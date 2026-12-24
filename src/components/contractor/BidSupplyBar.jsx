@@ -2,6 +2,8 @@
 // своей, но только после того, как отдел это разрешил. Состояние разрешения — строка tender_bid_supply_access своей организации
 // (миграция 20270301); нет таблицы — блока нет. С 25.11.2026 (миграция 20270303) инженер открывает цены по позициям: withPrice —
 // сколько позиций открыто (цены других база не отдаёт).
+// Просьба разрешить (нет строки, «отправлена», «отказано») временно скрыта — supplyRequestUi.js, решение 24.12.2026 № 6.
+import { SUPPLY_REQUEST_UI } from './supplyRequestUi'
 
 const dateOf = (v) => {
   if (!v) return ''
@@ -12,9 +14,12 @@ const DAY = 24 * 60 * 60 * 1000
 
 export default function BidSupplyBar({
   access, canEdit, withPrice, missing, differ, withDocs = 0, busy, message, error, onRequest, onRefresh, onTakeMissing, onTakeAll,
+  requestEnabled = SUPPLY_REQUEST_UI,
 }) {
   if (access === undefined) return null
   const status = access?.status || null
+  // Просьба скрыта (supplyRequestUi.js, решение 24.12.2026 № 6): без разрешения блока нет.
+  if (!requestEnabled && status !== 'granted') return null
   const canAskAgain = status === 'denied' && (!access.decided_at || Date.now() - new Date(access.decided_at).getTime() > DAY)
   let tone = ''
   let body
