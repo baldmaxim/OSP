@@ -10,6 +10,16 @@
 // заявка не отклонена). Другого файла тендера (пакет, РД) и файла чужого тендера этот маршрут не отдаёт. Функции нет в списке
 // шлюза: браузер вызвать её не может, ключ файла наружу не выходит.
 //
+// «Шаблон договора подряда» в тендерном пакете (миграция 20270414, решения владельца 2026-12-24) — тот же порядок:
+//
+//   POST /api/fn/bid-contract-template { tender_id, meta? } → meta: { file_name, size_bytes } (строка списка, без ссылки);
+//                                                             иначе { presigned_url, expires_in, file_name }
+//
+// Файл один на все тендеры (его прикрепляет администратор), а таблицы section_templates и строки s3_documents подрядчику закрыты.
+// Кому и по какому тендеру его можно, решает функция базы bid_contract_template под входом вошедшего (только тендер на работы, доступ —
+// как у файлов пакета); ключ файла наружу не выходит, в списке шлюза функции нет. Нет файла, доступа или функции (база раньше
+// миграции) — 404 «Шаблона нет».
+//
 // 2. Свой ВОР подрядчика с расценками (миграция 20270113, решение пользователя 11.11.2026). С 24.11.2026 расценка — на сайте, страница
 //    этот путь не вызывает; 25.11.2026 загрузка закрыта (upload и confirm — 410): принятый файл не сверялся с тем, что лежит в
 //    хранилище. Ранее загруженные файлы по-прежнему скачиваются и убираются.
@@ -33,6 +43,7 @@ import { attachmentDisposition, DOWNLOAD_TTL_SEC } from './s3Presign.js'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const NOT_FOUND = 'Файл недоступен: приём предложений закрыт или заявка не подана'
+const NO_TEMPLATE = 'Шаблона нет'
 const UPLOAD_CLOSED = { error: 'Загрузка своего ВОР закрыта: расценка — на сайте', code: 'OSP_BID_FILE_UPLOAD_CLOSED' }
 const RATE = { limiter: 'presignRate', deny: 'Слишком много запросов к файлам — подождите минуту' }
 
@@ -71,6 +82,29 @@ export function registerBidFiles(app, { config, getS3, isReadOnly = () => false 
     }
     const row = Array.isArray(data) ? data[0] : data
     if (!row?.s3_key) return reply.code(404).send({ error: NOT_FOUND })
+    const url = await getSignedUrl(getS3(), new GetObjectCommand({
+      Bucket: config.s3.bucket,
+      Key: row.s3_key,
+      ResponseContentDisposition: attachmentDisposition(row.file_name),
+    }), { expiresIn: DOWNLOAD_TTL_SEC })
+    return { presigned_url: url, expires_in: DOWNLOAD_TTL_SEC, file_name: row.file_name }
+  } })
+
+  app.route({ method: 'POST', url: '/api/fn/bid-contract-template', config: {
+    access: access.user({ require: 'contractor', deny: 'Шаблон договора — только для подрядчика', rate: RATE }),
+    body: z.object({ tender_id: z.string().regex(UUID), meta: z.boolean().optional() }),
+  }, handler: async (request, reply) => {
+    const { data, error } = await request.auth.supabase.rpc('bid_contract_template', { p_tender: request.body.tender_id })
+    if (error) {
+      if (error.code === '42501') return reply.code(403).send({ error: 'Шаблон договора — только для подрядчика' })
+      if (error.code === '42883' || error.code === 'PGRST202') return reply.code(404).send({ error: NO_TEMPLATE })
+      request.log.error({ code: error.code, msg: String(error.message || '').slice(0, 200) }, 'bid_contract_template')
+      return reply.code(500).send({ error: 'Не удалось получить шаблон договора' })
+    }
+    const row = Array.isArray(data) ? data[0] : data
+    if (!row?.s3_key) return reply.code(404).send({ error: NO_TEMPLATE })
+    // meta — только подпись строки в пакете: ссылка на файл не подписывается.
+    if (request.body.meta === true) return { file_name: row.file_name, size_bytes: Number(row.size_bytes) || 0 }
     const url = await getSignedUrl(getS3(), new GetObjectCommand({
       Bucket: config.s3.bucket,
       Key: row.s3_key,

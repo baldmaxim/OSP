@@ -3,7 +3,7 @@
 // С флагом ospApiFilesV2 — через свой API osp-api с ключом операции (src/api/ospFiles.js): повтор не
 // создаёт второй документ, удаление — сначала строка, затем объект. Путь выбирается один раз, в начале
 // операции; без флага всё как прежде.
-import { db, auth, invokeFunction, filesViaOspApi, ospFiles, requestBidVorFile, putToStorage } from '../api'
+import { db, auth, invokeFunction, filesViaOspApi, ospFiles, requestBidVorFile, putToStorage, requestContractTemplate } from '../api'
 import { chunkList } from '../utils/inChunks'
 import { generateUUID } from '../utils/uuid'
 
@@ -42,6 +42,30 @@ export async function requestVorFileUrl(fileId) {
 // Байты файла ВОР по id — для «Скачать все ВОР» у учётки с регистрации (ключа файла у неё нет; доступ проверяет тот же маршрут).
 export async function fetchVorFileBytes(fileId) {
   const { presigned_url } = await requestVorFileUrl(fileId)
+  const res = await fetch(presigned_url)
+  if (!res.ok) throw new Error(res.status === 404 ? 'файла нет в хранилище' : `хранилище ответило ${res.status}`)
+  return new Uint8Array(await res.arrayBuffer())
+}
+
+// «Шаблон договора подряда» в пакете тендера (миграция 20270414). Имя и размер для строки списка → { file_name, size_bytes } или
+// null: шаблона нет, доступа нет или сервер без этого маршрута (прежний портал) — строки шаблона тогда нет, это не ошибка экрана.
+export async function fetchContractTemplateInfo(tenderId) {
+  try {
+    const data = await unwrapFunction(await requestContractTemplate(tenderId, true))
+    return data?.file_name ? data : null
+  } catch (e) {
+    if (e.message !== 'Шаблона нет') console.warn('Шаблон договора подряда:', e.message)
+    return null
+  }
+}
+
+export async function requestContractTemplateUrl(tenderId) {
+  return unwrapFunction(await requestContractTemplate(tenderId))
+}
+
+// Байты шаблона — для «Скачать все документы» в пакете.
+export async function fetchContractTemplateBytes(tenderId) {
+  const { presigned_url } = await requestContractTemplateUrl(tenderId)
   const res = await fetch(presigned_url)
   if (!res.ok) throw new Error(res.status === 404 ? 'файла нет в хранилище' : `хранилище ответило ${res.status}`)
   return new Uint8Array(await res.arrayBuffer())

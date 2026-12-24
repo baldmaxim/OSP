@@ -843,6 +843,17 @@
   },
   {
     "method": "POST",
+    "url": "/api/fn/bid-contract-template",
+    "kind": "user",
+    "require": "contractor",
+    "reason": null,
+    "body": [
+      "meta",
+      "tender_id"
+    ]
+  },
+  {
+    "method": "POST",
     "url": "/api/fn/bid-file",
     "kind": "user",
     "require": "contractor",
