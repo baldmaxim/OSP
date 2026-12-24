@@ -20,7 +20,7 @@ import '../components/ParticipantsTable.css'
 import VorDocsModal from '../components/VorDocsModal'
 import { IconPencil, IconHistory, IconCalendar, IconComment, IconFileCheck, IconUsers } from '../components/icons/ActionIcons'
 import { IconCoins, IconCompare, IconDocsStack, IconFileText, IconFolder } from '../components/icons/ToolbarIcons'
-import { IconCalculator, IconHardHat, IconPackage } from '../components/icons/TenderHubIcons'
+import { IconCalculator, IconDocument, IconHardHat, IconPackage } from '../components/icons/TenderHubIcons'
 import { IconFileSpreadsheet } from '../components/icons/BsmIcons'
 import { isMainConstructionTender, tenderNotesAccess } from '../utils/tenderNotesAccess'
 import { TenderRestartHeaderMark } from '../components/TenderRestartMark'
@@ -73,6 +73,7 @@ const SUB_ICONS = {
   pz: <IconCoins size={15} />,
   works: <IconHardHat size={15} />,
   mats: <IconPackage size={15} />,
+  docs: <IconDocument size={15} />,
 }
 
 // Подписи статусов участника тендера — для истории и отчёта «Работа инженеров»
@@ -1737,7 +1738,8 @@ function TenderDetailPage() {
   // Вид экрана — из модели (путь, сведения, отсчёт до окончания тендера, строки архива).
   const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total, canEditPackage: canEditTenders })
   // Карточки документов по разделам (одна лёгкая выборка при открытии): слова «ТЗ · График · БСМ» в сводке пакета, счётчики
-  // подвкладок и «Прочие документы тендера (N)». Итоговая карточка до «Завершен» считается в «Прочих», после — нет.
+  // подвкладок (пакета и «Прочие документы» анализа) и «Прочие документы тендера (N)». Итоговая карточка до «Завершен» считается
+  // в «Прочих», после — нет.
   const tenderCompleted = tender.status === 'Завершен'
   const docCounts = docSectionCounts(tenderDocsBrief, { includeFinal: !tenderCompleted })
   const summaries = tabSummaries({
@@ -1755,7 +1757,7 @@ function TenderDetailPage() {
   const worksShown = activeTab === 'anl' && activeSub === 'works'
   const subCounts = {
     pkg: { vor: estimateItems.length, rd: vorRdCounts.rd, tz: docCounts.tz, graph: docCounts.schedule, bsm: docCounts.bsm },
-    anl: { works: vorWorksCount, mats: supplyPositions ?? vorMaterialsCount },
+    anl: { works: vorWorksCount, mats: supplyPositions ?? vorMaterialsCount, docs: docCounts.analysis },
   }
 
   // История — окном: при первом открытии грузится, после действий страницы перечитывается, если окно уже открывалось.
@@ -1819,7 +1821,7 @@ function TenderDetailPage() {
         docs={docsProps}
       />
     ),
-    anl: (sub) => <TenderAnalysisSection sub={sub} costPlan={view.costPlan} />,
+    anl: (sub) => <TenderAnalysisSection sub={sub} costPlan={view.costPlan} tenderId={tenderId} canEdit={canEditTenders} docs={docsProps} />,
     kp: () => (
       <TenderProposalsSection
         tenderId={tenderId}

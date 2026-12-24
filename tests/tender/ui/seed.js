@@ -2041,7 +2041,8 @@ if (params.get('sharedLetter') === '1') {
 //   screenFinal=1 — у tender-1 есть итоговая карточка документов с файлом; screenFinal=2 — с двумя файлами;
 //   screenDone=1 — tender-1 «Завершен» (у него есть ВОР: в строке «Сравнение КП» видны и «Итоговый документ», и «+ Загрузить КП»);
 //   screenSummary=<значение> — у tender-1 уже есть «ссылка на сводную КП» (прежнее значение реестра: путь, текст);
-//   screenNoSection=1 — столбца tender_docs.section нет (миграция не применена).
+//   screenNoSection=1 — столбца tender_docs.section нет (миграция не применена);
+//   screenAnlDocs=1 — у tender-1 есть карточка «Прочие документы» анализа (section = 'analysis').
 if (params.get('screen') === '1') {
   const fdb = window.__fakeDb
   const moscowDay = (shift) => {
@@ -2117,6 +2118,12 @@ if (params.get('screen') === '1') {
         s3_key: 'tenders/td-final-1/protokol-2.pdf', created_at: '2026-09-06T09:00:00Z', uploaded_by_name: 'Архипов А. М.', size_bytes: 1200, mime_type: null,
       })
     }
+  }
+  if (params.get('screenAnlDocs') === '1') {
+    fdb.tender_docs.push(card('td-anl', 'tender-1', 'Промежуточный расчёт монолита', {
+      section: 'analysis', created_at: '2026-09-06T09:00:00Z',
+      tender_doc_links: [{ id: 'tdl-anl', tender_doc_id: 'td-anl', title: 'Расчёт', url: 'https://example.invalid/calc', sort_order: 0 }],
+    }))
   }
   if (params.get('screenDone') === '1') t1.status = 'Завершен'
   if (params.get('screenSummary')) t1.summary_proposal_link = params.get('screenSummary')

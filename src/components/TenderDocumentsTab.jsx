@@ -4,8 +4,8 @@ import { useRole } from '../contexts/RoleContext'
 import { uploadFile, deleteDocument } from '../services/s3'
 import { downloadS3File } from './FileDownload'
 import { releaseTransformFor } from '../utils/estimatReleaseView'
-import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn } from '../services/tenderDocs'
-import { DOC_SECTIONS } from '../utils/tenderScreenModel'
+import { loadTenderDocs, deleteTenderDoc, isMissingSectionColumn, isRejectedSection } from '../services/tenderDocs'
+import { DOC_SECTIONS, STAFF_TABS } from '../utils/tenderScreenModel'
 import { CONCEPT_SIGNED_CATEGORY, CONCEPT_TEMPLATE_CATEGORY, isConceptCard, isConceptTitle } from '../utils/tenderConceptAgreement'
 import AutoGrowTextarea from './AutoGrowTextarea'
 import PaperclipIcon from './icons/PaperclipIcon'
@@ -18,13 +18,16 @@ import './TenderDocumentsTab.css'
 // из окошка «Итоговый документ» (TenderFinalDocBlock), обе точки работают с одной записью.
 //
 // Экран тендера (08.12.2026): карточки делятся на разделы (tender_docs.section, миграция 20270314) — подвкладки «Тендерного пакета»
-// «ТЗ», «График», «БСМ» и «Прочие документы тендера» во вкладке «Сводные КП».
-//   section — 'tz' | 'schedule' | 'bsm': карточки раздела; null: «Прочие» (section IS NULL); не задан: все карточки;
+// «ТЗ», «График», «БСМ», «Прочие документы» (analysis, миграция 20270412) — подвкладка «Анализа расценок и ПЗ», «Прочие документы
+// тендера» — во вкладке «Сводные КП».
+//   section — 'tz' | 'schedule' | 'bsm' | 'analysis': карточки раздела; null: «Прочие» (section IS NULL); не задан: все карточки;
 //   includeFinal — показывать итоговую карточку (до «Завершен»; после него итоговый документ — кнопкой в строке «Сравнение КП»);
 //   addLabel — подпись кнопки добавления («Добавить ТЗ»); новая карточка создаётся в разделе подвкладки, в форме раздел меняется
 //   (у итоговой карточки поля нет: база не даёт — CHECK (NOT is_final OR section IS NULL));
 //   sectionsSupported — false: страница уже знает, что столбца раздела нет (миграция не применена): разделы показывают подсказку
 //   без кнопок добавления, «Прочие» — все карточки; не задан — вкладка узнаёт сама по ответу базы (42703).
+// Значение раздела, которого база не знает (analysis без 20270412), читается пустым списком, а запись отвечает 23514: понятный
+// текст в форме, карточка не создаётся, подвкладка показывает подсказку без кнопки.
 
 const MATERIALS_PREVIEW = 4
 const MAX_FILE_SIZE_MB = 50
@@ -90,6 +93,11 @@ const TrashIcon = () => (
 // База не знает раздела (миграция 20270314 не применена или кэш схемы PostgREST ещё старый): запись в раздел невозможна. Без раздела не
 // пишем — иначе карточка тихо ушла бы в «Прочие».
 const SECTION_MISSING_MESSAGE = 'Разделы документов появятся после обновления базы — документ не сохранён.'
+const sectionRefusedText = (label) => `Раздел «${label}» появится после обновления базы — документ не сохранён.`
+
+// Поле «Раздел»: варианты группами по вкладкам, чтобы «Прочие документы» анализа и «Прочие документы тендера» не путались.
+const tabTitle = (key) => STAFF_TABS.find((tab) => tab.key === key).title
+const SECTION_GROUPS = ['pkg', 'anl'].map((tab) => ({ tab, label: tabTitle(tab), sections: DOC_SECTIONS.filter((s) => s.tab === tab) }))
 
 const EMPTY_FORM = { title: '', description: '', links: [], newFiles: [], section: '' }
 
@@ -104,6 +112,8 @@ export default function TenderDocumentsTab({
   // Столбца раздела в базе нет: подсказка вместо раздела, «Прочие» — все карточки, поля «Раздел» в форме нет.
   const [sectionsMissing, setSectionsMissing] = useState(sectionsSupported === false)
   useEffect(() => { if (sectionsSupported === false) setSectionsMissing(true) }, [sectionsSupported])
+  // База отказала в записи раздела этой подвкладки (23514): дальше — подсказка вместо списка и кнопки.
+  const [ownRefused, setOwnRefused] = useState(false)
   const [expanded, setExpanded] = useState(() => new Set())
 
   const [showModal, setShowModal] = useState(false)
@@ -302,6 +312,10 @@ export default function TenderDocumentsTab({
         // 42703 / PGRST204 на записи раздела: запись не прошла целиком (раздел пишется первой операцией), повтора без раздела нет.
         setSectionsMissing(true)
         setFormError(SECTION_MISSING_MESSAGE)
+      } else if (isRejectedSection(err)) {
+        // 23514 на записи раздела: insert и update несут раздел в первой операции — не записано ничего, повтора без раздела нет.
+        setFormError(sectionRefusedText(DOC_SECTIONS.find((s) => s.key === form.section)?.label || form.section))
+        if (form.section === section) setOwnRefused(true)
       } else {
         setFormError('Не удалось сохранить документ: ' + err.message)
       }
@@ -353,7 +367,7 @@ export default function TenderDocumentsTab({
   // Поле «Раздел» в форме: только когда база знает раздел; у итоговой карточки его нет (база не даёт перенести её в раздел).
   const sectionField = section !== undefined && !sectionsMissing && !editing?.is_final
   const colCount = canEdit ? 6 : 5
-  const sectionMissingHere = typeof section === 'string' && sectionsMissing
+  const sectionMissingHere = typeof section === 'string' && (sectionsMissing || ownRefused)
 
   return (
     <div className="tender-docs-tab">
@@ -483,8 +497,14 @@ export default function TenderDocumentsTab({
                     <div className="gd-form-group">
                       <label htmlFor="tdoc-section">Раздел</label>
                       <select id="tdoc-section" className="gd-select" value={form.section} onChange={(e) => setForm((f) => ({ ...f, section: e.target.value }))}>
-                        {DOC_SECTIONS.map((sec) => <option key={sec.key} value={sec.key}>{sec.label}</option>)}
-                        <option value="">Прочие</option>
+                        {SECTION_GROUPS.map((group) => (
+                          <optgroup key={group.tab} label={group.label}>
+                            {group.sections.map((sec) => <option key={sec.key} value={sec.key}>{sec.label}</option>)}
+                          </optgroup>
+                        ))}
+                        <optgroup label={tabTitle('kp')}>
+                          <option value="">Прочие документы тендера</option>
+                        </optgroup>
                       </select>
                     </div>
                   )}

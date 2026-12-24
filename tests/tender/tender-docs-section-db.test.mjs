@@ -5,6 +5,8 @@
 // а не ошибка, после — все OK; повтор безопасен; откат убирает столбец, карточки остаются («Прочие»), миграция ложится снова.
 // Вариант Яндекса — тем же слепком с заготовкой закрытой схемы базы Яндекса (osp_private, osp_meta, правила tender_docs как после
 // загрузки): .check.sql миграции — все OK. Настоящий migrate.sh на копии прода здесь не запускается (копии нет в репозитории).
+// 20270412_tender_docs_section_analysis (только Яндекс) — в том же стенде: значение 'analysis' («Прочие документы» анализа),
+// проверка до и после, откат отказывает при карточках analysis и ничего не меняет.
 // Нужны Docker и psql. Люди, тендеры и названия вымышлены.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -19,6 +21,11 @@ const YANDEX = file('migration', 'yandex', `${NAME}.sql`)
 const YANDEX_CHECK = file('migration', 'yandex', `${NAME}.check.sql`)
 const CHECK = file('migration', 'backup', 'checks', `${NAME}.sql`)
 const ROLLBACK = file('migration', 'rollback', `${NAME}_rollback.sql`)
+const ANL = '20270412_tender_docs_section_analysis'
+const ANL_YANDEX = file('migration', 'yandex', `${ANL}.sql`)
+const ANL_YANDEX_CHECK = file('migration', 'yandex', `${ANL}.check.sql`)
+const ANL_CHECK = file('migration', 'backup', 'checks', `${ANL}.sql`)
+const ANL_ROLLBACK = file('migration', 'rollback', `${ANL}_rollback.sql`)
 const read = (p) => fs.readFileSync(p, 'utf8')
 const stripComments = (text) => text.replace(/--.*$/gm, '')
 const skip = skipReason()
@@ -49,6 +56,24 @@ const card = (tender, title, section = null, final = false) =>
 const OLD_CARDS = `insert into public.tender_docs (tender_id, title, is_final) values
   ('${T1}', 'Старая карточка', false), ('${T1}', 'Итог до миграции', true)`
 const sectionOf = (title) => `select coalesce(section, '—') from public.tender_docs where title = '${title}'`
+
+// Слепок прода с заготовкой закрытой схемы базы Яндекса: правила tender_docs как после загрузки копии.
+function startYandexStand() {
+  const db = startSnapshot()
+  for (const m of appliedAfter()) psqlAt(db.port, null, { file: file('supabase', 'migrations', m) })
+  // Заготовка базы Яндекса: закрытая схема и правила tender_docs, как после загрузки копии (FORCE RLS + пропуск служебных операций).
+  psqlAt(db.port, `
+    CREATE SCHEMA IF NOT EXISTS osp_private;
+    CREATE SCHEMA IF NOT EXISTS osp_meta;
+    CREATE TABLE IF NOT EXISTS osp_meta.policy_roles (schema_name text NOT NULL, table_name text NOT NULL, policy_name text NOT NULL, roles text[] NOT NULL,
+      PRIMARY KEY (schema_name, table_name, policy_name));
+    CREATE OR REPLACE FUNCTION osp_private.bypass() RETURNS boolean LANGUAGE sql STABLE
+      AS $$ SELECT coalesce(pg_catalog.current_setting('application_name', true), '') = 'osp:internal' $$;
+    ALTER TABLE public.tender_docs FORCE ROW LEVEL SECURITY;
+    CREATE POLICY osp_internal ON public.tender_docs FOR ALL TO PUBLIC
+      USING ((SELECT osp_private.bypass())) WITH CHECK ((SELECT osp_private.bypass()));`)
+  return db
+}
 
 describe('Раздел карточки документа тендера: файлы миграции, проверок, отката и шлюз', () => {
   it('миграция Яндекса: только SQL (без BEGIN/COMMIT, команд psql, CONCURRENTLY и ролей Supabase), повтор безопасен', () => {
@@ -214,19 +239,7 @@ describe('Раздел карточки документа тендера: ва�
   const lines = (out) => out.split('\n').filter((l) => /^(OK|FAIL) /.test(l))
 
   before(() => {
-    db = startSnapshot()
-    for (const m of appliedAfter()) psqlAt(db.port, null, { file: file('supabase', 'migrations', m) })
-    // Заготовка базы Яндекса: закрытая схема и правила tender_docs, как после загрузки копии (FORCE RLS + пропуск служебных операций).
-    psqlAt(db.port, `
-      CREATE SCHEMA IF NOT EXISTS osp_private;
-      CREATE SCHEMA IF NOT EXISTS osp_meta;
-      CREATE TABLE IF NOT EXISTS osp_meta.policy_roles (schema_name text NOT NULL, table_name text NOT NULL, policy_name text NOT NULL, roles text[] NOT NULL,
-        PRIMARY KEY (schema_name, table_name, policy_name));
-      CREATE OR REPLACE FUNCTION osp_private.bypass() RETURNS boolean LANGUAGE sql STABLE
-        AS $$ SELECT coalesce(pg_catalog.current_setting('application_name', true), '') = 'osp:internal' $$;
-      ALTER TABLE public.tender_docs FORCE ROW LEVEL SECURITY;
-      CREATE POLICY osp_internal ON public.tender_docs FOR ALL TO PUBLIC
-        USING ((SELECT osp_private.bypass())) WITH CHECK ((SELECT osp_private.bypass()));`)
+    db = startYandexStand()
     sql(SEED)
     sql(OLD_CARDS)
     checkBefore = psqlAt(db.port, null, { file: YANDEX_CHECK })
@@ -260,5 +273,90 @@ describe('Раздел карточки документа тендера: ва�
     assert.match(psqlAt(db.port, null, { file: YANDEX_CHECK }), /^FAIL /m)
     psqlAt(db.port, null, { file: YANDEX })
     assert.doesNotMatch(psqlAt(db.port, null, { file: YANDEX_CHECK }), /^FAIL/m)
+  })
+})
+
+describe('«Прочие документы» анализа (20270412): файлы миграции, проверок и отката', () => {
+  it('миграция — только SQL, без прав и правил; проверка и её копия совпадают и только читают; откат одной транзакцией, с отметкой службы', () => {
+    const code = stripComments(read(ANL_YANDEX))
+    assert.doesNotMatch(code, /^\s*(begin|commit|rollback|start\s+transaction|savepoint)\s*(transaction|work)?\s*;/im)
+    assert.doesNotMatch(code, /^\s*\\/m)
+    assert.doesNotMatch(code, /concurrently/i)
+    assert.doesNotMatch(code, /\b(to|from)\s+(public\s*,\s*)?(anon|authenticated|service_role)\b/i)
+    assert.doesNotMatch(code, /\b(POLICY|GRANT|REVOKE|SECURITY DEFINER|osp:allow)\b/)
+    assert.match(code, /DROP CONSTRAINT IF EXISTS tender_docs_section_check/)
+    assert.match(code, /CHECK \(section IN \('tz', 'schedule', 'bsm', 'analysis'\)\)/)
+
+    assert.equal(read(ANL_CHECK), read(ANL_YANDEX_CHECK), 'копия проверки для копий прода — дословная')
+    const check = stripComments(read(ANL_CHECK)).replace(/'(?:[^']|'')*'/g, "''").toLowerCase()
+    assert.doesNotMatch(check, /\b(insert|update|delete|create|alter|drop|truncate|grant|revoke)\b/)
+
+    const rb = stripComments(read(ANL_ROLLBACK))
+    assert.match(rb, /^BEGIN;$/m)
+    assert.match(rb, /^COMMIT;$/m)
+    assert.match(rb, /SET LOCAL lock_timeout = '10s';/)
+    assert.match(rb, /SET LOCAL application_name = 'osp:internal';/)
+    assert.doesNotMatch(rb.replace(/'(?:[^']|'')*'/g, "''"), /DROP COLUMN|DELETE FROM|TRUNCATE|\bUPDATE\b/i)
+  })
+})
+
+describe('«Прочие документы» анализа (20270412): база Яндекса', { skip, timeout: 600000 }, () => {
+  let db
+  let checkBefore = ''
+  const sql = (text) => psqlAt(db.port, text)
+  const internal = (text) => sql(`set application_name = 'osp:internal'; ${text}`)
+  const lines = (out) => out.split('\n').filter((l) => /^(OK|FAIL) /.test(l))
+  const constraint = () => sql(`select pg_get_constraintdef(oid) from pg_constraint where conname = 'tender_docs_section_check'`)
+
+  before(() => {
+    db = startYandexStand()
+    sql(SEED)
+    sql(OLD_CARDS)
+    checkBefore = psqlAt(db.port, null, { file: ANL_YANDEX_CHECK })
+  })
+  after(() => db?.stop())
+
+  it('до миграции — FAIL без ошибки (и без столбца раздела, и после 20270314); после неё (и повтора) — все OK, проверка 20270314 тоже', () => {
+    assert.equal(lines(checkBefore).length, 3, checkBefore)
+    assert.equal(checkBefore.split('\n').filter(Boolean).length, 3, 'только строки OK / FAIL')
+    assert.match(checkBefore, /^FAIL допустимые разделы/m)
+    psqlAt(db.port, null, { file: YANDEX })
+    assert.match(psqlAt(db.port, null, { file: ANL_YANDEX_CHECK }), /^FAIL допустимые разделы/m)
+    psqlAt(db.port, null, { file: ANL_YANDEX })
+    psqlAt(db.port, null, { file: ANL_YANDEX })
+    const out = psqlAt(db.port, null, { file: ANL_YANDEX_CHECK })
+    assert.equal(lines(out).filter((l) => l.startsWith('OK ')).length, 3, out)
+    assert.doesNotMatch(out, /^FAIL/m, out)
+    assert.doesNotMatch(psqlAt(db.port, null, { file: YANDEX_CHECK }), /^FAIL/m, 'прежняя проверка раздела не сломана')
+    assert.equal(sql(`select count(*) from public.tender_docs where section is not null`), '0', 'данные не переносятся')
+  })
+
+  it('значения: analysis ложится, посторонние — отказ; итоговая карточка раздела не получает', () => {
+    internal(card(T1, 'Расчёт', 'analysis'))
+    assert.equal(sql(sectionOf('Расчёт')), 'analysis')
+    for (const bad of ['other', '', 'Прочие']) assert.throws(() => sql(card(T1, `Плохой «${bad}»`, bad)), /tender_docs_section_check/, JSON.stringify(bad))
+    assert.throws(() => sql(card(T2, 'Итог с анализом', 'analysis', true)), /tender_docs_final_section_check/)
+  })
+
+  it('откат отказывает при карточках analysis и ничего не меняет; после переноса проходит, повтор безопасен; миграция ложится снова', () => {
+    assert.throws(() => psqlAt(db.port, null, { file: ANL_ROLLBACK }), /Откат 20270412 отказан/)
+    assert.match(constraint(), /'analysis'/, 'ограничение на месте')
+    assert.equal(sql(sectionOf('Расчёт')), 'analysis')
+    internal(`update public.tender_docs set section = null where section = 'analysis'`)
+    psqlAt(db.port, null, { file: ANL_ROLLBACK })
+    psqlAt(db.port, null, { file: ANL_ROLLBACK })
+    assert.doesNotMatch(constraint(), /'analysis'/)
+    assert.match(psqlAt(db.port, null, { file: ANL_YANDEX_CHECK }), /^FAIL допустимые разделы/m)
+    assert.throws(() => sql(card(T1, 'Расчёт после отката', 'analysis')), /tender_docs_section_check/)
+    internal(card(T1, 'ТЗ после отката', 'tz'))
+    psqlAt(db.port, null, { file: ANL_YANDEX })
+    assert.doesNotMatch(psqlAt(db.port, null, { file: ANL_YANDEX_CHECK }), /^FAIL/m)
+  })
+
+  it('без столбца раздела (откатана и 20270314) откат 20270412 ничего не делает и не падает', () => {
+    psqlAt(db.port, null, { file: ROLLBACK })
+    psqlAt(db.port, null, { file: ANL_ROLLBACK })
+    assert.equal(sql(`select count(*) from information_schema.columns where table_name = 'tender_docs' and column_name = 'section'`), '0')
+    assert.equal(sql(`select count(*) from pg_constraint where conrelid = 'public.tender_docs'::regclass and conname = 'tender_docs_section_check'`), '0')
   })
 })

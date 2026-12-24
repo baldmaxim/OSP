@@ -167,6 +167,7 @@ describe('Сводки на карточках', () => {
     assert.equal(pkg({}), 'ВОР: файлов 1 · позиций 90 · РД 2', 'без разделов — слов нет (в том числе без столбца раздела в базе)')
     assert.equal(pkg({ tz: 0, schedule: 0, bsm: 0 }), 'ВОР: файлов 1 · позиций 90 · РД 2')
     assert.equal(pkg(undefined), 'ВОР: файлов 1 · позиций 90 · РД 2')
+    assert.equal(pkg({ tz: 1, analysis: 3 }), 'ВОР: файлов 1 · позиций 90 · РД 2 · ТЗ', '«Прочие документы» анализа — не в сводке пакета')
   })
 
   it('статус ПЗ в сводке — без значков и со строчной буквы', () => {
@@ -221,8 +222,10 @@ describe('Вкладка и подвкладка в адресе', () => {
     assert.deepEqual(STAFF_TABS.map((t) => t.key), ['pkg', 'anl', 'kp', 'part'])
     assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.key), ['vor', 'rd', 'tz', 'graph', 'bsm'])
     assert.deepEqual(STAFF_TABS[0].subs.map((s) => s.label), ['ВОР', 'РД', 'ТЗ', 'График', 'БСМ'])
-    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.key), ['pz', 'works', 'mats'])
-    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.label), ['План затрат', 'Работы', 'Материалы'])
+    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.key), ['pz', 'works', 'mats', 'docs'])
+    assert.deepEqual(STAFF_TABS[1].subs.map((s) => s.label), ['План затрат', 'Работы', 'Материалы', 'Прочие документы'])
+    const subKeys = STAFF_TABS.flatMap((t) => t.subs.map((s) => s.key))
+    assert.equal(new Set(subKeys).size, subKeys.length, 'ключи подвкладок всех вкладок различны')
   })
 
   it('ТЗ, график и БСМ — в адресе: sub=tz | graph | bsm', () => {
@@ -236,7 +239,10 @@ describe('Вкладка и подвкладка в адресе', () => {
 
 describe('Разделы документов тендера', () => {
   it('подвкладка → раздел в базе: график — schedule; у остальных подвкладок раздела нет', () => {
-    assert.deepEqual(DOC_SECTIONS.map((s) => [s.sub, s.key]), [['tz', 'tz'], ['graph', 'schedule'], ['bsm', 'bsm']])
+    assert.deepEqual(DOC_SECTIONS.map((s) => [s.sub, s.key, s.tab]),
+      [['tz', 'tz', 'pkg'], ['graph', 'schedule', 'pkg'], ['bsm', 'bsm', 'pkg'], ['docs', 'analysis', 'anl']])
+    assert.equal(docSectionOfSub('docs'), 'analysis')
+    assert.equal(docSectionOfSub('mats'), undefined)
     assert.equal(docSectionOfSub('tz'), 'tz')
     assert.equal(docSectionOfSub('graph'), 'schedule')
     assert.equal(docSectionOfSub('bsm'), 'bsm')
@@ -250,16 +256,21 @@ describe('Разделы документов тендера', () => {
       { id: 1, section: 'tz', is_final: false }, { id: 2, section: 'tz', is_final: false }, { id: 3, section: 'schedule', is_final: false },
       { id: 4, section: null, is_final: false }, { id: 5, section: null, is_final: true },
     ]
-    assert.deepEqual(docSectionCounts(rows), { tz: 2, schedule: 1, bsm: 0, other: 2 })
-    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 2, schedule: 1, bsm: 0, other: 1 })
-    assert.deepEqual(docSectionCounts([]), { tz: 0, schedule: 0, bsm: 0, other: 0 })
-    assert.deepEqual(docSectionCounts(null), { tz: 0, schedule: 0, bsm: 0, other: 0 })
+    assert.deepEqual(docSectionCounts(rows), { tz: 2, schedule: 1, bsm: 0, analysis: 0, other: 2 })
+    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 2, schedule: 1, bsm: 0, analysis: 0, other: 1 })
+    assert.deepEqual(docSectionCounts([]), { tz: 0, schedule: 0, bsm: 0, analysis: 0, other: 0 })
+    assert.deepEqual(docSectionCounts(null), { tz: 0, schedule: 0, bsm: 0, analysis: 0, other: 0 })
+  })
+
+  it('карточки «Прочие документы» анализа — в analysis, а не в «Прочих документах тендера»', () => {
+    const rows = [{ id: 1, section: 'analysis', is_final: false }, { id: 2, section: 'analysis', is_final: false }, { id: 3, section: null, is_final: false }]
+    assert.deepEqual(docSectionCounts(rows), { tz: 0, schedule: 0, bsm: 0, analysis: 2, other: 1 })
   })
 
   it('без столбца раздела (откат на id, is_final) все карточки — «Прочие»', () => {
     const rows = [{ id: 1, is_final: false }, { id: 2, is_final: false }, { id: 3, is_final: true }]
-    assert.deepEqual(docSectionCounts(rows), { tz: 0, schedule: 0, bsm: 0, other: 3 })
-    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 0, schedule: 0, bsm: 0, other: 2 })
+    assert.deepEqual(docSectionCounts(rows), { tz: 0, schedule: 0, bsm: 0, analysis: 0, other: 3 })
+    assert.deepEqual(docSectionCounts(rows, { includeFinal: false }), { tz: 0, schedule: 0, bsm: 0, analysis: 0, other: 2 })
   })
 })
 
