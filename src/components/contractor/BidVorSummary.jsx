@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import { Link } from 'react-router-dom'
 import { formatAmount } from '../../utils/money'
 import { ActionButton } from '../../shared/ui/action-button'
 import { IconFileCheck, IconFileDown } from '../icons/ActionIcons'
@@ -12,8 +13,8 @@ import { IconFileCheck, IconFileDown } from '../icons/ActionIcons'
 // значок скачивает все ВОР одним ZIP. На телефоне строка — карточкой: значки и название, под ними суммы с подписями (data-label) —
 // «Итого» видно без прокрутки вбок.
 // 24.12.2026 (решения владельца): заполненное КП — справа, колонкой «КП», и только после подтверждения: пока не подтверждено, в
-// ИТОГО стоит «Подтвердить» (недоступна, пока не всё расценено и не заполнена анкета). Расценка закрыта, а КП не подтверждено —
-// значки есть, кнопки нет. Прежний портал (без подтверждения) — как было: бирюзовый «файл ✓» слева. Блок про письмо — под таблицей
+// ИТОГО стоит «Подтвердить» (недоступна, пока не всё расценено и не заполнена анкета; часть подсказки про анкету — ссылка в
+// «Мою компанию»). Расценка закрыта, а КП не подтверждено или отметка устарела — значки есть, кнопки нет. Прежний портал (без подтверждения) — как было: бирюзовый «файл ✓» слева. Блок про письмо — под таблицей
 // (children).
 // Строка выбирает ведомость для таблицы позиций ниже. Отдел обновил ВОР — «что изменилось» под названием; новая версия, которую отдел
 // ещё не подтвердил, — серой строкой, в итог не входит.
@@ -68,8 +69,9 @@ function PricedButton({ label, title, busy, disabled, onClick }) {
 }
 
 // vat: null (поля НДС в анкете нет) | { missing: true } | { label, value } — ставка и «в т. ч.» для строки под итогом.
-// kp: { mode: null (состояние ещё читается) | legacy | confirm | stale | confirmed | closed (bidKpReady.kpView),
-//   confirmedAt, ready, hint (чего не хватает), busy (идёт подтверждение), onConfirm }.
+// kp: { mode: null (состояние ещё читается) | legacy | error | confirm | stale | confirmed | closed | closed-stale
+//   (bidKpReady.kpView), confirmedAt, ready, hint (чего не хватает), anketa: { before, text, to } — часть подсказки ссылкой,
+//   busy (идёт подтверждение), onConfirm }.
 export default function BidVorSummary({
   rows, total, selected, onSelect, changes, held, files, vatText = '', vat = null, onPickVat,
   onDownload, onDownloadPriced, onDownloadAll, onDownloadAllPriced, busy = null, pricedReady = false, pricedHint = '',
@@ -81,7 +83,7 @@ export default function BidVorSummary({
   const busyOne = busy?.kind === 'one' ? fileById.get(busy.id) : null
   const hintId = useId()
   const legacy = kp.mode === 'legacy'
-  const filled = kp.mode === 'confirmed' || kp.mode === 'closed'
+  const filled = kp.mode === 'confirmed' || kp.mode === 'closed' || kp.mode === 'closed-stale'
   const onePriced = (f) => (
     <PricedButton label={`Расценённый ВОР «${f.file_name}»`} busy={busy?.kind === 'one' && busy.id === f.id}
       title={pricedReady ? PRICED_ONE : pricedHint} disabled={anyBusy || !pricedReady} onClick={() => onDownloadPriced(f)} />
@@ -92,16 +94,18 @@ export default function BidVorSummary({
   )
   const totalCell = () => {
     if (filled) {
-      const at = kp.mode === 'confirmed' ? confirmedAtText(kp.confirmedAt) : ''
+      const at = kp.mode === 'closed' ? '' : confirmedAtText(kp.confirmedAt)
       return (
         <td className="bid-vs-kp">
           <span className="kp-confirmed">
             {allPriced('Скачать заполненное КП')}
-            <small>{kp.mode === 'confirmed' ? <>КП подтверждено <span className="kp-nowrap">{at}</span></> : 'КП не подтверждено'}</small>
+            <small>{kp.mode === 'closed' ? 'КП не подтверждено'
+              : <>КП подтверждено <span className="kp-nowrap">{at}</span>{kp.mode === 'closed-stale' && ' · устарело'}</>}</small>
           </span>
         </td>
       )
     }
+    if (kp.mode === 'error') return <td className="bid-vs-kp"><small className="kp-failed">Не загрузилось</small></td>
     if (kp.mode !== 'confirm' && kp.mode !== 'stale') return <td className="bid-vs-kp is-empty" />
     return (
       <td className="bid-vs-kp">
@@ -111,7 +115,13 @@ export default function BidVorSummary({
             {kp.busy ? 'Подтверждаем…' : 'Подтвердить'}
           </ActionButton>
         </span>
-        {kp.hint && <small className="kp-left" id={hintId}>{kp.hint}</small>}
+        {kp.hint && (
+          <small className={`kp-left${kp.anketa ? ' has-link' : ''}`} id={hintId}>
+            {kp.anketa
+              ? <><span className="kp-left-text">{kp.anketa.before}</span><Link to={kp.anketa.to}>{kp.anketa.text}</Link></>
+              : kp.hint}
+          </small>
+        )}
       </td>
     )
   }

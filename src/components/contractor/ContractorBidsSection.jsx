@@ -5,7 +5,7 @@ import {
   loadBidOverview, loadBidRates, loadBidForm, loadFormFields, createFormField, updateFormField, deleteFormField,
   loadCurrentBidRates, loadAllBidFiles, bidFileUrlAdmin, loadKpConfirmations, BIDS_MIGRATION_HINT, BID_TENDER_DONE,
 } from '../../services/contractorBids'
-import { kpMarkText } from '../../utils/bidKpReady'
+import { kpMarkText, kpSkippedText } from '../../utils/bidKpReady'
 import { summaryCounted, SUMMARY_ERROR_TEXT } from '../../utils/bidFiles'
 import { downloadSignedFile } from '../FileDownload'
 import { formatAmount } from '../../utils/money'
@@ -42,10 +42,15 @@ const PARTICIPATION = {
 // Подтверждение КП (bid_admin_kp_confirmations): подпись и подсказка с числом позиций. Неактуальное — тоном «ждёт».
 function KpMark({ mark }) {
   const current = !!mark && !mark.reset_at && !mark.stale_vor && !mark.stale_form
+  // Ведомости, не вошедшие в подтверждённое КП (снятое правкой подтверждение о них уже не говорит).
+  const skipped = mark && !mark.reset_at ? kpSkippedText(mark.skipped) : []
   return (
-    <span className={mark && !current ? 'cbp-wait' : undefined} title={mark ? `Позиций при подтверждении: ${mark.items}` : undefined}>
-      {kpMarkText(mark)}
-    </span>
+    <>
+      <span className={mark && !current ? 'cbp-wait' : undefined} title={mark ? `Позиций при подтверждении: ${mark.items}` : undefined}>
+        {kpMarkText(mark)}
+      </span>
+      {skipped.map((note, i) => <span key={i} className="cbp-kp-skipped">{note}</span>)}
+    </>
   )
 }
 const REQUEST = { pending: 'Заявка: ждёт решения', accepted: 'Заявка принята', rejected: 'Заявка отклонена' }

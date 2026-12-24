@@ -1,7 +1,8 @@
 // Готовность КП к подтверждению (src/utils/bidKpReady.js): что осталось до 100 %, ключи расценки и вид состояния. Без браузера.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { blankFields, fieldsText, kpGaps, kpKeys, kpMarkText, kpView } from '../../src/utils/bidKpReady.js'
+import { createHash } from 'node:crypto'
+import { blankFields, fieldsText, kpConfirmArgs, kpGaps, kpHashes, kpKeys, kpMarkText, kpSkippedText, kpView } from '../../src/utils/bidKpReady.js'
 import { buildBidView, vorTotals } from '../../src/utils/bidSitePricing.js'
 
 const pos = (kind, name, volume = 1) => ({ kind, key: `${kind}|${name}|шт`, itemKey: name, unitKey: 'шт', name, unit: 'шт', volume })
@@ -29,10 +30,15 @@ describe('Готовность КП', () => {
   })
 
   it('100 % — все цены и вся анкета; подсказка называет только то, чего не хватает', () => {
-    assert.deepEqual(gaps(ALL, FULL), { unpriced: 0, blank: 0, ready: true, leftText: '' })
-    assert.deepEqual(gaps(ALL.slice(1), FULL), { unpriced: 1, blank: 0, ready: false, leftText: 'Осталось: без цены 1 поз.' })
-    assert.deepEqual(gaps(ALL, {}), { unpriced: 0, blank: 2, ready: false, leftText: 'Осталось: анкета — не заполнено 2 поля' })
-    assert.equal(gaps([], { a: 'да' }).leftText, 'Осталось: без цены 4 поз.; анкета — не заполнено 1 поле')
+    const none = { before: '', anketa: '' }
+    assert.deepEqual(gaps(ALL, FULL), { unpriced: 0, blank: 0, ready: true, leftText: '', ...none })
+    assert.deepEqual(gaps(ALL.slice(1), FULL), { unpriced: 1, blank: 0, ready: false, leftText: 'Осталось: без цены 1 поз.', ...none })
+    assert.deepEqual(gaps(ALL, {}), { unpriced: 0, blank: 2, ready: false, leftText: 'Осталось: анкета — не заполнено 2 поля',
+      before: 'Осталось: ', anketa: 'анкета — не заполнено 2 поля' })
+    // Часть про анкету — отдельно: на экране она ссылкой в «Мою компанию».
+    const both = gaps([], { a: 'да' })
+    assert.equal(both.leftText, 'Осталось: без цены 4 поз.; анкета — не заполнено 1 поле')
+    assert.deepEqual([both.before, both.anketa], ['Осталось: без цены 4 поз.; ', 'анкета — не заполнено 1 поле'])
   })
 
   it('нет ни одной позиции — не готово, даже с полной анкетой', () => {
@@ -60,8 +66,15 @@ describe('Готовность КП', () => {
     assert.equal(view(ok, false), 'confirmed', 'после окончания приёма подтверждение остаётся')
     for (const state of [{ ...ok, reset_at: '2026-12-24T11:00:00Z' }, { ...ok, stale_vor: true }, { ...ok, stale_form: true }]) {
       assert.equal(view(state), 'stale')
-      assert.equal(view(state, false), 'closed')
+      // Приём закрыт: отметка действует, но устарела — подрядчик видит то же, что отдел; снятая правкой — «не подтверждено».
+      assert.equal(view(state, false), state.reset_at ? 'closed' : 'closed-stale')
     }
+    // Идущий тендер: в расценке появились позиции без цены — «подтверждено» не показываем.
+    assert.equal(kpView({ state: ok, editable: true, incomplete: true }), 'stale')
+    assert.equal(kpView({ state: ok, editable: false, incomplete: true }), 'confirmed')
+    assert.equal(kpView({ state: null, editable: true, incomplete: true }), 'confirm')
+    // Отметку прочитать не удалось — не прежний портал.
+    assert.equal(kpView({ state: null, editable: true, failed: true }), 'error')
     assert.equal(view(null, false), 'closed')
     assert.equal(view(null, true, false), 'legacy')
     assert.equal(view(ok, false, false), 'legacy')
@@ -75,5 +88,23 @@ describe('Готовность КП', () => {
     assert.match(kpMarkText({ ...mark, reset_at: '2026-12-24T11:05:00Z', stale_vor: true }), /^снято правкой 24\.12, \d\d:\d\d$/)
     assert.equal(kpMarkText(null), '—')
     assert.equal(kpMarkText(undefined), '—')
+    assert.deepEqual(kpSkippedText(['ВОР кровли', 'ВОР сети']), [
+      'Ведомость «ВОР кровли» не разобрана и в КП не вошла.', 'Ведомость «ВОР сети» не разобрана и в КП не вошла.'])
+    assert.deepEqual(kpSkippedText(null), [])
+  })
+
+  it('на сервер уходят отпечатки ключей (sha256, 16 знаков): 20 000 позиций с длинными наименованиями — заметно меньше 2 МБ', async () => {
+    const keys = Array.from({ length: 20000 }, (_, i) => `material|${'кабель силовой с очень длинным наименованием и характеристиками '.repeat(4)}${i}|м`)
+    assert.ok(JSON.stringify(keys).length > 2 * 1024 * 1024, 'сами ключи в предел тела не помещаются')
+    const hashes = await kpHashes(keys.slice(0, 3))
+    assert.deepEqual(hashes, keys.slice(0, 3).map((k) => createHash('sha256').update(k).digest('hex').slice(0, 16)))
+    const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    const docs = Array.from({ length: 100 }, (_, i) => id(i))
+    const args = await kpConfirmArgs(id(999), { keys, docs, priced: docs, skipped: [] })
+    assert.deepEqual(Object.keys(args), ['p_tender', 'p_docs', 'p_priced', 'p_skipped', 'p_hashes'])
+    assert.equal(args.p_hashes.length, 20000)
+    assert.equal(new Set(args.p_hashes).size, 20000)
+    const bytes = Buffer.byteLength(JSON.stringify(args))
+    assert.ok(bytes < 512 * 1024, `тело запроса ${bytes} байт`)
   })
 })

@@ -4,6 +4,9 @@
 //   • отметку снимает правка: цена, удаление цены, примечание, цены снабжения, анкета, сведения о компании; пересохранение
 //     тех же значений — нет; строка остаётся с reset_at, новое подтверждение его обнуляет; одновременные правка и
 //     подтверждение — в обоих порядках;
+//   • подтверждается показанное на странице: набор ведомостей сверяется с базой; неразобранные ведомости запоминаются;
+//     ключи позиций — короткими отпечатками;
+//   • два сохранения цен одной организации не блокируют друг друга;
 //   • «устарело»: новая версия ВОР, новый или удалённый файл, новое поле анкеты; у закрытого тендера — только то, что
 //     случилось не позже конца дня окончания процедуры;
 //   • доступ: своя отметка — подрядчику, чужая — только администратору; прямой записи в таблицу нет;
@@ -14,10 +17,12 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { kpHashes } from '../../src/utils/bidKpReady.js'
 
 const NAME = '20270413_bid_kp_confirm'
 const MIGRATION = path.join(ROOT, 'migration', 'yandex', `${NAME}.sql`)
@@ -34,7 +39,7 @@ const CP = Object.fromEntries(ORGS.map((k, i) => [k, id('b', i + 1)]))
 const USER = Object.fromEntries(ORGS.map((k, i) => [k, id('a', i + 1)]))
 const U = { admin: id('a', 100), staff: id('a', 101), noorg: id('a', 102) }
 const OBJ = id('f', 1)
-const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone']
+const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone', 'seen', 'held', 'skipped', 'locks']
 const T = Object.fromEntries(TENDERS.map((k, i) => [k, id('c', i + 1)]))
 const F = { term: id('e', 1), vat: id('e', 2), inn: id('e', 3), late: id('e', 4), lateClosed: id('e', 5), afterClose: id('e', 6) }
 
@@ -47,6 +52,9 @@ const KEYS = [keyOf(PIPE), keyOf(CRANE)]
 const q = (s) => String(s).replace(/'/g, "''")
 const json = (v) => `'${q(JSON.stringify(v))}'::jsonb`
 const textArray = (a) => `array[${a.map((k) => `'${q(k)}'`).join(',')}]::text[]`
+const uuidArray = (a) => `array[${a.map((k) => `'${k}'`).join(',')}]::uuid[]`
+// Отпечаток ключа — как его считают страница (kpHashes) и bid_kp_confirm.
+const hashOf = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16)
 // Позиции в разборе службы: ключ — «вид|ключ|единица».
 const parsed = (positions) => positions.map((p) => ({ ...p, itemKey: p.key, unitKey: p.unit_key, key: keyOf(p) }))
 
@@ -65,7 +73,15 @@ describe('Подтверждение КП — база Яндекса (слеп�
   // Отметка → «items|reset|stale_vor|stale_form» («-» — нет значения) или '' (отметки нет или не видна).
   const STATE = `select coalesce(string_agg(items || '|' || (reset_at is not null) || '|' || stale_vor || '|' || stale_form, ';'), '')`
   const state = (org, tender) => as(USER[org], `${STATE} from public.bid_kp_state('${T[tender]}')`)
-  const confirm = (org, tender, keys = KEYS) => as(USER[org], `${STATE} from public.bid_kp_confirm('${T[tender]}', ${textArray(keys)})`)
+  // Что «на странице»: действующие ведомости тендера, все вошли в расценку (неразобранные и ждущие отдел тест называет сам).
+  const pageOf = (tender) => {
+    const docs = sql(`begin; set local "request.jwt.claims" = '${JSON.stringify({ sub: U.admin, role: 'authenticated' })}';
+      select array_to_string(osp_private.bid_kp_vor_docs('${T[tender]}'), ','); commit;`).split(',').filter(Boolean)
+    return { docs, priced: docs, skipped: [] }
+  }
+  const call = (tender, keys = KEYS, page = pageOf(tender), hashes = keys.map(hashOf)) => `public.bid_kp_confirm('${T[tender]}',
+    ${uuidArray(page.docs)}, ${uuidArray(page.priced)}, ${uuidArray(page.skipped)}, ${textArray(hashes)})`
+  const confirm = (org, tender, keys, page) => as(USER[org], `${STATE} from ${call(tender, keys, page)}`)
   const saveRates = (org, tender, rows) => as(USER[org], `select public.bid_rates_save('${T[tender]}', ${json(rows)})`)
   const saveForm = (org, tender, answers) => as(USER[org], `select public.bid_form_save('${T[tender]}', ${json(answers)})`)
   const priced = (org, tender, pipe = 100, crane = 500) => saveRates(org, tender, [{ ...PIPE, price: pipe }, { ...CRANE, price: crane }])
@@ -156,7 +172,7 @@ describe('Подтверждение КП — база Яндекса (слеп�
     field(F.term, { label: 'Срок выполнения' })
     field(F.vat, { label: 'Ставка НДС', kind: 'select', options: ['20%', '22%'], code: 'vat' })
     field(F.inn, { label: 'ИНН участника', scope: 'company', source: 'inn' })
-    for (const k of TENDERS) if (!['docs', 'empty', 'partial'].includes(k)) vorFile(k)
+    for (const k of TENDERS) if (!['docs', 'empty', 'partial', 'held', 'skipped'].includes(k)) vorFile(k)
     // partial: один файл разобран, второй — нет (состав тендера неизвестен).
     vorFile('partial')
     vorFile('partial', { name: 'ВОР 2.xlsx', positions: null })
@@ -168,11 +184,11 @@ describe('Подтверждение КП — база Яндекса (слеп�
 
   it('проверка миграции: до неё — FAIL, а не ошибка; после — все OK; миграция повторяется; копия проверки дословная', () => {
     assert.match(checkBefore, /^FAIL /m)
-    assert.equal(checkBefore.split('\n').filter((l) => /^(OK|FAIL) /.test(l)).length, 8)
+    assert.equal(checkBefore.split('\n').filter((l) => /^(OK|FAIL) /.test(l)).length, 9)
     psqlAt(db.port, null, { file: MIGRATION })
     const out = psqlAt(db.port, null, { file: CHECK })
     assert.doesNotMatch(out, /^FAIL/m, out)
-    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 8, out)
+    assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 9, out)
     assert.equal(fs.readFileSync(CHECK_COPY, 'utf8'), fs.readFileSync(CHECK, 'utf8'))
   })
 
@@ -208,8 +224,8 @@ describe('Подтверждение КП — база Яндекса (слеп�
   })
 
   it('отказы: нет организации, отказавшийся, чужая организация, тендер не идёт', () => {
-    assert.throws(() => as(U.noorg, `select * from public.bid_kp_confirm('${T.main}', ${textArray(KEYS)})`), /КП подтверждает подрядчик/)
-    assert.throws(() => as(U.admin, `select * from public.bid_kp_confirm('${T.main}', ${textArray(KEYS)})`), /КП подтверждает подрядчик/)
+    assert.throws(() => as(U.noorg, `select * from ${call('main')}`), /КП подтверждает подрядчик/)
+    assert.throws(() => as(U.admin, `select * from ${call('main')}`), /КП подтверждает подрядчик/)
     assert.throws(() => confirm('D', 'main'), /Расценка этого тендера закрыта/)
     assert.throws(() => confirm('C', 'main'), /Расценка этого тендера закрыта/)
     setStatus('empty', 'Завершен')
@@ -374,6 +390,75 @@ describe('Подтверждение КП — база Яндекса (слеп�
       .split(',').sort().join(), [cur, next].sort().join())
   })
 
+  it('подтверждается только показанное: ведомость добавили или заменили более полной после открытия страницы — отказ', () => {
+    priced('A', 'seen')
+    answered('A', 'seen')
+    const page = pageOf('seen')
+    const added = vorFile('seen', { name: 'ВОР кровля.xlsx', at: 'now()' })
+    assert.throws(() => confirm('A', 'seen', KEYS, page), /ВОР обновились — обновите страницу/, 'добавлена ведомость')
+    sql(`delete from public.s3_documents where id = '${added}'`)
+    // Новая версия той же ведомости: прежние позиции в ней есть, добавилась ещё одна — ключи страницы в ВОР по-прежнему есть.
+    const group = id('8', 5)
+    sql(`update public.s3_documents set version_group_id = '${group}' where owner_id = '${T.seen}'`)
+    const cable = { kind: 'material', key: 'кабель', unit_key: 'м', name: 'Кабель', unit: 'м', volume: 1 }
+    vorFile('seen', { at: 'now()', group, positions: [PIPE, CRANE, cable] })
+    assert.throws(() => confirm('A', 'seen', KEYS, page), /ВОР обновились — обновите страницу/, 'ведомость заменена')
+    assert.equal(state('A', 'seen'), '', 'отметки нет')
+    // Неполный набор и чужой файл в списке.
+    const now = pageOf('seen')
+    assert.throws(() => confirm('A', 'seen', KEYS, { docs: [], priced: [], skipped: [] }), /ВОР обновились/)
+    assert.throws(() => confirm('A', 'seen', KEYS, { ...now, priced: [...now.docs, page.docs[0]] }), /Неверный список ведомостей/)
+    assert.throws(() => confirm('A', 'seen', KEYS, { ...now, skipped: now.docs }), /Неверный список ведомостей/)
+    assert.equal(confirm('A', 'seen', KEYS, now), '2|false|false|false')
+  })
+
+  it('ведомость ждала отдел и вошла в расценку отдельным ВОР — «устарело» при том же наборе файлов', () => {
+    const first = vorFile('held', { name: 'ВОР корпус.xlsx', at: "now() - interval '9 days'" })
+    const next = vorFile('held', { name: 'ВОР корпус (версия 2).xlsx', at: "now() - interval '8 days'" })
+    sql(`insert into public.tender_supply_sources (tender_id, estimate_name, source, s3_document_id)
+      values ('${T.held}', 'ВОР корпус', 'vor_file', '${first}'), ('${T.held}', 'ВОР корпус (версия 2)', 'vor_file', '${next}')`)
+    priced('A', 'held')
+    answered('A', 'held')
+    // На странице вторая версия ждёт отдел: в расценку вошла только первая.
+    const page = { docs: pageOf('held').docs, priced: [first], skipped: [] }
+    assert.equal(confirm('A', 'held', KEYS, page), '2|false|false|false')
+    sql(`update public.tender_supply_sources set separate_at = now() where tender_id = '${T.held}' and s3_document_id = '${next}'`)
+    assert.equal(state('A', 'held'), '2|false|true|false')
+    assert.equal(as(U.admin, `select stale_vor from public.bid_admin_kp_confirmations() where tender_id = '${T.held}'`), 't')
+    assert.throws(() => confirm('A', 'held', KEYS, page), /ВОР обновились — обновите страницу/, 'страница ещё считает ведомость ждущей')
+    assert.equal(confirm('A', 'held', KEYS, pageOf('held')), '2|false|false|false')
+  })
+
+  it('неразобранные ведомости запоминаются названиями; разобрана позже — «устарело»', () => {
+    const good = vorFile('skipped', { name: 'ВОР фасад.xlsx' })
+    const bad = vorFile('skipped', { name: 'ВОР кровли.xlsx', positions: null })
+    sql(`insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error)
+      values ('${bad}', '${T.skipped}', 'bid:4', 'error', 'no_positions')`)
+    priced('A', 'skipped')
+    answered('A', 'skipped')
+    const page = { docs: pageOf('skipped').docs, priced: [good], skipped: [bad] }
+    assert.equal(confirm('A', 'skipped', KEYS, page), '2|false|false|false')
+    const skippedOf = () => as(USER.A, `select array_to_string(skipped, ';') from public.bid_kp_state('${T.skipped}')`)
+    assert.equal(skippedOf(), 'ВОР кровли')
+    assert.equal(as(U.admin, `select array_to_string(skipped, ';') from public.bid_admin_kp_confirmations() where tender_id = '${T.skipped}'`), 'ВОР кровли')
+    sql(`update osp_private.bid_vor_files set status = 'ok', error = null, positions = ${json(parsed([PIPE]))} where s3_document_id = '${bad}'`)
+    assert.equal(state('A', 'skipped'), '2|false|true|false', 'разобрана позже')
+    assert.throws(() => confirm('A', 'skipped', KEYS, page), /ВОР обновились — обновите страницу/)
+    assert.equal(confirm('A', 'skipped', KEYS, pageOf('skipped')), '2|false|false|false')
+    assert.equal(skippedOf(), '')
+  })
+
+  it('отпечатки ключей страницы сходятся с базой (кириллица, длинные наименования); ключ вместо отпечатка не принимается', async () => {
+    const long = { kind: 'material', key: `кабель силовой ${'очень длинное наименование «с кавычками» и №1 '.repeat(8)}`.trim(), unit_key: 'м', name: 'Кабель', unit: 'м', volume: 1 }
+    priced('B', 'partial')
+    saveRates('B', 'partial', [{ ...long, price: 9 }])
+    answered('B', 'partial')
+    const hashes = await kpHashes([...KEYS, keyOf(long)])
+    assert.deepEqual(hashes, [...KEYS, keyOf(long)].map(hashOf))
+    assert.equal(as(USER.B, `${STATE} from ${call('partial', KEYS, pageOf('partial'), hashes)}`), '3|false|false|false')
+    assert.throws(() => as(USER.B, `select * from ${call('partial', KEYS, pageOf('partial'), KEYS)}`), /Неверный список позиций/)
+  })
+
   it('доступ: своя отметка — подрядчику, чужая и все — только администратору; таблицу напрямую не пишет никто', () => {
     assert.equal(full('A', 'gone'), '2|false|false|false')
     const byOrg = (uid, org) => as(uid, `${STATE} from public.bid_kp_state('${T.gone}', '${CP[org]}')`)
@@ -417,7 +502,7 @@ describe('Подтверждение КП — база Яндекса (слеп�
   it('гонка: цена сохраняется во время подтверждения — отметка снята', async () => {
     priced('A', 'race')
     answered('A', 'race')
-    const first = held(USER.A, `select * from public.bid_kp_confirm('${T.race}', ${textArray(KEYS)})`)
+    const first = held(USER.A, `select * from ${call('race')}`)
     await pause()
     saveRates('A', 'race', [{ ...PIPE, price: 111 }])
     await first
@@ -434,6 +519,18 @@ describe('Подтверждение КП — база Яндекса (слеп�
     assert.equal(state('A', 'race'), '2|true|false|false')
   })
 
+  it('два пересекающихся сохранения цен одной организации не блокируют друг друга', async () => {
+    priced('A', 'locks')
+    const one = (p, price) => `public.bid_rates_save('${T.locks}', ${json([{ ...p, price }])})`
+    // Первое соединение пишет две строки по очереди, второе в это время — те же строки в обратном порядке.
+    const first = held(USER.A, `select ${one(PIPE, 11)}; select pg_sleep(1.5); select ${one(CRANE, 12)}`)
+    await pause()
+    saveRates('A', 'locks', [{ ...CRANE, price: 22 }, { ...PIPE, price: 21 }])
+    await first
+    assert.equal(sql(`select string_agg(price::text, ',' order by item_key) from public.tender_bid_rates
+      where tender_id = '${T.locks}' and counterparty_id = '${CP.A}'`), '22.00,21.00', 'второе сохранение прошло следом за первым')
+  })
+
   it('удаление тендера с отметкой и расценкой проходит', () => {
     assert.equal(full('A', 'empty').startsWith('2|'), true)
     sql(`delete from public.tenders where id = '${T.empty}'`)
@@ -444,7 +541,9 @@ describe('Подтверждение КП — база Яндекса (слеп�
     sql(`insert into osp_meta.schema_migrations (name) values ('${NAME}') on conflict do nothing`)
     psqlAt(db.port, null, { file: ROLLBACK })
     psqlAt(db.port, null, { file: ROLLBACK })
-    assert.equal(sql(`select coalesce(to_regclass('public.tender_bid_confirmations')::text, '') || coalesce(to_regprocedure('public.bid_kp_confirm(uuid,text[])')::text, '')`), '')
+    assert.equal(sql(`select coalesce(to_regclass('public.tender_bid_confirmations')::text, '') || coalesce(to_regprocedure('public.bid_kp_confirm(uuid,uuid[],uuid[],uuid[],text[])')::text, '')`), '')
+    assert.equal(sql(`select count(*) from pg_proc where proname in ('bid_rates_save', 'bid_supply_take') and position('pg_advisory_xact_lock' in prosrc) > 0`), '0',
+      'запись цен — прежние тела')
     assert.equal(sql(`select count(*) from pg_trigger where tgname like '%kp_reset%'`), '0')
     assert.equal(sql(`select count(*) from osp_meta.schema_migrations where name = '${NAME}'`), '0')
     saveRates('A', 'race', [{ ...PIPE, price: 222 }])

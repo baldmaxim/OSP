@@ -9,7 +9,7 @@ import {
 import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { effectiveAnswers } from '../../utils/bidFormLinks'
-import { blankFields, fieldsText, kpGaps, kpKeys, kpView } from '../../utils/bidKpReady'
+import { blankFields, fieldsText, kpGaps, kpKeys, kpSkippedText, kpView } from '../../utils/bidKpReady'
 import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
 import { ownDbEnabled } from '../../api/db'
 import { rateKey, BID_KIND_LABEL, bidPositions, sameBidPositions } from '../../utils/bidPrice'
@@ -359,10 +359,11 @@ export default function BidWorkspace({
       if (seq === kpSeq.current) setKpState(next)
     } catch (e) {
       console.error('Подтверждение КП:', e)
-      if (seq === kpSeq.current) setKpState((prev) => prev || { supported: false, state: null, failed: true })
+      if (seq === kpSeq.current) setKpState((prev) => prev || { supported: true, state: null, failed: true })
     }
   }, [tenderId, previewCounterpartyId])
   useEffect(() => { setKpState(null); setKpError(''); reloadKp() }, [reloadKp])
+  const retryKp = () => { setKpState(null); reloadKp() }
   const reloadKpRef = useRef(reloadKp)
   reloadKpRef.current = reloadKp
   // Правка цены снимает отметку сразу, не дожидаясь записи (база сделает то же триггером).
@@ -463,10 +464,7 @@ export default function BidWorkspace({
   }, [tenderId, canEdit, positionKeys])
 
   // ── Запись: очередь позиций, порция раз в SAVE_DELAY_MS ────────────────────────────────────────────
-  const flush = useCallback(async () => {
-    clearTimeout(timer.current)
-    timer.current = null
-    if (inFlight.current || pending.current.size === 0) return
+  const writeBatch = useCallback(async () => {
     inFlight.current = true
     const batch = [...pending.current.values()]
     for (const [key, row] of pending.current) sent.current.set(key, [...(sent.current.get(key) || []), row.price])
@@ -501,6 +499,16 @@ export default function BidWorkspace({
       if (rearm && pending.current.size && !timer.current) timer.current = setTimeout(() => flushRef.current(), SAVE_DELAY_MS)
     }
   }, [tenderId])
+  // Порция уходит по одной: пока она идёт, вызывающий получает её же — дождаться записи, сколько бы она ни шла.
+  const flight = useRef(null)
+  const flush = useCallback(() => {
+    clearTimeout(timer.current)
+    timer.current = null
+    if (inFlight.current) return flight.current
+    if (pending.current.size === 0) return Promise.resolve()
+    flight.current = writeBatch()
+    return flight.current
+  }, [writeBatch])
   const flushRef = useRef(flush)
   flushRef.current = flush
 
@@ -524,9 +532,8 @@ export default function BidWorkspace({
   // Дождаться записи очереди (перед тем, как база сама запишет цены снабжения).
   const settle = useCallback(async () => {
     saveFailed.current = false
-    for (let i = 0; i < 50 && (pending.current.size || inFlight.current); i++) {
-      if (!inFlight.current) await flushRef.current()
-      else await new Promise((r) => setTimeout(r, 100))
+    while (pending.current.size || inFlight.current) {
+      await flushRef.current()
       if (saveFailed.current) break
     }
   }, [])
@@ -892,9 +899,19 @@ export default function BidWorkspace({
               : ratesState !== 'ok' || formFields === null || !companyReady || kpState === null ? 'Загружаем ваши цены и анкету…'
                 : !okFiles.length ? 'Нет разобранных ведомостей ВОР' : ''
   const full = !waitHint && gaps.ready
-  const kpMode = kpState ? kpView({ state: kpState.state, editable: canEdit, supported: kpState.supported }) : null
+  const kpMode = kpState ? kpView({
+    state: kpState.state, editable: canEdit, supported: kpState.supported, failed: kpState.failed, incomplete: !waitHint && gaps.unpriced > 0,
+  }) : null
   const confirmedText = kpMode === 'confirmed' ? confirmedAtText(kpState.state.confirmed_at) : ''
   const needConfirm = kpMode === 'confirm' || kpMode === 'stale'
+  // Ведомости, не вошедшие в КП: до подтверждения — неразобранные на странице, после — записанные при нём.
+  const skippedTitles = skippedFiles.map((f) => fileTitle(f.file_name))
+  const skippedNotes = kpSkippedText(needConfirm ? skippedTitles
+    : kpMode === 'confirmed' || kpMode === 'closed-stale' ? kpState.state.skipped : [])
+  // Чего не хватает: пока анкета не заполнена, эта часть подсказки — ссылка в «Мою компанию».
+  const kpHint = waitHint || gaps.leftText
+  const anketaHint = !waitHint && editable && gaps.anketa
+    ? { before: gaps.before, text: gaps.anketa, to: { search: `?tab=company&from=${tenderId}` } } : null
 
   // Окно открывается само, когда на вкладке «Отправка КП» всё расценено и заполнено, а КП не подтверждено: при достижении 100 %
   // и при входе во вкладку. Закрыли — в этом заходе само не открывается. Рабочее место остаётся смонтированным и на «Тендерном
@@ -929,7 +946,13 @@ export default function BidWorkspace({
         await saveForm(tenderId, patch)
         setAnswers((a) => ({ ...a, ...patch }))
       }
-      const state = await confirmKp(tenderId, kpKeys(view))
+      const state = await confirmKp(tenderId, {
+        keys: kpKeys(view),
+        docs: files.map((f) => f.id),
+        priced: okFiles.filter((f) => !held.has(f.id)).map((f) => f.id),
+        skipped: skippedFiles.map((f) => f.id),
+        skippedTitles,
+      })
       kpSeq.current += 1 // чтения, начатые раньше, новую отметку не затрут
       setKpState({ supported: true, state })
       setDownloaded(false)
@@ -974,7 +997,7 @@ export default function BidWorkspace({
 
   const mailHref = kpMailHref(tender, counterpartyName)
   const markMailed = () => setMailed(true)
-  const withConfirm = kpMode === null || kpMode === 'confirm' || kpMode === 'stale' || kpMode === 'confirmed'
+  const withConfirm = kpMode === null || kpMode === 'error' || kpMode === 'confirm' || kpMode === 'stale' || kpMode === 'confirmed'
   const confirmed = kpMode === 'confirmed'
   const steps = {
     withConfirm, confirmed,
@@ -988,7 +1011,11 @@ export default function BidWorkspace({
       {vorError && <div className="bid-note is-warn" role="alert">{vorError}</div>}
       {formSyncError && <div className="bid-note is-warn" role="alert">{formSyncError}</div>}
       {formLoadError && <div className="bid-note is-warn">Анкета не загрузилась: {formLoadError}</div>}
-      {kpState?.failed && <div className="bid-note is-warn">Состояние подтверждения КП не загрузилось — обновите страницу.</div>}
+      {kpState?.failed && (
+        <div className="bid-note is-warn" role="alert">
+          Состояние подтверждения КП не загрузилось. <button type="button" className="bid-link" onClick={retryKp}>Повторить</button>
+        </div>
+      )}
       {files.length === 0 && !vor.error && (
         <div className="bid-note">ВОР ещё не опубликован — расценка появится, когда отдел загрузит ведомость в Excel.</div>
       )}
@@ -1028,16 +1055,14 @@ export default function BidWorkspace({
           pricedHint={pricedHint}
           vatText={vatText}
           kp={{
-            mode: kpMode, confirmedAt: kpState?.state?.confirmed_at, ready: full, hint: waitHint || gaps.leftText,
+            mode: kpMode, confirmedAt: kpState?.state?.confirmed_at, ready: full, hint: kpHint, anketa: anketaHint,
             busy: confirming, onConfirm: confirm,
           }}
         >
           {kpMode === 'stale' && (
             <div className="bid-note is-warn kp-stale" role="status">Цены или анкета изменились после подтверждения — подтвердите КП снова</div>
           )}
-          {needConfirm && skippedFiles.map((f) => (
-            <div key={f.id} className="bid-note is-warn kp-stale">Ведомость «{fileTitle(f.file_name)}» не разобрана и в КП не вошла.</div>
-          ))}
+          {skippedNotes.map((note, i) => <div key={i} className="bid-note is-warn kp-stale">{note}</div>)}
           {kpError && !dialogOpen && <div className="bid-note is-warn kp-stale" role="alert">{kpError}</div>}
           {tender.participationStatus !== 'declined' && (
             <KpMailNotice steps={steps} mailHref={mailHref} onMail={markMailed} onHow={() => setDialogOpen(true)} />
@@ -1053,7 +1078,9 @@ export default function BidWorkspace({
           confirmedText={confirmedText}
           canConfirm={needConfirm}
           ready={full}
-          hint={waitHint || gaps.leftText}
+          hint={kpHint}
+          anketa={anketaHint}
+          skipped={skippedNotes}
           confirming={confirming}
           onConfirm={confirm}
           onDownload={() => downloadAll(true)}

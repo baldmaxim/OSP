@@ -5,11 +5,12 @@ tbl as (select c.relrowsecurity, c.relforcerowsecurity from pg_class c where c.o
 pol as (select p.policyname, p.cmd, p.qual from pg_policies p where p.schemaname = 'public' and p.tablename = 'tender_bid_confirmations'),
 fn(sig, definer) as (values
   ('public.bid_kp_state(uuid,uuid)', true),
-  ('public.bid_kp_confirm(uuid,text[])', true),
+  ('public.bid_kp_confirm(uuid,uuid[],uuid[],uuid[],text[])', true),
   ('public.bid_admin_kp_confirmations()', true),
   ('osp_private.bid_kp_vor_docs(uuid)', true),
   ('osp_private.bid_kp_blank(uuid,uuid,timestamptz)', true),
-  ('osp_private.bid_kp_stale(uuid,uuid,uuid[])', true),
+  ('osp_private.bid_kp_stale(uuid,uuid,uuid[],uuid[],uuid[])', true),
+  ('osp_private.bid_kp_grown(uuid,uuid[],uuid[],uuid[],timestamptz)', true),
   ('osp_private.bid_kp_reset()', true)),
 def as (select f.sig, f.definer, p.prosecdef, p.proconfig, p.prosrc from fn f left join pg_proc p on p.oid = to_regprocedure(f.sig)),
 trg(tbl, name) as (values
@@ -39,8 +40,9 @@ checks(n, ok, what) as (
   union all
   select 5, coalesce((select prosrc like '%pg_advisory_xact_lock%' and prosrc like '%bid_can_edit(p_tender)%'
                              and prosrc like '%bid_kp_blank(%' and prosrc like '%bid_known_positions(%'
-                      from def where sig = 'public.bid_kp_confirm(uuid,text[])'), false),
-         'bid_kp_confirm: замок пары, права, анкета и состав ВОР'
+                             and prosrc like '%bid_kp_vor_docs(%' and prosrc like '%bid_kp_grown(%' and prosrc like '%sha256(%'
+                      from def where sig = 'public.bid_kp_confirm(uuid,uuid[],uuid[],uuid[],text[])'), false),
+         'bid_kp_confirm: замок пары, права, анкета, набор ведомостей и состав ВОР'
   union all
   select 6, coalesce((select prosrc like '%p_counterparty IS NOT NULL%is_admin()%' and prosrc like '%bid_access(p_tender)%'
                       from def where sig = 'public.bid_kp_state(uuid,uuid)'), false)
@@ -55,5 +57,12 @@ checks(n, ok, what) as (
               where g.tgname in ('tender_bid_rates_kp_reset_update', 'tender_bid_forms_kp_reset_update')
                 and pg_get_triggerdef(g.oid) like '%IS DISTINCT FROM%') = 2,
          'пересохранение тех же значений отметку не снимает'
+  union all
+  -- Замок в тексте функции раньше первой записи в расценку.
+  select 9, (select count(*) from pg_proc p
+              where p.oid in (to_regprocedure('public.bid_rates_save(uuid,jsonb)'), to_regprocedure('public.bid_supply_take(uuid,jsonb,boolean)'))
+                and position('pg_advisory_xact_lock' in p.prosrc) > 0
+                and position('pg_advisory_xact_lock' in p.prosrc) < position('public.tender_bid_rates' in p.prosrc)) = 2,
+         'запись цен берёт замок пары до первой строки'
 )
 select case when ok then 'OK' else 'FAIL' end || ' ' || what from checks order by n;

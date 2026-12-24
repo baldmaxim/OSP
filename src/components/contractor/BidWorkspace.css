@@ -602,6 +602,11 @@
 /* Подсказка — у обёртки: у выключенной кнопки её видно не во всех браузерах. */
 .kp-confirm > button:disabled { pointer-events: none; }
 .kp-left { display: none; }
+/* Анкета не заполнена — ссылка туда видна и без наведения; остальное — в подсказке кнопки. */
+.kp-left.has-link { display: block; margin-top: 0.3rem; font-size: 0.75rem; }
+.kp-left.has-link .kp-left-text { display: none; }
+.kp-left a, .kp-dlg-left a { color: var(--bid-warn-text); text-decoration: underline; }
+.kp-failed { font-size: 0.75rem; color: var(--bid-warn-text); }
 .kp-confirmed { display: inline-flex; align-items: center; gap: 0.5rem; text-align: left; }
 .kp-confirmed .bid-dl { flex: none; }
 .kp-confirmed small { font-size: 0.75rem; line-height: 1.3; font-weight: 500; color: var(--text-secondary); }
@@ -696,6 +701,7 @@
   .kp-confirm > button.sh-action-button { width: 100%; min-height: 2.5rem; }
   /* На телефоне подсказки при наведении нет — что осталось, пишем под кнопкой. */
   .kp-left { display: block; margin-top: 0.3rem; font-size: 0.75rem; color: var(--bid-warn-text); }
+  .kp-left.has-link .kp-left-text { display: inline; }
   .kp-nowrap { display: inline; }
   .kp-mail .sh-notice__icon { display: none; }
   .kp-actions .cab-btn, .kp-actions .sh-action-button { min-height: 2.5rem; }

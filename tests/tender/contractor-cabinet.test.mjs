@@ -458,7 +458,10 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await text(summary), /КП подтверждено \d\d\.\d\d\.\d{4}, \d\d:\d\d/)
       const sent = await calls(page, 'bid_kp_confirm')
       assert.equal(sent.length, 1)
-      assert.equal(sent[0].keys.length, 4)
+      assert.equal(sent[0].p_hashes.length, 4)
+      assert.ok(sent[0].p_hashes.every((h) => /^[0-9a-f]{16}$/.test(h)), 'вместо ключей позиций — отпечатки')
+      assert.equal(sent[0].p_docs.length, 1, 'ведомости, показанные на странице')
+      assert.deepEqual([sent[0].p_priced, sent[0].p_skipped], [sent[0].p_docs, []])
       assert.equal(await summary.getByRole('button', { name: 'Расценённый ВОР «ВОР паркинга.xlsx»' }).count(), 1, 'значок в строке ведомости')
       assert.equal(await dialog.count(), 0)
       const [file] = await Promise.all([page.waitForEvent('download'), summary.getByRole('button', { name: 'Скачать заполненное КП' }).click()])
@@ -536,6 +539,21 @@ describe('Кабинет подрядчика: расценка на сайте'
           await page.keyboard.press('Escape')
           await summary.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
           assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).isDisabled(), false)
+          // То же — в окне, и после подтверждения: пометка не пропадает, в базу ушли показанные ведомости и невошедшая.
+          const dialog = kpDialog(page)
+          await page.getByRole('button', { name: 'Как отправить КП' }).click()
+          await dialog.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
+          await dialog.getByRole('button', { name: 'Подтвердить КП' }).click()
+          await dialog.getByText(/^КП подтверждено /).waitFor({ timeout: 10000 })
+          await dialog.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
+          await dialog.getByRole('button', { name: 'Закрыть' }).last().click()
+          await summary.getByText('КП подтверждено').waitFor()
+          await summary.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
+          const [sent] = await calls(page, 'bid_kp_confirm')
+          assert.deepEqual(sent.p_skipped, ['doc-vor-bad'])
+          assert.equal(sent.p_docs.length, 2)
+          assert.equal(sent.p_priced.length, 1)
+          assert.ok(!sent.p_priced.includes('doc-vor-bad'))
         }
         assert.deepEqual(errors.filter((m) => !/кровли|vor2|хранилищ|download/i.test(m)), [], kind)
       } finally {
@@ -593,6 +611,124 @@ describe('Кабинет подрядчика: расценка на сайте'
       const box = await kpDialog(page).boundingBox()
       assert.ok(box.x >= 0 && box.x + box.width <= 390, `окно во всю ширину: ${JSON.stringify(box)}`)
       assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('запись цен идёт дольше обычного — «Подтвердить» дожидается её, а не отказывает', async () => {
+    const { page, errors, close } = await open('&formDone=1')
+    try {
+      await joinAndRead(page)
+      await priceAll(page, ['Армирование плиты'])
+      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.evaluate(() => {
+        const real = window.__fakeRpc.bid_rates_save
+        window.__fakeRpc.bid_rates_save = (args) => new Promise((resolve) => { window.__release = () => resolve(real(args)) })
+      })
+      const input = page.locator('.bid-vor tbody tr', { hasText: 'Армирование плиты' }).locator('.bid-money-input')
+      await input.fill('1000')
+      await input.press('Tab')
+      const dialog = kpDialog(page)
+      await dialog.waitFor({ timeout: 15000 })
+      await dialog.getByRole('button', { name: 'Подтвердить КП' }).click()
+      await page.waitForTimeout(6500)
+      assert.equal(await dialog.getByRole('alert').count(), 0, 'отказа нет — запись ещё идёт')
+      assert.equal(await dialog.getByRole('button', { name: 'Подтверждаем…' }).isDisabled(), true)
+      assert.deepEqual(await calls(page, 'bid_kp_confirm'), [])
+      await page.evaluate(() => window.__release())
+      await dialog.getByText(/^КП подтверждено /).waitFor({ timeout: 10000 })
+      assert.equal((await calls(page, 'bid_kp_confirm')).length, 1)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('отметка есть, а позиций без цены прибавилось — «подтвердите снова»; в закрытом тендере устаревшее подтверждение — «… · устарело»', async () => {
+    {
+      // Отметка действует по базе (тот же набор файлов), а цен у позиций нет.
+      const { page, errors, close } = await open('&formDone=1&kpDone=1&unpriced=1')
+      try {
+        await joinAndRead(page)
+        const summary = page.locator('.bid-vs-wrap')
+        await summary.getByText('изменились после подтверждения').waitFor({ timeout: 30000 })
+        assert.equal(await summary.getByText(/КП подтверждено/).count(), 0)
+        assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
+        assert.equal(await summary.getByRole('button', { name: /заполненное КП/i }).count(), 0)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+    {
+      const { page, errors, close } = await open()
+      try {
+        await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+        await page.evaluate(() => { window.__fakeKp['t-fin-second'] = { confirmed_at: '2026-10-28T12:40:00Z', items: 4, reset_at: null, stale_vor: true } })
+        await listTab(page, 'Завершённые').click()
+        await openTender(page, 641)
+        await openOffer(page)
+        const summary = page.locator('.bid-vs-wrap')
+        await summary.getByText('· устарело').waitFor({ timeout: 60000 })
+        assert.match(await text(summary), /КП подтверждено 28\.10\.2026, \d\d:\d\d · устарело/)
+        assert.equal(await summary.getByText('КП не подтверждено').count(), 0)
+        assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+        assert.equal(await kpDialog(page).count(), 0)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  it('отметка не прочиталась — это не «прежний портал»: «Не загрузилось» и «Повторить»', async () => {
+    const { page, errors, close } = await open('&formDone=1')
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      await page.evaluate(() => {
+        window.__kpStateReal = window.__fakeRpc.bid_kp_state
+        window.__fakeRpc.bid_kp_state = () => ({ data: null, error: { code: '57014', message: 'сервер не ответил' } })
+      })
+      await joinAndRead(page)
+      const summary = page.locator('.bid-vs-wrap')
+      await summary.getByText('Не загрузилось').waitFor({ timeout: 30000 })
+      assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+      assert.equal(await summary.getByRole('button', { name: /заполненное КП|расценённые ВОР|Расценённый ВОР/i }).count(), 0, 'значки — после подтверждения')
+      const note = page.getByRole('alert').filter({ hasText: 'Состояние подтверждения КП не загрузилось' })
+      await page.evaluate(() => { window.__fakeRpc.bid_kp_state = window.__kpStateReal })
+      await note.getByRole('button', { name: 'Повторить' }).click()
+      await summary.getByRole('button', { name: 'Подтвердить' }).waitFor({ timeout: 10000 })
+      assert.equal(await note.count(), 0)
+      assert.deepEqual(errors.filter((m) => !/сервер не ответил|Подтверждение КП/.test(m)), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('анкета не заполнена — в подсказке кнопки и в окне это ссылка в «Мою компанию» → «Для тендера»; карточка компании не читается — анкета на месте', async () => {
+    const { page, errors, close } = await open('&cardFail=1')
+    try {
+      await joinAndRead(page)
+      await priceAll(page)
+      const link = page.locator('.bid-vs-wrap .kp-left.has-link a')
+      await link.waitFor()
+      const label = await text(link)
+      assert.match(label, /анкет/i)
+      assert.equal(await page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
+      await page.getByRole('button', { name: 'Как отправить КП' }).click()
+      await kpDialog(page).getByRole('link', { name: label }).click()
+      await page.getByRole('heading', { name: /^Для тендера № 857/ }).waitFor({ timeout: 30000 })
+      assert.equal(await kpDialog(page).count(), 0)
+      // Карточка не прочиталась — плашка на месте раздела «Компания», остальное нарисовано.
+      await page.getByRole('alert').filter({ hasText: 'Сведения о компании не загрузились: Сбой чтения карточки' }).waitFor()
+      await page.getByRole('heading', { name: 'Учётная запись' }).waitFor()
+      await page.getByRole('link', { name: /Вернуться к тендеру № 857/ }).click()
+      await page.locator('.bid-ws').waitFor({ timeout: 30000 })
+      // И ссылка самой подсказки у кнопки.
+      await link.click()
+      await page.getByRole('heading', { name: /^Для тендера № 857/ }).waitFor()
+      assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
     } finally {
       await close()
     }
@@ -2560,6 +2696,17 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.deepEqual(errors, [])
     } finally {
       await close()
+    }
+    // Ведомость, не вошедшая в подтверждённое КП, названа в столбце «КП» и в карточке.
+    const skipped = await open('&page=admin&kpDone=1&kpSkipped=1')
+    try {
+      const row = skipped.page.locator('.cbp-table tbody tr', { hasText: 'ООО Альфа' })
+      await row.locator('.cbp-kp-skipped', { hasText: 'Ведомость «ВОР кровли» не разобрана и в КП не вошла.' }).waitFor({ timeout: 120000 })
+      await row.locator('.cbp-date').first().click()
+      await skipped.page.locator('.cbp-drawer-head .cbp-kp-skipped', { hasText: 'ВОР кровли' }).waitFor()
+      assert.deepEqual(skipped.errors, [])
+    } finally {
+      await skipped.close()
     }
     // Функции подтверждений нет (прежний портал) — столбца «КП» нет.
     const old = await open('&page=admin&kp=none')

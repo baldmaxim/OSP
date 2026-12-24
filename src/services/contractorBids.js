@@ -12,6 +12,7 @@ import { chunkList } from '../utils/inChunks'
 import { isMissingVersionColumn, withoutOlderVersions } from '../utils/docVersions'
 import { fetchFileBytes, requestDownloadUrl, unwrapFunction } from './s3'
 import { cabinetSandbox, setCabinetPreview } from './cabinetPreview'
+import { kpConfirmArgs } from '../utils/bidKpReady'
 
 export const BIDS_MIGRATION_HINT = 'Расценка на сайте появится после обновления базы (миграция 20261102_contractor_bids).'
 
@@ -745,7 +746,7 @@ export async function saveForm(tenderId, answers) {
 // Отметку ставит база (bid_kp_confirm), снимает она же при правке расценки или анкеты. Прежний портал этих функций не
 // имеет: { supported: false } — кабинет ведёт себя как раньше.
 
-// → { supported, state: { confirmed_at, items, reset_at, stale_vor, stale_form } | null }.
+// → { supported, state: { confirmed_at, items, reset_at, stale_vor, stale_form, skipped } | null }.
 // previewCounterpartyId — просмотр от имени подрядчика: настоящая отметка организации, поверх — черновик.
 export async function loadKpState(tenderId, previewCounterpartyId = null) {
   await writesDone(tenderId)
@@ -760,14 +761,15 @@ export async function loadKpState(tenderId, previewCounterpartyId = null) {
   return { supported: true, state: inSandbox(previewCounterpartyId) ? withSandboxKp(tenderId, state) : state }
 }
 
-// Подтвердить КП: keys — ключи позиций расценки (kpKeys). → новое состояние.
-export async function confirmKp(tenderId, keys) {
+// Подтвердить КП: page — то, что на странице (kpConfirmArgs: keys, docs, priced, skipped), skippedTitles — названия
+// неразобранных ведомостей (для черновика просмотра). → новое состояние.
+export async function confirmKp(tenderId, { skippedTitles = [], ...page }) {
   if (inSandbox()) {
-    const draft = { confirmed_at: new Date().toISOString(), items: keys.length, reset_at: null }
+    const draft = { confirmed_at: new Date().toISOString(), items: page.keys.length, reset_at: null, skipped: skippedTitles }
     cabinetSandbox().kp.set(tenderId, draft)
     return { ...draft, stale_vor: false, stale_form: false }
   }
-  return unwrap(await db.rpc('bid_kp_confirm', { p_tender: tenderId, p_keys: keys }))?.[0] || null
+  return unwrap(await db.rpc('bid_kp_confirm', await kpConfirmArgs(tenderId, page)))?.[0] || null
 }
 
 // Отметки всех организаций (только администратор): [{ tender_id, counterparty_id, ... }] | null — функции ещё нет.
