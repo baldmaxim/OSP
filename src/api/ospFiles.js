@@ -8,7 +8,8 @@
 //   удаление — delete: сервер удаляет сначала строку, затем объект; повтор безопасен (до 3 попыток);
 //   переименование — rename: новое имя в строке, объект не меняется; повтор безопасен (до 3 попыток);
 //   версии — upload с versionOf (новая версия файла того же списка) и version: файл — версия другого или самостоятельный
-//            (s3_documents.version_group_id, 20270307); повтор безопасен.
+//            (s3_documents.version_group_id, 20270307); повтор безопасен;
+//   перенос — move: файл заявки на проверку ДП/ДС в другую часть «Документов» (doc_category); повтор безопасен.
 // Модуль чистый: вызов сервера, fetch, хэш, ключ и паузы передаются извне (tests/osp-api/client.test.mjs).
 
 const PUT_ATTEMPTS = 3
@@ -152,5 +153,12 @@ export function createOspFiles({ call, fetchImpl, putImpl = null, digest, newId,
     return res.document
   }
 
-  return { upload, downloadUrl, remove, rename, describe, supplyNotes, version }
+  // Файл заявки на проверку ДП/ДС — в другую часть «Документов» (category — doc_category части). → строка s3_documents.
+  async function move(documentId, category) {
+    const res = await withRetries(RENAME_ATTEMPTS,
+      () => invoke({ action: 'move', document_id: documentId, category }), retryable)
+    return res.document
+  }
+
+  return { upload, downloadUrl, remove, rename, describe, supplyNotes, version, move }
 }

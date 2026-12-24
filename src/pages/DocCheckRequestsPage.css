@@ -979,6 +979,14 @@
 .dc-file-btn { width: 1.75rem; height: 1.75rem; }
 .dc-file-del:hover { color: var(--danger-color); }
 .dc-file-actions { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 0.375rem; }
+/* Строку можно перетащить в соседнюю часть («Понятийное соглашение» ⇄ «Загружаемые документы»). Кнопка «Перенести» — для
+   сенсорного экрана и клавиатуры: с мышью она скрыта, пока на неё не перешли Tab. */
+.dc-file.is-movable { cursor: grab; }
+.dc-file.is-movable:hover { background: var(--bg-secondary); }
+.dc-file.is-dragging { opacity: 0.45; cursor: grabbing; }
+@media (hover: hover) and (pointer: fine) and (min-width: 641px) {
+  .dc-file-move:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 /* «.md» (распознанный текст) к PDF: пунктир — файла нет, зелёная заливка — есть (различаются не только цветом). */
 .dc-file-md { border: 1px dashed var(--border-color-dark); font-family: inherit; font-size: var(--ui-hint); line-height: 1; font-weight: var(--ui-semibold); }
 span.dc-file-md { cursor: progress; }
