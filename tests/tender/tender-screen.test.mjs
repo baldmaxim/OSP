@@ -2854,3 +2854,77 @@ describe('Вкладки-карточки: недоступные вкладки
     }
   })
 })
+
+describe('Экран тендера сотрудника: путь крупнее', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+  let stand
+  let browser
+
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  const open = async (width, route = '/tenders/tender-1') => {
+    const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport: { width, height: 800 } })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&${BASE}&latency=0&shell=1`)
+    await page.locator('.tsc-head').waitFor({ timeout: 120000 })
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+
+  const measure = (page) => page.evaluate(() => {
+    const font = (el) => { const cs = getComputedStyle(el); return `${cs.fontSize}/${cs.lineHeight}` }
+    const rect = (el) => el.getBoundingClientRect()
+    const nav = document.querySelector('.tsc-crumbs')
+    const tail = nav.querySelector('.tsc-crumb-tail')
+    const cur = tail.querySelector('.tsc-crumb-cur')
+    const dept = tail.querySelector('a')
+    const main = document.querySelector('.main-content')
+    return {
+      nav: font(nav),
+      link: font(nav.querySelector('a')),
+      cur: font(cur),
+      h1: font(document.querySelector('.tsc-head h1')),
+      tail: tail.textContent,
+      // Номер в одной строке с разделом: вертикальные отрезки пересекаются, номер правее раздела.
+      sameLine: rect(cur).top < rect(dept).bottom && rect(cur).bottom > rect(dept).top && rect(cur).left >= rect(dept).right,
+      inside: rect(cur).right <= rect(document.querySelector('.tsc-head')).right,
+      overflow: {
+        doc: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        main: main ? main.scrollWidth - main.clientWidth : 0,
+        nav: nav.scrollWidth - nav.clientWidth,
+      },
+    }
+  })
+
+  it('путь 16/22 и номер 18/24 при прежнем h1 20/28; на 1280, 390 и 320 номер в одной строке с разделом, без прокрутки вбок, обе темы', async () => {
+    for (const width of [1280, 390, 320]) {
+      const { page, errors, close } = await open(width)
+      try {
+        for (const theme of ['light', 'dark']) {
+          await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
+          const m = await measure(page)
+          const name = `${width}, ${theme}: ${JSON.stringify(m)}`
+          assert.equal(m.nav, '16px/22px', name)
+          assert.equal(m.link, '16px/22px', name)
+          assert.equal(m.cur, '18px/24px', name)
+          assert.equal(m.h1, '20px/28px', name)
+          assert.equal(m.tail, 'Основное строительство/№ 200', name)
+          assert.equal(m.sameLine, true, name)
+          assert.equal(m.inside, true, name)
+          assert.deepEqual(m.overflow, { doc: 0, main: 0, nav: 0 }, name)
+        }
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+})
