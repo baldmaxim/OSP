@@ -100,7 +100,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.ctp-files').count(), 0, 'без заявки файлов нет')
 
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('[data-note="offer"]', { hasText: 'Заявка на рассмотрении' }).waitFor()
+      await page.locator('[data-note="offer"]', { hasText: 'Что дальше' }).waitFor()
       assert.equal((await calls(page, 'bid_request')).length, 1)
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
       // Решение 18.12.2026 (отмена решения 11.11.2026): файл ВОР — и в «Тендерном пакете» (скачивание), и в «Отправке КП».
