@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useImperativeHandle } from 'react'
 
 // task 410: лёгкая виртуализация <tbody> больших таблиц БЕЗ внешних зависимостей.
 //
@@ -45,7 +45,7 @@ function scrollParentOf(el) {
 //
 // `tag="ul"` — то же окно для списка (телефон): строки и распорки — <li>, `label` — подпись списка.
 export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, scrollRef, viewport = false, rowHeight = 40, overscan = 14,
-  tag: Body = 'tbody', className, label }) {
+  tag: Body = 'tbody', className, label, apiRef }) {
   const Spacer = (height) => (Body === 'tbody'
     ? <tr aria-hidden className="vt-spacer"><td colSpan={colSpan} style={{ height, padding: 0, border: 0 }} /></tr>
     : <li aria-hidden className="vt-spacer" style={{ height, padding: 0, border: 0 }} />)
@@ -62,6 +62,22 @@ export default function VirtualTableBody({ rows, rowCount, renderRow, colSpan, s
   const anchorRef = useRef(null)
   const rangeRef = useRef(range)
   rangeRef.current = range
+
+  // apiRef.current.scrollToIndex(i) — прокрутить к строке, которой нет в разметке (окно пересчитается событием прокрутки).
+  useImperativeHandle(apiRef, () => ({
+    scrollToIndex: (i) => {
+      const top = offsetsRef.current[Math.max(0, Math.min(i, count - 1))] || 0
+      if (viewport) {
+        const tb = tbodyRef.current
+        if (!tb) return
+        const parent = scrollParentOf(tb)
+        const base = parent === document.scrollingElement || parent === document.documentElement ? 0 : parent.getBoundingClientRect().top
+        parent.scrollTop += tb.getBoundingClientRect().top - base + top - 120
+      } else if (scrollRef?.current) {
+        scrollRef.current.scrollTop = Math.max(0, top - 120)
+      }
+    },
+  }), [count, viewport, scrollRef])
 
   const rebuildOffsets = useCallback(() => {
     const h = heightsRef.current

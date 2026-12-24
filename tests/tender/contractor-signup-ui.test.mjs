@@ -94,7 +94,7 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.equal(await page.getByRole('button', { name: 'Загрузить КП' }).count(), 0)
       assert.match(await page.locator('.bid-conditions').textContent(), /ГУ в размере 5 %/, 'особые условия — с сервера')
 
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')

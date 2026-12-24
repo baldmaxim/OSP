@@ -52,7 +52,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   const activeTab = (page) => page.locator('.tsc-tab.active').getAttribute('data-tab')
   const view = (page) => new URL(page.url()).searchParams.get('view')
   const waitCalls = (page, fn, n) => page.waitForFunction(([name, count]) => window.__bidCalls.filter((c) => c.fn === name).length >= count, [fn, n], { timeout: 30000 })
-  const concreteRow = (page) => page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+  const concreteRow = (page) => page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
   const openOffer = async (page) => {
     await tab(page, 'offer').click()
     await page.locator('.bid-ws').waitFor({ timeout: 60000 })

@@ -48,6 +48,29 @@
 .vor-grid .vor-c-unit { color: var(--text-secondary); }
 .vor-grid tbody .vor-pos:hover > td { background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-secondary)); }
 
+/* Вторая строка шапки и подвал. */
+.vor-grid thead tr.vor-head-sub th { top: var(--vor-head-row, 2.1rem); }
+.vor-grid thead tr:first-child th.vor-head-group { height: var(--vor-head-row, 2.1rem); }
+.vor-grid tfoot th,
+.vor-grid tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  background: var(--bg-tertiary);
+  border-top: 1px solid var(--table-divider);
+  border-bottom: 0;
+  font-weight: 600;
+}
+.vor-grid tfoot tr:not(:last-child) > * { bottom: var(--vor-foot-row, 2.1rem); }
+.vor-grid tfoot th { text-align: left; }
+.vor-grid tfoot .vor-pin { z-index: 5; }
+.vor-grid .vor-g > td { background: var(--bg-tertiary); font-weight: 600; }
+.vor-grid .vor-g-l1 > td { background: color-mix(in srgb, var(--bg-tertiary) 55%, var(--bg-secondary)); }
+.vor-grid .vor-g-l2 > td { background: var(--bg-secondary); }
+/* Поле, к которому переходят с клавиатуры, не прячется под шапкой и подвалом. */
+.vor-grid input { scroll-margin: 6rem 20rem; }
+.vor-phone input { scroll-margin: 6rem 0; }
+
 /* Сохранённые «пустые» строки ВОР заметны и не теряются. */
 .vor-grid tbody .vor-empty > td,
 .vor-list > li.vor-empty { background: color-mix(in srgb, var(--text-secondary) 12%, var(--bg-secondary)); }

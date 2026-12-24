@@ -115,7 +115,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await tab('Материалы').locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 30000 })
       assert.equal(await tab('Работы').locator('.bid-tab-count').textContent(), '2')
 
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800,5')
       await concrete.locator('.bid-money-input').press('Enter')
@@ -152,7 +152,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await concrete.waitFor({ timeout: 60000 })
       // Как bid_rates_save после замены ведомости: арматуры в ВОР больше нет — отказ всей порции.
       await page.evaluate(() => {
@@ -162,7 +162,7 @@ describe('Кабинет подрядчика: расценка на сайте'
             { data: null, error: { code: '22023', message: 'Позиции нет в ВОР этого тендера — обновите страницу' } })
           : real(args))
       })
-      const rebar = page.locator('.bid-table tbody tr', { hasText: 'Арматура А500С d12' })
+      const rebar = page.locator('.bid-vor tbody tr', { hasText: 'Арматура А500С d12' })
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
       await rebar.locator('.bid-money-input').fill('90000')
@@ -301,9 +301,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Ничего не расценено — суммы сводки выделены: 2 ВОР × 3 суммы + ИТОГО.
       assert.equal(await summary.locator('.bid-vs-num.is-incomplete').count(), 9)
       await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-missing', { hasText: 'без цены 2' }).waitFor()
-      assert.equal(await page.locator('.bid-table tbody tr.is-unpriced').count(), 2)
+      assert.equal(await page.locator('.bid-vor tbody tr.is-unpriced').count(), 2)
       // Просьба пользователя 27.11.2026: строка без цены не заливается — жёлтым только поле цены, как в «Тендерах на материалы».
-      const unpriced = page.locator('.bid-table tbody tr.is-unpriced').first()
+      const unpriced = page.locator('.bid-vor tbody tr.is-unpriced').first()
       await page.mouse.move(0, 0)
       const colors = await unpriced.evaluate((tr) => ({
         name: getComputedStyle(tr.querySelector('.bid-col-name')).backgroundColor,
@@ -312,19 +312,19 @@ describe('Кабинет подрядчика: расценка на сайте'
         input: getComputedStyle(tr.querySelector('.bid-money-input')).backgroundColor,
         border: getComputedStyle(tr.querySelector('.bid-money-input')).borderTopColor,
       }))
-      const row0 = await page.locator('.bid-table tbody tr').first().getAttribute('class')
-      const plain = /is-alt/.test(await unpriced.getAttribute('class')) ? 'rgb(244, 246, 249)' : 'rgba(0, 0, 0, 0)'
+      const row0 = await page.locator('.bid-vor tbody tr').first().getAttribute('class')
+      const plain = /is-alt/.test(await unpriced.getAttribute('class')) ? 'rgb(244, 246, 249)' : 'rgb(255, 255, 255)'
       assert.equal(colors.name, plain, `строка не заливается (${row0})`)
       assert.equal(colors.price, plain, 'ячейка цены — как строка')
       assert.equal(colors.sum, plain, 'ячейка суммы — как строка')
       assert.equal(colors.input, 'rgb(255, 251, 235)', 'поле цены — жёлтым (--warning-light)')
       assert.equal(colors.border, 'rgb(252, 211, 77)', 'рамка поля цены — --warning-muted')
       // Строки — через одну подложкой (классом по номеру строки), наименование — тёмным, полужирнее.
-      assert.deepEqual(await page.locator('.bid-table tbody tr').evaluateAll((els) => els.map((e) => e.classList.contains('is-alt'))), [false, true])
-      assert.equal(await page.locator('.bid-table tbody tr .bid-name').first().evaluate((el) => getComputedStyle(el).fontWeight), '500')
+      assert.deepEqual(await page.locator('.bid-vor tbody tr').evaluateAll((els) => els.map((e) => e.classList.contains('is-alt'))), [false, true])
+      assert.equal(await page.locator('.bid-vor tbody tr .bid-name').first().evaluate((el) => getComputedStyle(el).fontWeight), '500')
 
       // Цена бетона — одна на тендер, суммы — по каждой ведомости (130,5 м3 в каждой).
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /261/, 'все ВОР — объём суммой')
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
@@ -333,7 +333,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await text(row('ВОР паркинга').locator('.bid-vs-num').nth(0)), '1 017 900,00')
       assert.match(await row('ВОР паркинга').locator('.bid-vs-num').nth(0).getAttribute('title'), /без цены 1 из 2/)
       assert.equal(await text(summary.locator('.bid-vs-total .bid-vs-num').nth(0)), '2 035 800,00')
-      assert.equal(await page.locator('.bid-table tbody tr.is-priced').count(), 1)
+      assert.equal(await page.locator('.bid-vor tbody tr.is-priced').count(), 1)
       assert.notEqual(await concrete.locator('.bid-money-input').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(255, 251, 235)',
         'расценённая позиция — поле цены без жёлтого')
 
@@ -400,14 +400,14 @@ describe('Кабинет подрядчика: расценка на сайте'
       await held.waitFor({ timeout: 60000 })
       assert.match(await text(held), /ВОР паркинга изм\.1.*ждёт подтверждения отдела.*не входит в итог/)
       await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor()
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/, 'объём только актуальной ведомости')
       assert.match(await text(concrete.locator('.bid-change')), /объём: было 100 м3/)
 
       await page.locator('.bid-tab', { hasText: 'Работы' }).click()
-      assert.match(await text(page.locator('.bid-table tbody tr', { hasText: 'Армирование плиты' }).locator('.bid-change')), /новая/)
+      assert.match(await text(page.locator('.bid-vor tbody tr', { hasText: 'Армирование плиты' }).locator('.bid-change')), /новая/)
       await page.getByLabel('только изменения ВОР').check()
-      assert.equal(await page.locator('.bid-table tbody tr').count(), 1)
+      assert.equal(await page.locator('.bid-vor tbody tr').count(), 1)
 
       // Убранное — списком; своя цена убранной позиции — «перенести» на похожую без цены.
       const removed = page.locator('details.bid-removed', { hasText: 'Убрано из ВОР' })
@@ -484,7 +484,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       const bar = page.locator('.bid-supply.is-granted')
       await bar.waitFor({ timeout: 60000 })
       assert.match(await text(bar), /у 1 поз\. материалов/)
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await page.locator('th', { hasText: 'Цена СУ-10' }).waitFor()
       assert.match(await text(concrete.locator('.bid-col-supply')), /7 500,00/)
 
@@ -521,9 +521,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       const bar = page.locator('.bid-supply.is-granted')
       await bar.waitFor({ timeout: 60000 })
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       const invoice = concrete.getByRole('button', { name: 'Счёт снабжения «Счёт ПСК № 072813.pdf»: Бетон В25 W8' })
-      const heads = (await page.locator('.bid-table thead th').allTextContents()).map((h) => h.trim())
+      const heads = (await page.locator('.bid-vor thead th').allTextContents()).map((h) => h.trim())
       assert.equal(heads[heads.indexOf('Цена СУ-10, ₽') + 1], 'Счёт', 'колонка «Счёт» — сразу после «Цены СУ-10»')
       assert.equal(await invoice.count(), 0, 'цену не брали — счёта нет')
       assert.equal(await text(concrete.locator('.bid-col-supdoc')), '—')
@@ -630,7 +630,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         }, [bidItemKey('Арматура А500С d12'), bidUnitKey('т'), bidItemKey('Бетон В25 W8'), bidUnitKey('м3'), !query])
         await openTender(page, 857)
         await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-        const rebar = page.locator('.bid-table tbody tr', { hasText: 'Арматура А500С d12' })
+        const rebar = page.locator('.bid-vor tbody tr', { hasText: 'Арматура А500С d12' })
         await rebar.locator('.bid-hint', { hasText: 'ваша цена в тендере № 905' }).waitFor({ timeout: 60000 })
         assert.match(await text(rebar.locator('.bid-hint')), /64 000,00 ₽/, 'последняя цена')
         await page.getByRole('button', { name: 'Мои прошлые цены (1)' }).waitFor()
@@ -638,7 +638,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         if (query) assert.equal(viaFn.length, 0)
         else {
           assert.deepEqual(viaFn.map((c) => [c.p_tender, c.keys]), [['t-open', 4]], 'один запрос: 4 позиции тендера')
-          assert.equal(await page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-hint').count(), 0, 'цена снабжения — не подсказка')
+          assert.equal(await page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-hint').count(), 0, 'цена снабжения — не подсказка')
         }
         assert.deepEqual(errors, [])
       } finally {
@@ -780,7 +780,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await page.locator('.bid-vs-total .bid-vs-num').nth(0).getAttribute('title'), /без цены 2 из 2/, 'цена другой организации в просмотр не попала')
       await page.getByRole('button', { name: 'Загрузить файл с ценами' }).waitFor()
       // Цену можно ввести, как подрядчику: она остаётся на экране (черновик просмотра), в базу не уходит.
-      const input = page.locator('.bid-table .bid-money-input:not([disabled])').first()
+      const input = page.locator('.bid-vor .bid-money-input:not([disabled])').first()
       await input.fill('1234')
       await input.press('Tab')
       await page.waitForTimeout(1200)
@@ -834,7 +834,7 @@ describe('Кабинет подрядчика: расценка на сайте'
           .map((e) => Math.round(e.getBoundingClientRect().top)))
         assert.equal(new Set(rowsOf).size, rowsOf.length, 'каждая ведомость — своей строкой')
         // Под позицией — не перечень всех шести ВОР, а число; названия — в подсказке.
-        const docs = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-docs')
+        const docs = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-docs')
         assert.equal(await text(docs), 'во всех ВОР (6)')
         assert.equal((await docs.getAttribute('title')).split('\n').length, 6)
         const tables = await page.evaluate((n) => window.__supabaseStats.requests.slice(n).map((r) => r.table), before)
@@ -881,7 +881,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
       await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
@@ -936,9 +936,9 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      const row = (name) => page.locator('.bid-table tbody tr', { hasText: name })
+      const row = (name) => page.locator('.bid-vor tbody tr', { hasText: name })
       const priceIs = (name, re) => page.waitForFunction(([n, src]) => {
-        const tr = [...document.querySelectorAll('.bid-table tbody tr')].find((t) => t.textContent.includes(n))
+        const tr = [...document.querySelectorAll('.bid-vor tbody tr')].find((t) => t.textContent.includes(n))
         return new RegExp(src).test(String(tr?.querySelector('.bid-money-input')?.value || '').replace(/\s/g, ' '))
       }, [name, re.source], { timeout: 10000 })
       await row('Бетон В25 W8').waitFor({ timeout: 60000 })
@@ -1019,7 +1019,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await text(page.locator('tr.bid-vs-vat', { hasText: 'НДС: 22 %' })), /в т\. ч\. 0,00 ₽/)
       // Цена → в т. ч. НДС 22 %: 1000 × 130,5 = 130 500 → НДС 23 532,79.
       await page.locator('.bid-tab', { hasText: 'Материалы' }).click()
-      const concrete = page.locator('.bid-table tbody tr', { hasText: 'Бетон В25 W8' })
+      const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await concrete.locator('.bid-money-input').fill('1000')
       await concrete.locator('.bid-money-input').press('Enter')
       await page.locator('tr.bid-vs-vat', { hasText: 'НДС: 22 %' }).filter({ hasText: /23\s532,79/ }).waitFor({ timeout: 10000 })

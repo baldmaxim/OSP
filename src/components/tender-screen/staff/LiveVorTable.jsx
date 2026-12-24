@@ -26,6 +26,7 @@ const PRICES = [
 const TAIL = [
   { key: 'note', title: 'Примечание', width: 8.4, align: 'left' },
   { key: 'mark', title: 'Отметка об изменении', phoneOnly: true, mobile: 'sub' },
+  { key: 'location', title: 'Место', phoneOnly: true },
   { key: 'composition', title: 'Состав', phoneOnly: true },
   { key: 'files', title: 'Файлы', phoneOnly: true },
   { key: 'change', title: 'Изменения', width: 11, align: 'left' },
@@ -81,6 +82,8 @@ export default function LiveVorTable({ content, diff, onlyChanges, prices, isBas
       case 'name': return (
         <>
           {row.description || <span className="vor-empty-label">(пустая строка)</span>}
+          {/* Исключённые идут общим списком, без разделов места — оно под названием. */}
+          {entry.excluded && printed.locationLabel && <span className="vor-sub">{printed.locationLabel}</span>}
           {!phone && printed.files?.length > 0 && <span className="vor-sub">Файлы: {printed.files.join('; ')}</span>}
           {!phone && printed.composition && <span className="vor-sub">{printed.composition}</span>}
         </>
@@ -95,6 +98,7 @@ export default function LiveVorTable({ content, diff, onlyChanges, prices, isBas
       case 'total': return num(priceOf(entry)?.total)
       case 'note': return printed.notes || '—'
       case 'mark': return changeMark(entry)
+      case 'location': return (!entry.excluded && printed.locationLabel) || null
       case 'composition': return printed.composition || null
       case 'files': return printed.files?.length ? printed.files.join('; ') : null
       case 'change': return changeMark(entry)

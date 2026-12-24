@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import {
   loadTenderFiles, downloadFileBytes, loadServerPositions, loadMyRates, loadRateHistory, saveRates, loadFormFields, loadMyForm, loadBidFiles,
   loadVorSuperseded, saveForm, VOR_CATEGORIES, loadVorChanges, loadSupplyAccess, loadSupplyPrices, requestSupplyPrices, takeSupplyPrices,
@@ -185,6 +185,7 @@ export default function BidWorkspace({
   const [ratesState, setRatesState] = useState('loading') // loading | ok | error
   const [history, setHistory] = useState(null)
   const [tab, setTab] = useState('material')
+  const panelId = useId()
   // keepInput: анкета открывалась — она остаётся смонтированной при смене подвкладки (записи и повтор живут в ней).
   const [formOpened, setFormOpened] = useState(false)
   useEffect(() => { if (tab === 'form') setFormOpened(true) }, [tab])
@@ -354,6 +355,8 @@ export default function BidWorkspace({
   const pending = useRef(new Map())
   const timer = useRef(null)
   const inFlight = useRef(false)
+  // Сколько раз цена позиции уже уходила на запись: Esc по этому счётчику знает, видела ли база новую цену.
+  const sent = useRef(new Map()) // ключ → цены, уходившие на запись, по порядку — для Esc
 
   const loadRates = useCallback(async () => {
     setRatesState('loading')
@@ -429,6 +432,7 @@ export default function BidWorkspace({
     if (inFlight.current || pending.current.size === 0) return
     inFlight.current = true
     const batch = [...pending.current.values()]
+    for (const [key, row] of pending.current) sent.current.set(key, [...(sent.current.get(key) || []), row.price])
     pending.current.clear()
     setSave((s) => ({ ...s, busy: true }))
     let rearm = true
@@ -446,6 +450,8 @@ export default function BidWorkspace({
       for (const row of batch) {
         const k = `${row.kind}|${row.key}|${row.unit_key}`
         if (!pending.current.has(k)) pending.current.set(k, row)
+        // Отказ или обрыв связи: считаем, что цена до базы не дошла.
+        sent.current.set(k, (sent.current.get(k) || []).slice(0, -1))
       }
       rearm = !PERMANENT_SAVE.has(String(e?.code || ''))
       setSave({ busy: false, failed: pending.current.size, error: e.message || String(e), stale: false, savedAt: null })
@@ -499,6 +505,24 @@ export default function BidWorkspace({
     clearTimeout(timer.current)
     timer.current = setTimeout(() => flushRef.current(), SAVE_DELAY_MS)
   }, [editable, blockedKeys])
+
+  // Esc в поле цены: вернуть цену, какой она была до правки. Набранное ещё не уходило — база остаётся с прежней ценой и её
+  // источником (в том числе «цена снабжения»). Уже уходило — прежняя сумма записывается обычной правкой; отметку «цена снабжения»
+  // ставит только база, поэтому такая цена становится ручной.
+  const ratesRef = useRef(rates)
+  ratesRef.current = rates
+  const startPriceEdit = useCallback((position) => {
+    const rate = ratesRef.current.get(position.key)
+    return { price: rate?.price ?? null, source: rate?.source || 'manual', sent: sent.current.get(position.key)?.length || 0 }
+  }, [])
+  const revertPrice = useCallback((position, snapshot) => {
+    if (!snapshot) return
+    // Уходила ли на запись другая цена: запись одного комментария цену не меняет.
+    const changed = (sent.current.get(position.key) || []).slice(snapshot.sent).some((price) => price !== snapshot.price)
+    const current = ratesRef.current.get(position.key)
+    if (!changed && (current?.price ?? null) === snapshot.price && (current?.source || 'manual') === snapshot.source) return
+    commit(position, { price: snapshot.price, source: changed && snapshot.source === 'supply' ? 'manual' : snapshot.source })
+  }, [commit])
 
   const commitMany = useCallback((list) => {
     for (const { position, patch } of list) commit(position, patch)
@@ -808,6 +832,15 @@ export default function BidWorkspace({
     { key: 'kp', label: 'Структура КП' },
     { key: 'form', label: 'Анкета', warn: (needVat && canEdit) || formFailed, warnTitle: formFailed ? 'Часть ответов анкеты не записалась' : 'Не указана ставка НДС' },
   ]
+  const onTabKey = (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
+    if (!step && e.key !== 'Home' && e.key !== 'End') return
+    e.preventDefault()
+    const at = tabs.findIndex((t) => t.key === tab)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + step + tabs.length) % tabs.length
+    setTab(tabs[next].key)
+    e.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus()
+  }
   const shownVors = view.vors.filter((v) => !v.held)
   const allTotal = totals.total.total
   // Ставка НДС — строкой под ИТОГО сводки; не указана — кнопка ведёт в анкету.
@@ -890,9 +923,10 @@ export default function BidWorkspace({
 
       <section className="bid-pricing" aria-label="Расценка позиций">
         <div className="bid-toolbar">
-          <nav className="bid-tabs" role="tablist" aria-label="Расценка позиций">
+          <nav className="bid-tabs" role="tablist" aria-label="Расценка позиций" onKeyDown={onTabKey}>
             {tabs.map((t) => (
-              <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
+              <button key={t.key} type="button" role="tab" aria-selected={tab === t.key} id={`${panelId}-${t.key}`}
+                aria-controls={panelId} tabIndex={tab === t.key ? 0 : -1}
                 className={`bid-tab${tab === t.key ? ' is-active' : ''}`} onClick={() => setTab(t.key)}>
                 {t.label}
                 {t.count != null && <span className="bid-tab-count">{t.count}</span>}
@@ -940,6 +974,7 @@ export default function BidWorkspace({
           <BidImportLog log={importLog} rates={rates} canEdit={editable} busy={supply.busy} onRestore={restoreImport} onHide={() => saveImportLog(null)} />
         )}
 
+        <div className="bid-panel" role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`}>
         {!keepInput && tab === 'form' && formPanel}
         {keepInput && (formOpened || tab === 'form') && <div hidden={tab !== 'form'}>{formPanel}</div>}
         {(tab === 'material' || tab === 'work') && (
@@ -966,11 +1001,14 @@ export default function BidWorkspace({
             vatMissing={vatMissing}
             onPickVat={pickVat}
             onCommit={commit}
+            onEditStart={startPriceEdit}
+            onRevert={revertPrice}
           />
         )}
         {tab === 'kp' && (
-          <BidStructureView files={okFiles.filter((f) => !held.has(f.id))} rates={rates} vatText={vatText} vatMissing={vatMissing} onPickVat={pickVat} />
+          <BidStructureView files={okFiles.filter((f) => !held.has(f.id))} rates={rates} vat={vat} vatText={vatText} vatMissing={vatMissing} onPickVat={pickVat} />
         )}
+        </div>
       </section>
 
       {(orphans.length > 0 || removedByVor.length > 0) && (

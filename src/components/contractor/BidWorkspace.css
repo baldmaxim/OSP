@@ -150,14 +150,6 @@
 .bid-table > tbody > tr:hover > td { background: var(--bid-row-hover); }
 .bid-table > tbody > tr:focus-within > td { background: var(--bid-row-focus); }
 .bid-table > tbody > tr:focus-within > td:first-child { box-shadow: inset 3px 0 0 var(--primary-color); }
-.bid-w-n { width: 3rem; }
-.bid-w-num { width: 4rem; }
-.bid-w-code { width: 4.5rem; }
-.bid-w-unit { width: 5.5rem; }
-.bid-w-vol { width: 7rem; }
-.bid-w-price { width: 10rem; }
-.bid-w-sum { width: 9rem; }
-.bid-w-note { width: 14rem; }
 .bid-col-n { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .bid-col-name { overflow-wrap: anywhere; hyphens: auto; }
 /* Наименование — тёмным и полужирнее подсказок под ним (27.11.2026: «текст позиций виднее»). */
@@ -180,22 +172,62 @@
 .bid-money-input { text-align: right; font-variant-numeric: tabular-nums; }
 .bid-money-input:focus, .bid-note-input:focus { outline: 2px solid var(--primary-color); outline-offset: 0; }
 .bid-money-input:disabled, .bid-note-input:disabled { background: transparent; border-color: transparent; color: var(--text-primary); opacity: 1; }
+/* ── Списки «Материалы», «Работы» и «Структура КП» на общей таблице ВОР (components/vor-table) ── */
+.bid-vor { --bid-zebra: #f4f6f9; --bid-row-hover: #e9f1f8; --bid-row-focus: #e3f6fa; }
+[data-theme='dark'] .bid-vor { --bid-zebra: #182234; --bid-row-hover: #273449; --bid-row-focus: #1d3647; }
+.bid-vor.vor-grid tbody tr.vor-item > td { vertical-align: top; }
+.bid-vor.vor-grid tbody tr.is-alt > td { background: var(--bid-zebra); }
+.bid-vor.vor-grid tbody tr.vor-pos:hover > td { background: var(--bid-row-hover); }
+.bid-vor.vor-grid tbody tr.vor-pos:focus-within > td { background: var(--bid-row-focus); }
+.bid-vor.vor-grid tbody tr.vor-pos:focus-within > td.vor-c-num { box-shadow: inset 3px 0 0 var(--primary-color); }
+.bid-vor.vor-grid :is(tbody, tfoot) td:is(.bid-col-supply, .bid-col-price, .bid-col-sum) { text-align: right; }
+.bid-vor.vor-grid tbody tr.vor-item > td.bid-col-sum { font-weight: 600; }
+.bid-vor.vor-grid tbody tr.vor-item > td.vor-c-num { padding-left: 0.25rem; padding-right: 0.25rem; white-space: nowrap; }
 /* Позиция без цены — жёлтым только поле цены, как в «Тендерах на материалы» (27.11.2026: заливка всей строки мешала читать). */
-.bid-table tr.is-unpriced .bid-money-input:not(:disabled) { border-color: var(--warning-muted, #fcd34d); background: var(--warning-light, #fffbeb); }
-.bid-table tr.is-unpriced .bid-money-input:not(:disabled)::placeholder { color: var(--warning-color, #b45309); opacity: 0.85; }
-/* Пустое примечание — без рамки, пока строку не навели и не начали в ней ввод: рамка в каждой строке спорила с полем цены. */
-@media (hover: hover) and (min-width: 641px) {
-  .bid-table > tbody > tr:not(:hover):not(:focus-within) .bid-note-input:placeholder-shown:not(:disabled) { border-color: transparent; background: transparent; }
+.bid-vor .is-unpriced .bid-money-input:not(:disabled) { border-color: var(--warning-muted, #fcd34d); background: var(--warning-light, #fffbeb); }
+.bid-vor .is-unpriced .bid-money-input:not(:disabled)::placeholder { color: var(--warning-color, #b45309); opacity: 0.85; }
+/* Пустой комментарий — без рамки, пока строку не навели и не начали в ней ввод: рамка в каждой строке спорила с полем цены. */
+@media (hover: hover) and (min-width: 761px) {
+  .bid-vor.vor-grid tbody tr:not(:hover):not(:focus-within) .bid-note-input:placeholder-shown:not(:disabled) { border-color: transparent; background: transparent; }
 }
 
 /* Лист «КП» */
-.bid-kp-table { min-width: 64rem; }
-.bid-kp-section td { background: var(--bg-tertiary); font-weight: 700; }
-.bid-kp-section.lvl-0 td { font-size: 0.875rem; }
-.bid-kp-section.lvl-2 td, .bid-kp-section.lvl-3 td { font-weight: 600; background: var(--bg-secondary); }
-.bid-kp-material .bid-kp-name { padding-left: 1.25rem; color: var(--text-secondary); }
-.bid-kp-code { color: var(--text-tertiary); }
-.bid-kp-table tr.is-empty .num { color: var(--text-tertiary); }
+.bid-kp.vor-grid tbody tr.vor-material > td.vor-c-name { color: var(--text-secondary); }
+.bid-kp :is(td, tfoot th, .vor-row-side) .bid-kp-missing { display: block; margin-left: 0; }
+.bid-kp-partial { color: var(--bid-warn-text); border-bottom: 1px dotted currentColor; }
+.bid-kp-aside { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Телефон: позиция списка — карточкой, цена и сумма рядом справа, комментарий под наименованием. */
+.bid-vor .vor-list > li.is-alt { background: var(--bid-zebra); }
+.bid-vor .vor-list > li.vor-item:focus-within { background: var(--bid-row-focus); }
+.bid-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(6.5rem, 34%, 8.5rem);
+  align-items: start;
+  gap: 0.4rem 0.5rem;
+  padding: 0.6rem;
+}
+.bid-card-num { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bid-card-main { min-width: 0; overflow-wrap: anywhere; }
+.bid-card-volume, .bid-card-supply { display: block; margin-top: 0.2rem; font-size: 0.75rem; color: var(--text-secondary); }
+.bid-card-money { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; text-align: right; }
+.bid-card-money .bid-money-input, .bid-card-note .bid-note-input { height: 2.5rem; }
+.bid-card-sum { font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bid-card-note { grid-column: 1 / -1; }
+.bid-card-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  padding: 0.6rem;
+  border-top: 1px solid var(--table-divider);
+  border-radius: 0 0 8px 8px;
+  background: var(--bg-tertiary);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 
 /* Анкета */
 .bid-form { display: flex; flex-direction: column; gap: 0.6rem; }
@@ -511,6 +543,7 @@
 .bid-dl:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
 /* Блок расценки: вкладки и действия одной строкой, цены снабжения (на «Материалах»), что сделала загрузка цен из файла, таблица. */
+.bid-panel { display: flex; flex-direction: column; gap: 0.65rem; min-width: 0; }
 .bid-pricing {
   display: flex;
   flex-direction: column;
@@ -575,10 +608,6 @@
 [data-theme='dark'] .bid-change.is-added { color: #6ee7b7; }
 
 /* Цена снабжения СУ-10 */
-.bid-w-supply { width: 8.5rem; }
-/* Колонка «Цена СУ-10» — таблица шире: иначе фиксированные колонки (57 rem) съели бы всё место «Наименования» (на телефоне строка
-   вытягивалась на экран). 56 rem прежней таблицы + 8,5 rem колонки. */
-.bid-table.has-supply { min-width: 66rem; }
 .bid-col-supply { color: var(--text-secondary); }
 .bid-col-supply .bid-take { display: block; margin-left: auto; font-size: 0.75rem; }
 .bid-muted-cell { color: var(--text-tertiary); }
@@ -647,9 +676,7 @@
   .bid-import-log-acts .cab-btn, .bid-import-conflicts-acts .cab-btn { flex: 1 1 auto; white-space: normal; }
 }
 /* Счёт снабжения у взятой цены (20270302): своя колонка «Счёт» рядом с «Ценой СУ-10» (просьба пользователя 25.11.2026), кнопка — окно
-   просмотра. Таблица шире ещё на колонку: 66 rem + 6 rem. Несколько счетов (разные ВОР) — переносом в той же ячейке. */
-.bid-w-supdoc { width: 6rem; }
-.bid-table.has-supply-docs { min-width: 72rem; }
+   просмотра. Несколько счетов (разные ВОР) — переносом в той же ячейке. */
 .bid-col-supdoc .bid-doc-link {
   display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 0.5rem; font-size: 0.75rem; white-space: nowrap;
 }
