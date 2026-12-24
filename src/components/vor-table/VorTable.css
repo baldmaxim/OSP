@@ -95,6 +95,21 @@
 
 .vor-table :is(.vor-fold, .vor-link, .vor-row-main):focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 
+.vor-search {
+  width: 17rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--table-divider);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+}
+.vor-search:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -1px; }
+.vor-void { padding: 1.5rem; border: 1px solid var(--table-divider); border-radius: 8px; color: var(--text-secondary); text-align: center; }
+@media (max-width: 760px) { .vor-search { width: 100%; min-height: 2.5rem; } }
+
 /* ── Телефон ── */
 .vor-phone { border: 1px solid var(--table-divider); border-radius: 8px; background: var(--bg-secondary); }
 .vor-list { margin: 0; padding: 0; list-style: none; }
@@ -127,8 +142,9 @@
 .vor-material .vor-row-name { font-weight: 400; }
 .vor-material .vor-row { padding-left: 0.6rem; }
 .vor-row-sub { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0.35rem; color: var(--text-secondary); }
-.vor-row-side { grid-column: 2; grid-row: 1; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.vor-row-side { grid-column: 2; grid-row: 1; display: grid; justify-items: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .vor-details { display: grid; gap: 0.3rem; margin: 0; padding: 0.2rem 0.6rem 0.7rem 3.4rem; }
-.vor-details > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.75rem; }
+/* Подпись не шире половины строки и не сжимается длинным значением. */
+.vor-details > div { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); gap: 0.75rem; }
 .vor-details dt { color: var(--text-secondary); }
 .vor-details dd { margin: 0; text-align: right; overflow-wrap: anywhere; }

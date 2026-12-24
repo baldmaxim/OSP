@@ -2,7 +2,7 @@
 .lv-card { min-width: 0; border: 1px solid var(--border-color, #d8dee7); border-radius: 0.4375rem; padding: 0.75rem; margin: 0.625rem 0; background: var(--bg-card, #fff); color: var(--text-primary, #17253a); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .lv-title-row { display:flex; gap:0.5rem; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
 .lv-card h3,.lv-card h4 { margin:0 0 0.3125rem; font-size:0.9375rem; }
-.lv-subtitle,.lv-row-meta,.lv-note { color:var(--text-secondary,#667287); font-size:0.75rem; }
+.lv-subtitle,.lv-note { color:var(--text-secondary,#667287); font-size:0.75rem; }
 .lv-badge { display:inline-flex; align-items:center; border-radius:0.25rem; padding:0.1875rem 0.4375rem; font-size:0.6875rem; font-weight:600; white-space:normal; }
 .lv-ok { background:#e5f5e9; color:#19613a; }.lv-warn { background:#fff3d9; color:#845a09; }.lv-danger { background:#fbe6e6; color:#a72b2b; }.lv-muted { background:#edf0f5; color:#596477; }
 .lv-statuses {
@@ -50,44 +50,33 @@
 .lv-compare select,.lv-select select,.lv-dialog input { max-width:100%; min-width:0; padding:0.375rem; border:1px solid var(--border-color,#d8dee7); border-radius:0.25rem; background:var(--bg-card,#fff); color:inherit; }
 .lv-diff-summary { display:flex; gap:0.4375rem 0.75rem; align-items:center; flex-wrap:wrap; padding:0.5rem; margin:0.5rem 0; background:var(--bg-secondary,#f4f6fa); font-size:0.75rem; border-radius:0.25rem; }
 .lv-diff-summary .lv-warn { padding:0.1875rem 0.3125rem; border-radius:0.1875rem; }
-.lv-table-scroll { overflow:auto; overflow-anchor:none; max-height:64vh; max-width:100%; min-width:0; border:1px solid var(--border-color,#d8dee7); }
-.lv-table { width:100%; min-width:53rem; border-collapse:collapse; table-layout:fixed; font-size:0.75rem; }
-.lv-table.lv-with-prices { min-width:66rem; }
-.lv-table th,.lv-table td { border-bottom:1px solid var(--border-color,#d8dee7); padding:0.4375rem; text-align:left; vertical-align:top; overflow-wrap:anywhere; }
-.lv-table th { position:sticky; top:0; z-index:2; background:var(--bg-secondary,#f4f6fa); font-weight:600; }
-.lv-table th:first-child { width:5%; }.lv-table th:nth-child(2) { width:39%; }.lv-table th:nth-child(3) { width:7%; }.lv-table th:nth-child(4) { width:11%; }.lv-table th:nth-child(5) { width:15%; }
-.lv-table.lv-with-prices th:nth-child(2) { width:28%; }.lv-table.lv-with-prices th:nth-child(3) { width:6%; }.lv-table.lv-with-prices th:nth-child(4) { width:9%; }.lv-table.lv-with-prices th:nth-child(5) { width:12%; }.lv-table.lv-with-prices th:nth-child(6) { width:20%; }
-.lv-table td.lv-num { text-align:right; font-variant-numeric:tabular-nums; }
-.lv-group td { background:#e8edf4; font-weight:700; color:#334a66; }
-.lv-material td:nth-child(2) { padding-left:1.25rem; }.lv-code { color:#667287; font-size:0.625rem; }
-.lv-added { background:#eaf7ee; }.lv-changed,.lv-reordered { background:#fff5df; }.lv-excluded { background:#fff0f0; color:#8f3535; }
-.lv-changes { padding-left:0.875rem; margin:0.25rem 0; font-size:0.6875rem; }.lv-before { color:#8b572a; text-decoration:line-through; }
+.lv-tools { display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; margin:0.4375rem 0; }
+/* Состояние строки в общей таблице ВОР (components/vor-table) и в её списке на телефоне. */
+.lv-card .vor-grid tbody tr.vor-pos.lv-added > td, .lv-card .vor-list > li.lv-added { background:#eaf7ee; }
+.lv-card .vor-grid tbody tr.vor-pos:is(.lv-changed,.lv-reordered) > td, .lv-card .vor-list > li:is(.lv-changed,.lv-reordered) { background:#fff5df; }
+.lv-card .vor-grid tbody tr.vor-pos.lv-excluded > td, .lv-card .vor-list > li.lv-excluded { background:#fff0f0; }
+.lv-card .vor-grid tbody tr.lv-excluded > td, .lv-card .vor-list > li.lv-excluded .vor-row-main { color:#8f3535; }
+.lv-changes { padding-left:0.875rem; margin:0.25rem 0; font-size:0.6875rem; text-align:left; }.lv-before { color:#8b572a; text-decoration:line-through; }
 .lv-history { margin-top:0.625rem; }.lv-history-row { display:flex; gap:0.5rem; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:0.4375rem 0; border-bottom:1px solid var(--border-color,#d8dee7); }
 .lv-dialog { border:1px solid var(--primary-color,#2458a8); border-radius:0.3125rem; padding:0.75rem; margin:0.625rem 0; background:var(--bg-card,#fff); }
 .lv-dialog label { display:flex; gap:0.375rem; align-items:center; flex-wrap:wrap; }.lv-dialog input { flex:1; }
 .lv-tree-meta { display:flex; align-items:center; flex-wrap:wrap; gap:0.3125rem; font-size:0.6875rem; }
 .lv-tree-below { font-size:0.6875rem; color:var(--text-secondary,#667287); }
 .lv-batch { display:flex; gap:0.4375rem; align-items:center; flex-wrap:wrap; margin:0.4375rem 0; }
-@media(max-width:37.5rem){ .lv-card{padding:0.5rem}.lv-meta{grid-template-columns:1fr}.lv-actions{gap:0.3125rem}.lv-actions button{max-width:100%}.lv-table-scroll{max-height:58vh}.lv-title-row{align-items:start} }
+@media(max-width:37.5rem){ .lv-card{padding:0.5rem}.lv-meta{grid-template-columns:1fr}.lv-actions{gap:0.3125rem}.lv-actions button{max-width:100%}.lv-title-row{align-items:start} }
 .estimat-admin .lv-projects {max-height:52vh;overflow:auto;}
 .estimat-admin .lv-compare input { max-width:100%; min-width:0; padding:0.375rem; border:1px solid var(--border-color,#d8dee7); border-radius:0.25rem; }
 .lv-only-page { min-width:0; padding:1rem; max-width:100%; }
 .lv-only-page h2 { font-size:var(--ui-title,1.25rem); margin:0; }
 
 /* Тёмная тема: цвет заливки строк не должен ухудшать читаемость текста. */
-[data-theme='dark'] .lv-group td { background:#26354a; color:#d3e1f3; }
-[data-theme='dark'] .lv-added { background:#153a2c; }
-[data-theme='dark'] .lv-changed,[data-theme='dark'] .lv-reordered { background:#3b3021; }
-[data-theme='dark'] .lv-excluded { background:#422a30; color:#fecaca; }
-[data-theme='dark'] .lv-code,[data-theme='dark'] .lv-row-meta { color:var(--text-secondary); }
+[data-theme='dark'] .lv-card .vor-grid tbody tr.vor-pos.lv-added > td, [data-theme='dark'] .lv-card .vor-list > li.lv-added { background:#153a2c; }
+[data-theme='dark'] .lv-card .vor-grid tbody tr.vor-pos:is(.lv-changed,.lv-reordered) > td, [data-theme='dark'] .lv-card .vor-list > li:is(.lv-changed,.lv-reordered) { background:#3b3021; }
+[data-theme='dark'] .lv-card .vor-grid tbody tr.vor-pos.lv-excluded > td, [data-theme='dark'] .lv-card .vor-list > li.lv-excluded { background:#422a30; }
+[data-theme='dark'] .lv-card .vor-grid tbody tr.lv-excluded > td, [data-theme='dark'] .lv-card .vor-list > li.lv-excluded .vor-row-main { color:#fecaca; }
 [data-theme='dark'] .lv-before { color:#f3c98a; }
 [data-theme='dark'] .lv-alert { background:#442e24; color:#ffd4ad; }
 [data-theme='dark'] .lv-ok { background:#184533; color:#bbf7d0; }
 [data-theme='dark'] .lv-warn { background:#4c3820; color:#ffdd99; }
 [data-theme='dark'] .lv-danger { background:#4e2930; color:#fecaca; }
 [data-theme='dark'] .lv-muted { background:#334155; color:#dce5f1; }
-
-/* Вертикальный разделитель столбцов — общий токен --table-divider (src/index.css): слева у каждой ячейки, кроме первой; внешней черты нет. */
-.lv-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
-  border-left: 1px solid var(--table-divider);
-}

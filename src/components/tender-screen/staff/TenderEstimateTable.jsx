@@ -1,8 +1,8 @@
 import { memo, useMemo } from 'react'
 import { isWorkItem } from '../../../utils/vorMaterials'
 import { buildVorRows, fmtNum } from '../../../utils/tenderEstimateView'
-import VorTable, { VOR_PHONE_QUERY } from '../../vor-table/VorTable'
-import { useMediaQuery } from '../../../hooks/useMediaQuery'
+import VorTable from '../../vor-table/VorTable'
+import { filterVorRows, nameMatches, searchWords } from '../../vor-table/vorRows'
 import { IconFileDown } from '../../icons/ActionIcons'
 import DocTree from '../../DocTree'
 import { mergeLiveVorTree, liveTreeKey, displayLinkOf } from '../../../utils/estimatLiveUiModel'
@@ -49,7 +49,7 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
 const COLUMNS = [
   { key: 'num', title: '№ п/п', width: 4.5, pin: 'left', mobile: 'num' },
   { key: 'code', title: 'КОД', width: 4.4 },
-  { key: 'type', title: 'Тип', width: 3.6 },
+  { key: 'type', title: 'Тип', width: 5.2 },
   { key: 'name', title: 'Наименование затрат', pin: 'left', offset: 4.5, align: 'left', mobile: 'name' },
   { key: 'comment', title: 'Комментарий контрагента', width: 8.4 },
   { key: 'unit', title: 'Ед. изм.', width: 4.2, mobile: 'sub' },
@@ -88,28 +88,22 @@ function cell(row, column) {
   }
 }
 
-// Колонка «№» с кнопкой материалов у работы.
-function tableCell(row, column, onToggle) {
-  if (column.key !== 'num' || row.foldKey == null) return cell(row, column)
-  const label = `Материалы к работе ${row.number} · ${row.item.cost_name}`
-  return (
-    <>
-      <button type="button" className="vor-fold is-compact" aria-expanded={!row.collapsed} aria-label={label} title={label}
-        onClick={() => onToggle(row.foldKey)} />
-      {row.number}
-    </>
-  )
-}
-
 const group = (row) => (row.kind === 'doc'
   ? <><span className="vor-doc-eyebrow">ВОР</span>{row.item._docName}</>
   : row.item.cost_name)
 
 // task 260/262: смета с многоуровневой группировкой/сворачиванием (как в Excel)
-export const EstimateTable = memo(function EstimateTable({ items, collapsedSections, onToggleSection, onSwitchToDoc }) {
-  const rows = useMemo(() => buildVorRows(items, collapsedSections).map((row) => (row.kind === 'work' && row.foldKey != null
-    ? { ...row, foldLabel: `Материалы к работе ${row.number} · ${row.item.cost_name}` } : row)), [items, collapsedSections])
-  const phone = useMediaQuery(VOR_PHONE_QUERY)
+const NOTHING_COLLAPSED = new Set()
+
+export const EstimateTable = memo(function EstimateTable({ items, collapsedSections, onToggleSection, onSwitchToDoc, query = '' }) {
+  const rows = useMemo(() => {
+    const words = searchWords(query)
+    if (words.length) {
+      return filterVorRows(buildVorRows(items, NOTHING_COLLAPSED), (row) => row.kind !== 'empty' && nameMatches(row.item.cost_name, words))
+    }
+    return buildVorRows(items, collapsedSections).map((row) => (row.kind === 'work' && row.foldKey != null
+      ? { ...row, foldLabel: `Материалы к работе ${row.number} · ${row.item.cost_name}` } : row))
+  }, [items, collapsedSections, query])
   const aside = (row) => (row.kind === 'doc' ? (
     <>
       <span className="vor-muted">{row.item._docCount} позиций</span>
@@ -120,8 +114,8 @@ export const EstimateTable = memo(function EstimateTable({ items, collapsedSecti
       )}
     </>
   ) : null)
+  if (!rows.length && searchWords(query).length) return <div className="vor-void">Нет позиций по запросу</div>
   return (
-    <VorTable label="Состав ВОР" columns={COLUMNS} rows={rows} group={group} groupAside={aside} onToggle={onToggleSection}
-      cell={phone ? cell : (row, column) => tableCell(row, column, onToggleSection)} />
+    <VorTable label="Состав ВОР" columns={COLUMNS} rows={rows} group={group} groupAside={aside} onToggle={onToggleSection} cell={cell} />
   )
 })

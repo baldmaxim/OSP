@@ -48,7 +48,28 @@ describe('Живые ВОР: настоящий экран сотрудника'
       assert.match(await card(page).innerText(),/Исключена из отбора/)
       assert.match(await card(page).innerText(),/В текущем составе: 2 работы · 1 материал/)
       assert.equal(await card(page).getByRole('columnheader',{name:'Шифр РД'}).count(),1)
-      assert.equal(await card(page).locator('.lv-material:not(.lv-excluded) td:first-child').first().innerText(),'1.1')
+      assert.equal(await card(page).locator('.vor-grid .lv-material:not(.lv-excluded) td:first-child').first().innerText(),'1.1')
+      const headers=async()=>(await card(page).locator('.vor-grid thead th').allTextContents()).map(t=>t.trim())
+      assert.deepEqual(await headers(),['№ п/п','КОД','Тип','Наименование затрат','Комментарий контрагента','Ед. изм.','Объём по виду работ / материалов',
+        'Коэф. расхода по материалу','Шифр РД','Сметная цена за ед.','Сметная сумма','Примечание','Изменения'],'«Изменения» — крайняя справа')
+      // Поиск оставляет путь к совпадению и не меняет номера; после очистки состав прежний.
+      const rowsBefore=await card(page).locator('.vor-grid tbody tr').count()
+      await card(page).getByRole('searchbox',{name:'Поиск по позициям'}).fill('нет такой позиции')
+      await card(page).getByText('Нет позиций по запросу').waitFor()
+      await card(page).getByRole('searchbox').fill('')
+      const lastMaterial=card(page).locator('.vor-grid .lv-material:not(.lv-excluded)').first()
+      const found={number:await lastMaterial.locator('td').first().innerText(),name:(await lastMaterial.locator('td.vor-c-name').innerText()).split('\n')[0]}
+      await card(page).getByRole('searchbox').fill(found.name)
+      assert.ok(await card(page).locator('.vor-grid tbody tr.vor-g').count()>0,'разделы пути на месте')
+      assert.ok(await card(page).locator('.vor-grid tbody tr.vor-work').count()>0,'работа материала на месте')
+      assert.equal(await card(page).locator('.vor-grid .lv-material:not(.lv-excluded)').filter({hasText:found.name}).first().locator('td').first().innerText(),found.number,'номер прежний')
+      assert.equal(await card(page).locator('.vor-grid tbody .vor-fold').count(),0,'при поиске сворачивать нечего')
+      await card(page).getByRole('searchbox').fill('')
+      assert.equal(await card(page).locator('.vor-grid tbody tr').count(),rowsBefore)
+      await card(page).getByRole('button',{name:'Свернуть разделы'}).click()
+      assert.equal(await card(page).locator('.vor-grid .vor-pos:not(.lv-excluded)').count(),0)
+      await card(page).getByRole('button',{name:'Развернуть разделы'}).click()
+      assert.equal(await card(page).locator('.vor-grid tbody tr').count(),rowsBefore)
       await page.locator('.doc-tree').getByText('Вкладка ВОР v1').waitFor()
       assert.ok(await page.locator('.doc-tree').getByText('Сметные цены изменились').count()>0)
       assert.match(await card(page).innerText(),/Материал исключён/)
@@ -73,13 +94,20 @@ describe('Живые ВОР: настоящий экран сотрудника'
     }finally{await close()}
   })
 
-  it('телефон 390: собственный скролл таблицы без прокрутки страницы по горизонтали, история без цен',async()=>{
+  it('телефон 390: список с отметкой изменения и сведениями, без прокрутки вбок; «Изменения» — последними; история без цен',async()=>{
     const {page,errors,close}=await open({width:390,height:844})
     try{
       await waitCard(page)
-      const sizes=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,view:innerWidth,table:document.querySelector('.lv-table-scroll').scrollWidth,wrap:document.querySelector('.lv-table-scroll').clientWidth}))
+      const sizes=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,view:innerWidth}))
       assert.ok(sizes.doc<=sizes.view,`ширина страницы ${JSON.stringify(sizes)}`)
-      assert.ok(sizes.table>sizes.wrap)
+      assert.equal(await card(page).locator('table').count(),0,'на телефоне — список')
+      const changed=card(page).locator('.vor-list > li.lv-changed').first()
+      assert.match(await changed.locator('.vor-row-main').innerText(),/Изменена/,'отметка видна сразу')
+      await changed.locator('.vor-row-main').click()
+      const labels=(await changed.locator('dt').allTextContents()).map(t=>t.trim())
+      assert.equal(labels.at(-1),'Изменения')
+      assert.ok(labels.includes('Шифр РД')&&labels.includes('Сметная сумма'),labels.join(', '))
+      assert.ok((await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth))<=0)
       await screenshot(page,'product-phone.png')
       await page.getByRole('tab',{name:/Архивная ВОР/}).click()
       await card(page).getByText('Сохранённый базис. Текущий состав недоступен.').waitFor()
@@ -693,9 +721,9 @@ describe('Живые ВОР: настоящий экран сотрудника'
       const before = await detailGets()
       // Метка на таблице и наблюдатель: исчезновение таблицы или «Загрузка состава…» за время проверки — сброс.
       await page.evaluate(() => {
-        document.querySelector('.lv-card .lv-table').dataset.f1 = 'same'
+        document.querySelector('.lv-card .vor-grid').dataset.f1 = 'same'
         window.__f1Lost = false
-        const lost = () => !document.querySelector('.lv-card .lv-table[data-f1=same]')
+        const lost = () => !document.querySelector('.lv-card .vor-grid[data-f1=same]')
           || /Загрузка состава/.test(document.querySelector('.lv-card')?.textContent || '')
           || !/Сметная цена за ед\./.test(document.querySelector('.lv-card')?.textContent || '')
         window.__f1Observer = new MutationObserver(() => { if (lost()) window.__f1Lost = true })
@@ -720,14 +748,14 @@ describe('Живые ВОР: настоящий экран сотрудника'
         window.__releaseSummary()
       })
       await page.waitForFunction(() => !!window.__releaseDetail)
-      assert.equal(await card(page).locator('.lv-table[data-f1=same]').count(), 1, 'таблица на месте, пока деталь перечитывается')
+      assert.equal(await card(page).locator('.vor-grid[data-f1=same]').count(), 1, 'таблица на месте, пока деталь перечитывается')
       assert.equal(await card(page).getByText('Загрузка состава…').count(), 0)
       assert.equal(await card(page).getByText('Сметная цена за ед.').count(), 1)
       await page.evaluate(() => { window.__estimatState.delay = null; window.__releaseDetail() })
       await page.waitForFunction(n => window.__estimatState.calls.filter(c => c.method === 'GET' && /\/links\/[^/]+\/live$/.test(c.path)).length === n, before + 1)
       await card(page).getByRole('button', { name: 'Проверить сейчас', exact: true }).and(page.locator(':enabled')).waitFor()
       assert.equal(await page.evaluate(() => { window.__f1Observer.disconnect(); return window.__f1Lost }), false, 'ни одного кадра без таблицы и цен')
-      assert.equal(await card(page).locator('.lv-table[data-f1=same]').count(), 1)
+      assert.equal(await card(page).locator('.vor-grid[data-f1=same]').count(), 1)
       assert.equal(await detailGets(), before + 1, 'одна фоновая деталь на проверку')
       assert.deepEqual(errors, [])
     } finally { await close() }

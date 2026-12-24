@@ -72,15 +72,9 @@ export function makeLevelOf(items) {
   return (it) => (it.is_section ? 0 : 1)
 }
 
-// Ключи всех «свёртываемых» строк-заголовков (у кого есть вложенные строки глубже)
+// Ключи всего, что сворачивается в таблице, кроме самих документов: разделы и работы с материалами («Свернуть всё»).
 export function getHeaderKeys(items) {
-  const lvlOf = makeLevelOf(items)
-  const keys = []
-  for (let i = 0; i < items.length; i++) {
-    const next = items[i + 1]
-    if (next && lvlOf(next) > lvlOf(items[i])) keys.push(sectionKey(items[i], i))
-  }
-  return keys
+  return buildVorRows(items, new Set()).filter((row) => row.kind !== 'doc' && row.foldKey != null).map((row) => row.foldKey)
 }
 
 // Видимые строки таблицы ВОР в порядке вывода (компьютер и телефон берут один список): документы, разделы, работы, материалы и
@@ -93,7 +87,7 @@ export function buildVorRows(items, collapsedSections) {
   let works = 0
   let materials = 0
   let docHidden = false
-  let workHidden = false // материалы свёрнутой работы
+  let workHidden = null // свёрнутая работа: её уровень и лежат ли материалы глубже него
   const emptyName = (it) => !it.is_section && !String(it.cost_name || '').trim()
   const isDivider = (it) => !it || it._isDocDivider
   const isMaterialRow = (it) => !isDivider(it) && !it.is_section && !isWorkItem(it)
@@ -102,7 +96,7 @@ export function buildVorRows(items, collapsedSections) {
       works = 0
       materials = 0
       stack.length = 0
-      workHidden = false
+      workHidden = null
       const foldKey = docDividerKey(it._docName)
       docHidden = collapsedSections.has(foldKey)
       rows.push({ id: `doc:${it._docName}`, kind: 'doc', depth: 0, foldKey, collapsed: docHidden, item: it })
@@ -133,7 +127,8 @@ export function buildVorRows(items, collapsedSections) {
         number = works > 0 ? `${works}.${materials}` : String(materials)
       }
     }
-    if (section || isWorkItem(it)) workHidden = false
+    // Материалы работы кончаются на следующей работе, разделе или строке выше по уровню.
+    if (section || isWorkItem(it) || (workHidden && (workHidden.nested ? depth <= workHidden.depth : depth < workHidden.depth))) workHidden = null
     const material = !section && !isWorkItem(it)
 
     if (!hidden && !(workHidden && material)) {
@@ -145,7 +140,7 @@ export function buildVorRows(items, collapsedSections) {
       })
     }
     if (section && hasChildren && collapsed && !hidden) stack.push(depth)
-    if (withMaterials && collapsed) workHidden = true
+    if (withMaterials && collapsed) workHidden = { depth, nested: lvlOf(next) > depth }
   })
   return rows
 }

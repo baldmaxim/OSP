@@ -3,11 +3,12 @@
 // видимых строк и отрисовку ячеек.
 //
 // columns: [{ key, title, width (rem; без него колонка тянется), pin: 'left' | 'right', offset (rem закреплённой), align: 'left' | 'num',
-//             mobile: 'num' | 'name' | 'sub' | 'side' | 'details' (по умолчанию) | 'hidden', label (подпись в сведениях, если не title) }]
+//             mobile: 'num' | 'name' | 'sub' | 'side' | 'details' (по умолчанию) | 'hidden', label (подпись в сведениях, если не title),
+//             phoneOnly: колонки нет в таблице, только в списке телефона }]
 // rows:    [{ id, kind: 'doc' | 'section' | 'work' | 'material' | 'empty', depth, foldKey, collapsed, foldLabel, className }]
 // cell(row, column) → содержимое ячейки позиции; group(row) → содержимое строки документа или раздела (подпись кнопки сворачивания —
 // в row.foldLabel); groupAside(row) → то, что рядом с подписью (не входит в кнопку).
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import VirtualTableBody from '../VirtualTableBody'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import './VorTable.css'
@@ -63,25 +64,33 @@ function useScrollShadows(ref, deps) {
   return edges
 }
 
-function DesktopTable({ columns, rows, cell, group, groupAside, onToggle, label, footer }) {
+function DesktopTable({ columns: allColumns, rows, cell, group, groupAside, onToggle, label, footer }) {
   const scrollRef = useRef(null)
+  const columns = useMemo(() => allColumns.filter((c) => !c.phoneOnly), [allColumns])
   const edges = useScrollShadows(scrollRef, [columns, rows.length])
   const minWidth = columns.reduce((sum, c) => sum + (c.width || NAME_MIN_REM), 0)
   const stickyOf = (c) => (c.pin ? { [c.pin === 'right' ? 'right' : 'left']: `${c.offset || 0}rem` } : undefined)
   const classOf = (c) => [c.pin ? `vor-pin vor-pin-${c.pin}` : '', c.align === 'left' ? 'is-left' : '', c.align === 'num' ? 'is-num' : '', `vor-c-${c.key}`]
     .filter(Boolean).join(' ')
-  const renderRow = (row) => (GROUP_KINDS.has(row.kind) ? (
-    <tr key={row.id} className={rowClass(row)}>
+  const virtual = rows.length > VIRTUALIZE_FROM
+  // Номер строки для читалки: в разметке только окно, шапка — первая.
+  const rowIndex = (i) => (virtual ? i + 2 : undefined)
+  const renderRow = (row, i) => (GROUP_KINDS.has(row.kind) ? (
+    <tr key={row.id} className={rowClass(row)} aria-rowindex={rowIndex(i)}>
       <th scope="rowgroup" colSpan={columns.length}>
         <span className="vor-gl"><GroupContent row={row} group={group} groupAside={groupAside} onToggle={onToggle} /></span>
       </th>
     </tr>
   ) : (
-    <tr key={row.id} className={rowClass(row)}>
-      {columns.map((c) => <td key={c.key} className={classOf(c)} style={stickyOf(c)}>{cell(row, c)}</td>)}
+    <tr key={row.id} className={rowClass(row)} aria-rowindex={rowIndex(i)}>
+      {columns.map((c) => (
+        <td key={c.key} className={classOf(c)} style={stickyOf(c)}>
+          {c.mobile === 'num' && row.foldKey != null && <Fold row={row} onToggle={onToggle} label={row.foldLabel} compact />}
+          {cell(row, c)}
+        </td>
+      ))}
     </tr>
   ))
-  const virtual = rows.length > VIRTUALIZE_FROM
   return (
     <div ref={scrollRef} className={`vor-scroll ${edges}${virtual ? ' is-virtual' : ''}`}>
       <table className="vor-grid" style={{ minWidth: `${minWidth}rem` }} aria-label={label} aria-rowcount={virtual ? rows.length + 1 : undefined}>
@@ -90,7 +99,7 @@ function DesktopTable({ columns, rows, cell, group, groupAside, onToggle, label,
           <tr>{columns.map((c) => <th key={c.key} scope="col" className={classOf(c)} style={stickyOf(c)}>{c.title}</th>)}</tr>
         </thead>
         {virtual
-          ? <VirtualTableBody rowCount={rows.length} renderRow={(i) => renderRow(rows[i])} colSpan={columns.length} scrollRef={scrollRef} rowHeight={36} />
+          ? <VirtualTableBody rowCount={rows.length} renderRow={(i) => renderRow(rows[i], i)} colSpan={columns.length} scrollRef={scrollRef} rowHeight={36} />
           : <tbody>{rows.map(renderRow)}</tbody>}
         {footer}
       </table>
@@ -99,6 +108,8 @@ function DesktopTable({ columns, rows, cell, group, groupAside, onToggle, label,
 }
 
 function PhoneList({ columns, rows, cell, group, groupAside, onToggle, label, footer }) {
+  const uid = useId()
+  const virtual = rows.length > VIRTUALIZE_FROM
   const [opened, setOpened] = useState(() => new Set())
   const toggleDetails = (id) => setOpened((prev) => {
     const next = new Set(prev)
@@ -111,39 +122,42 @@ function PhoneList({ columns, rows, cell, group, groupAside, onToggle, label, fo
   const sub = by('sub')
   const side = by('side')
   const details = by('details')
-  const renderRow = (row) => {
+  const renderRow = (row, i) => {
+    const place = virtual ? { 'aria-setsize': rows.length, 'aria-posinset': i + 1 } : null
     if (GROUP_KINDS.has(row.kind)) {
-      return <li key={row.id} className={rowClass(row)}><GroupContent row={row} group={group} groupAside={groupAside} onToggle={onToggle} /></li>
+      return <li key={row.id} className={rowClass(row)} {...place}><GroupContent row={row} group={group} groupAside={groupAside} onToggle={onToggle} /></li>
     }
     const open = opened.has(row.id)
+    const detailsId = `${uid}-details-${i}`
     return (
-      <li key={row.id} className={rowClass(row)}>
+      <li key={row.id} className={rowClass(row)} {...place}>
         <div className="vor-row">
           <div className="vor-row-lead">
             {row.foldKey != null && <Fold row={row} onToggle={onToggle} label={row.foldLabel} compact />}
             {num && <span className="vor-row-num">{cell(row, num)}</span>}
           </div>
-          <button type="button" className="vor-row-main" aria-expanded={open} onClick={() => toggleDetails(row.id)}>
+          <button type="button" className="vor-row-main" aria-expanded={open} aria-controls={open ? detailsId : undefined}
+            onClick={() => toggleDetails(row.id)}>
             <span className="vor-row-name">{name && cell(row, name)}</span>
             {sub.length > 0 && <span className="vor-row-sub">{sub.map((c) => <span key={c.key}>{cell(row, c)}</span>)}</span>}
-            {side.map((c) => <span key={c.key} className="vor-row-side">{cell(row, c)}</span>)}
+            {side.length > 0 && <span className="vor-row-side">{side.map((c) => <span key={c.key}>{cell(row, c)}</span>)}</span>}
           </button>
         </div>
         {open && (
-          <dl className="vor-details">
-            {details.map((c) => (
-              <div key={c.key}><dt>{c.label || c.title}</dt><dd>{cell(row, c)}</dd></div>
-            ))}
+          <dl className="vor-details" id={detailsId}>
+            {details.map((c) => {
+              const value = cell(row, c)
+              return value == null || value === false ? null : <div key={c.key}><dt>{c.label || c.title}</dt><dd>{value}</dd></div>
+            })}
           </dl>
         )}
       </li>
     )
   }
-  const virtual = rows.length > VIRTUALIZE_FROM
   return (
     <div className="vor-phone">
       {virtual
-        ? <VirtualTableBody tag="ul" className="vor-list" label={label} viewport rowCount={rows.length} renderRow={(i) => renderRow(rows[i])} rowHeight={48} />
+        ? <VirtualTableBody tag="ul" className="vor-list" label={label} viewport rowCount={rows.length} renderRow={(i) => renderRow(rows[i], i)} rowHeight={48} />
         : <ul className="vor-list" aria-label={label}>{rows.map(renderRow)}</ul>}
       {footer}
     </div>

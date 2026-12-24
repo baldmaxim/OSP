@@ -6,35 +6,12 @@ import { liveBadge, displayLinkOf, currentLinkOf, liveActions, publicationReason
 import { downloadSignedFile } from '../../FileDownload'
 import { releaseFileName } from '../../../utils/liveVorXlsx'
 import { releaseView } from '../../../utils/estimatReleaseView'
-import VirtualTableBody from '../../VirtualTableBody'
+import LiveVorTable from './LiveVorTable'
+import { ChangeValues } from './liveVorText'
 import './LiveVor.css'
 
-const lower = value => String(value ?? '').toLowerCase()
 const dt = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'
 const dateOnly = value => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleDateString('ru-RU') : ''
-const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU', { maximumFractionDigits: 15 })
-const plural = (n, forms) => forms[n % 100 >= 11 && n % 100 <= 14 ? 2 : n % 10 === 1 ? 0 : n % 10 >= 2 && n % 10 <= 4 ? 1 : 2]
-const fieldLabels = {
-  description: 'Наименование', unit: 'Ед. изм.', quantity: 'Объём', costCategoryId: 'Категория', costTypeId: 'Вид работ',
-  locations: 'Места', locationTypeName: 'Тип места', locationTagName: 'Метка места', volumeType: 'Тип объёма',
-  rdCiphers: 'Шифры РД', 'printed.costCategoryName': 'Категория', 'printed.costTypeName': 'Вид работ',
-  'printed.locationLabel': 'Место', 'printed.typeName': 'Тип', 'printed.notes': 'Примечание', 'printed.files': 'Файлы',
-  'printed.composition': 'Состав', materialId: 'Материал справочника', qtyRatio: 'Коэффициент',
-  'filters.categories':'Категории отбора','filters.types':'Виды работ отбора','filters.zones':'Зоны отбора',
-  'filters.floorsText':'Этажи отбора','filters.locationTypes':'Типы мест отбора','filters.locationTags':'Метки мест отбора',
-  'filters.volumeType':'Состав отбора','filters.onlyUnreconciled':'Только несверенные','filters.source':'Источник отбора',
-  sourceName: 'Имя источника', sourceArchived: 'Архивность', sourceDeletionMarked: 'Пометка удаления', rowHash: 'Хэш содержания',
-}
-const stateLabels = { added: 'Добавлена', changed: 'Изменена', reordered: 'Изменён порядок', excluded: 'Исключена' }
-const removedReasons = { dropped: 'Исключена из отбора', deleted: 'Удалена из сметы', unknown: 'Причина исключения не подтверждена' }
-function showValue(value) {
-  if (value == null || value === '') return '—'
-  if (typeof value === 'boolean') return value ? 'Да' : 'Нет'
-  if (typeof value === 'number') return num(value)
-  if (Array.isArray(value)) return value.length ? value.map(showValue).join('; ') : '—'
-  if (typeof value === 'object') return Object.values(value).map(showValue).join(' · ')
-  return String(value)
-}
 export function LiveBadge({ link,intervalSec,now }) {
   const badge = liveBadge(link,intervalSec,now)
   return <span className={`lv-badge lv-${badge.tone}`}>{badge.text}</span>
@@ -48,94 +25,6 @@ function ReleaseOrigin({ release }) {
 function ReleaseHeaderHint({ release }) {
   const hint = releaseHeaderHint(release, dateOnly(release?.createdAt))
   return hint ? <div className="lv-note lv-header-hint">{hint}</div> : null
-}
-function ChangeValues({ changes = [] }) {
-  return changes.length > 0 && <ul className="lv-changes">{changes.map(c => (
-    <li key={c.field}><b>{fieldLabels[c.field] || c.field}:</b> <span className="lv-before">{showValue(c.before)}</span> → <span>{showValue(c.after)}</span></li>
-  ))}</ul>
-}
-
-function tableRows(content, diff, onlyChanges) {
-  const rows = [], changed = new Map((diff?.rows || []).map(d => [lower(d.itemId), d]))
-  let lastGroup = null, workNo = 0
-  for (const work of content?.rows || []) {
-    const number = ++workNo
-    const d = changed.get(lower(work.itemId))
-    if (onlyChanges && !d) continue
-    // Разделы определяются UUID, а не отображаемым названием.
-    const category = work.costCategoryId ? lower(work.costCategoryId) : `name:${work.printed?.costCategoryName || ''}`
-    const type = JSON.stringify([category, work.costTypeId ? lower(work.costTypeId) : `name:${work.printed?.costTypeName || ''}`])
-    if (lastGroup !== type) {
-      rows.push({ key: `group:${work.itemId}`, group: [work.printed?.costCategoryName, work.printed?.costTypeName].filter(Boolean).join(' / ') })
-      lastGroup = type
-    }
-    rows.push({ key: `work:${work.itemId}`, row: work, itemId: work.itemId, number, diff: d, kind: 'work' })
-    const mats = new Map((d?.materials || []).map(m => [lower(m.id), m]))
-    let materialNo = 0
-    for (const m of work.materials || []) {
-      const matNumber = `${number}.${++materialNo}`
-      const md = mats.get(lower(m.id))
-      if (onlyChanges && !md && d?.state !== 'added') continue
-      rows.push({ key: `mat:${work.itemId}:${m.id}`, row: m, itemId: work.itemId, number: matNumber, diff: md, kind: 'material' })
-    }
-    for (const m of d?.materials || []) if (m.state === 'excluded' && m.row) {
-      rows.push({ key: `oldmat:${work.itemId}:${m.id}`, row: m.row, diff: m, kind: 'material', excluded: true, reason: 'Материал исключён из состава' })
-    }
-  }
-  const old = diff?.excludedRows || []
-  if (old.length) rows.push({ key: 'excluded', group: 'Исключённые позиции — не входят в текущие объёмы' })
-  for (const entry of old) {
-    const row = entry.row
-    rows.push({ key: `oldwork:${row.itemId}`, row, kind: 'work', excluded: true, reason: removedReasons[entry.reason] || removedReasons.unknown })
-    for (const m of row.materials || []) rows.push({ key: `oldworkmat:${row.itemId}:${m.id}`, row: m, kind: 'material', excluded: true, reason: 'Из исключённой работы' })
-  }
-  return rows
-}
-
-export function LiveVorTable({ content, diff, onlyChanges, prices, isBasis = false, isStale = false }) {
-  const scrollRef = useRef(null)
-  const rows = useMemo(() => tableRows(content, diff, onlyChanges), [content, diff, onlyChanges])
-  const priceMap = useMemo(() => {
-    if (!prices) return null
-    return {
-      works: new Map((prices.works || []).map(p => [lower(p.itemId), p])),
-      materials: new Map((prices.materials || []).map(p => [`${lower(p.itemId)}:${lower(p.materialId)}`, p])),
-    }
-  }, [prices])
-  const cols = priceMap ? 8 : 6
-  const workCount=content?.rows?.length || 0
-  const materialCount=useMemo(()=>(content?.rows || []).reduce((n,row)=>n+(row.materials?.length||0),0),[content])
-  const render = i => {
-    const entry = rows[i]
-    if (entry.group !== undefined) return <tr key={entry.key} className="lv-group"><td colSpan={cols}>{entry.group}</td></tr>
-    const { row, kind, diff: d, excluded } = entry
-    const price = !excluded && (kind === 'work' ? priceMap?.works.get(lower(entry.itemId)) : priceMap?.materials.get(`${lower(entry.itemId)}:${lower(row.id)}`))
-    return <tr key={entry.key} className={`lv-row ${kind === 'material' ? 'lv-material' : ''} ${excluded ? 'lv-excluded' : d?.state ? 'lv-' + d.state : ''}`}>
-      <td className="lv-num">{entry.number ?? '—'}</td>
-      <td><span className="lv-code">{kind === 'material' ? 'мат.' : 'Р'}</span> {row.description}
-        {kind === 'work' && <div className="lv-row-meta">{[row.printed?.locationLabel, row.printed?.typeName].filter(Boolean).join(' · ')}</div>}
-        {kind === 'work' && row.printed?.notes && <div className="lv-row-meta">{row.printed.notes}</div>}
-        {kind === 'work' && row.printed?.files?.length > 0 && <div className="lv-row-meta">Файлы: {row.printed.files.join('; ')}</div>}
-        {kind === 'work' && row.printed?.composition && <div className="lv-row-meta">{row.printed.composition}</div>}
-      </td>
-      <td>{row.unit || '—'}</td><td className="lv-num">{num(row.quantity)}</td>
-      <td>{kind==='work' && (row.rdCiphers || []).map((c,i)=><div key={`${c.code}:${i}`}>{c.code}{c.latestDate&&<div className="lv-row-meta">{c.latestDate}</div>}</div>)}</td>
-      <td>{excluded ? <b>{entry.reason}</b> : d && <><b>{stateLabels[d.state] || 'Изменение'}</b>{d.reordered && d.state !== 'reordered' && ' · порядок'}<ChangeValues changes={d.changes} /></>}</td>
-      {priceMap && <><td className="lv-num">{price ? num(price.unitPrice) : '—'}</td><td className="lv-num">{price ? num(price.total) : '—'}</td></>}
-    </tr>
-  }
-  return <>
-    <div className="lv-note">{isBasis?'В сохранённом базисе':isStale?'В последнем успешном снимке':'В текущем составе'}: <b>{workCount}</b> {plural(workCount,['работа','работы','работ'])} · <b>{materialCount}</b> {plural(materialCount,['материал','материала','материалов'])}. Разные единицы измерения не складываются.</div>
-    {!rows.length ? <div className="lv-note">{onlyChanges ? 'Изменений строк нет.' : 'Текущий состав пуст.'}</div> : <div ref={scrollRef} className="lv-table-scroll">
-    <table className={`lv-table ${priceMap ? 'lv-with-prices' : ''}`}><thead><tr>
-      <th>№</th><th>Наименование</th><th>Ед. изм.</th><th>Объём</th><th>Шифр РД</th><th>Изменения</th>
-      {priceMap && <><th>Сметная цена за ед.</th><th>Сметная сумма</th></>}
-    </tr></thead>
-      {rows.length > 120 ? <VirtualTableBody rowCount={rows.length} renderRow={render} colSpan={cols} scrollRef={scrollRef} rowHeight={56} /> :
-        <tbody>{rows.map((_, i) => render(i))}</tbody>}
-    </table>
-  </div>}
-  </>
 }
 function DiffSummary({ detail }) {
   const d = detail?.diff
