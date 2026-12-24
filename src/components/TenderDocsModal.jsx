@@ -7,7 +7,7 @@ import {
 import { IconMail, IconFolderTree, IconPhone, IconFileText, IconDocsStack } from './icons/ToolbarIcons'
 import SiteContactsTab from './SiteContactsTab'
 import SectionTemplateCards from './SectionTemplateCards'
-import { CONCEPT_AGREEMENT_TEMPLATE, CONTRACTS_DP_TEMPLATE } from '../utils/sectionTemplateItems'
+import { CONCEPT_AGREEMENT_TEMPLATE, CONTRACT_WORKS_TEMPLATE, CONTRACTS_DP_TEMPLATE } from '../utils/sectionTemplateItems'
 import './TenderDocsModal.css'
 
 // task 435: «Документы» раздела тендеров — три вкладки в одном окне:
@@ -20,7 +20,8 @@ import './TenderDocsModal.css'
 // уходит в письмо подрядчикам. В других направлениях вкладки нет: подразделения ВОР — только
 // у основного строительства. Там же в «Материалах» — шаблоны «Понятийное соглашение» и «Шаблон ДП» (договор
 // подряда): ссылки на документы, те же, что в «Документах» договоров (одна правка видна в обоих разделах);
-// указывает администратор (SectionTemplateCards, app_settings).
+// указывает администратор (SectionTemplateCards, app_settings). Рядом — «Шаблон договора подряда»: файл, который
+// администратор прикрепляет один раз, а он показывается в «Тендерном пакете» каждого тендера на работы.
 //
 // В направлении «Совместные тендеры» добавляется четвёртая вкладка со своей
 // инструкцией (utils/jointTenderGuide.js). Она открывается там первой: правила
@@ -85,6 +86,7 @@ const TENDER_ANALYSIS = [
 const CONTRACT_TEMPLATES = [
   { ...CONCEPT_AGREEMENT_TEMPLATE, icon: <IconFileText size={18} /> },
   { ...CONTRACTS_DP_TEMPLATE, icon: <IconDocsStack size={18} /> },
+  { ...CONTRACT_WORKS_TEMPLATE, icon: <IconFileText size={18} /> },
 ]
 
 export default function TenderDocsModal({

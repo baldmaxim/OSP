@@ -1,20 +1,35 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadTenderFiles, loadServerPositions, VOR_CATEGORIES } from '../../../services/contractorBids'
+import { fetchContractTemplateInfo } from '../../../services/s3'
 import { fetchTenderResult } from '../../../services/contractorTenderResult'
-import { downloadS3File, downloadVorFile } from '../../../components/FileDownload'
+import { downloadContractTemplate, downloadS3File, downloadVorFile } from '../../../components/FileDownload'
 import { releaseDownloadTransform, releaseTransformFor } from '../../../utils/estimatReleaseView'
-import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen, readOpenBlocks, writeOpenBlocks } from './contractorTenderModel'
+import { groupTenderFiles, fileCounts, hasAccess, isTenderOpen, readOpenBlocks, writeOpenBlocks, CONTRACT_TEMPLATE_ID } from './contractorTenderModel'
 
 // Файлы «Тендерного пакета». Читаются, когда у организации есть доступ (участник или заявка, не отклонённая): правило строк
 // s3_documents без доступа ничего не отдаёт, и запрос не нужен. Список — тот же запрос, что у расценки (loadTenderFiles с организацией:
 // сервис отдаёт обоим один ответ). Учётке с регистрации s3_documents не открыты вовсе: её файлы ВОР — по ведомостям службы
 // (bid_positions) и отдельному маршруту скачивания (downloadVorFile), документов и РД у неё нет.
-// → { groups: { vor, rd, docs } | null, counts | null, error, download(файл), downloadError }; groups null — ещё читаются.
-export function useTenderFiles({ tender, contractorId, selfRegistered }) {
+// Последней строкой «Документов» — общий «Шаблон договора подряда», если его отдаёт маршрут bid-contract-template (тендер на работы, файл
+// прикреплён, доступ есть). В просмотре от имени подрядчика (previewing) маршрут не вызывается: он только для самого подрядчика.
+// → { groups: { vor, rd, docs } | null, counts | null, error, download(файл), downloadError, templateLoading }; groups null — ещё читаются.
+export function useTenderFiles({ tender, contractorId, selfRegistered, previewing = false }) {
   const tenderId = tender.id
   const wanted = hasAccess(tender.access)
   const [state, setState] = useState({ groups: null, error: '' })
   const [downloadError, setDownloadError] = useState('')
+  // undefined — читается, null — шаблона нет.
+  const [template, setTemplate] = useState(undefined)
+
+  useEffect(() => {
+    if (!wanted || previewing) { setTemplate(null); return undefined }
+    let cancelled = false
+    setTemplate(undefined)
+    fetchContractTemplateInfo(tenderId).then((info) => {
+      if (!cancelled) setTemplate(info ? { id: CONTRACT_TEMPLATE_ID, file_name: info.file_name, size_bytes: info.size_bytes, contractTemplate: true } : null)
+    })
+    return () => { cancelled = true }
+  }, [tenderId, contractorId, wanted, previewing])
 
   useEffect(() => {
     if (!wanted) { setState({ groups: { vor: [], rd: [], docs: [] }, error: '' }); return undefined }
@@ -38,15 +53,17 @@ export function useTenderFiles({ tender, contractorId, selfRegistered }) {
     try {
       // Выпуск живого ВОР EstiMat — в оформлении EstiMat (estimatReleaseView.js): у файла s3_documents — по категории, у файла учётки
       // с регистрации (в её списке только книги ВОР) — всегда.
-      if (file.viaServer) await downloadVorFile(file.id, file.file_name, releaseDownloadTransform)
+      if (file.contractTemplate) await downloadContractTemplate(tenderId, file.file_name)
+      else if (file.viaServer) await downloadVorFile(file.id, file.file_name, releaseDownloadTransform)
       else await downloadS3File(file.s3_key, file.file_name, releaseTransformFor(file))
     } catch (e) {
       setDownloadError(`«${file.file_name}» не скачался: ${e.message || e}`)
     }
-  }, [])
+  }, [tenderId])
 
-  const counts = useMemo(() => (state.groups ? fileCounts(state.groups) : null), [state.groups])
-  return { groups: state.groups, counts, error: state.error, download, downloadError }
+  const groups = useMemo(() => (state.groups && template ? { ...state.groups, docs: [...state.groups.docs, template] } : state.groups), [state.groups, template])
+  const counts = useMemo(() => (groups ? fileCounts(groups) : null), [groups])
+  return { groups, counts, error: state.error, download, downloadError, templateLoading: template === undefined }
 }
 
 // Раскрытые блоки «Тендерного пакета»: всё свёрнуто, кроме раскрытых прежде (память тендера в браузере) и блока из прежней ссылки

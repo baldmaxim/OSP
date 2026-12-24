@@ -299,6 +299,11 @@ export function tenderWinners(tender) {
     : []
 }
 
+// Тендер на работы (не на материалы): в его пакете — общий «Шаблон договора подряда».
+export function isWorksTender(tender) {
+  return !!tender && (tender.tender_type === 'main' || !tender.tender_type)
+}
+
 export function isMainConstruction(tender) {
   return tender?.objects?.status === 'main_construction' && (tender.tender_type === 'main' || !tender.tender_type)
 }
@@ -365,13 +370,16 @@ export function tenderCrumbs(tender) {
 // Строки архива 2.1 («Тендерный пакет», «ВОРы и РД») и 2.2 («Тендер на материалы»). Строка есть только при данных:
 // без данных нет строки, а без строк нет и кнопки «Архив». docs.action — что открывает «Документы (N)» (решает страница).
 // Исключение — «Тендерный пакет» у того, кто правит тендер (canEditPackage, неудалённый тендер): строка есть всегда, чтобы
-// загрузить первые файлы пакета из карточки (их видит подрядчик); без права и у удалённого тендера — только при данных.
-export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, canEditPackage = false } = {}) {
+// загрузить первые файлы пакета из карточки (их видит подрядчик); без права и у удалённого тендера — только при данных. Общий шаблон
+// договора подряда (тендер на работы) строку тоже открывает: сотруднику он виден в окне пакета.
+export function archiveRows(tender, { packageDocCount = 0, vorRdDocCount = 0, canEditPackage = false, hasContractTemplate = false } = {}) {
   const pkg = []
   const anl = []
   if (!tender) return { pkg, anl }
 
-  if (tender.tender_package_link || packageDocCount > 0 || (canEditPackage && !tender.deleted_at)) {
+  // hasContractTemplate — в пакете тендера на работы есть общий шаблон договора: окно открыто и тому, кто не правит; N не меняется.
+  const template = hasContractTemplate && isWorksTender(tender) && !tender.deleted_at
+  if (tender.tender_package_link || packageDocCount > 0 || (canEditPackage && !tender.deleted_at) || template) {
     pkg.push({
       key: 'package',
       title: 'Тендерный пакет',
@@ -504,7 +512,7 @@ function toContractorTenderView(tender, opts) {
 }
 
 // Вид экрана из строки тендера: всё, что рисуют общие части, — готовыми значениями.
-// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage (для архива, только staff),
+// opts: audience (обязателен), now (для отсчёта), packageDocCount / vorRdDocCount / canEditPackage / hasContractTemplate (для архива, только staff),
 // backTo (только contractor).
 export function toTenderView(tender, opts = {}) {
   assertAudience(opts.audience)

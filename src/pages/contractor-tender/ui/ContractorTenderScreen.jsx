@@ -112,7 +112,7 @@ function ContractorTenderBody({
   const access = tender.access || null
   const offerOn = canOpenOffer(access)
 
-  const files = useTenderFiles({ tender, contractorId, selfRegistered })
+  const files = useTenderFiles({ tender, contractorId, selfRegistered, previewing: !!previewCounterpartyId })
   const result = useTenderResult({ tender, selfRegistered, accountId: previewAccountId, previewing: !!previewCounterpartyId })
   const [bid, setBid] = useState(null) // сводка рабочего места: { priced, total, items }
   const handleSummary = useCallback((s) => {
@@ -182,7 +182,8 @@ function ContractorTenderBody({
   const rejectedNote = access === 'rejected' && (explainReject || searchParams.get(CONTRACTOR_TAB_PARAM) === OFFER_TAB)
   // Блоки пакета: у учётки с регистрации — без «Рабочей документации» (ей открыты только файлы ВОР).
   const packageBlocks = files.groups
-    ? PACKAGE_BLOCKS.filter((key) => !selfRegistered || key !== 'rd').map((key) => ({ key, files: files.groups[key] }))
+    ? PACKAGE_BLOCKS.filter((key) => !selfRegistered || key !== 'rd')
+      .map((key) => ({ key, files: files.groups[key], loading: key === 'docs' && files.templateLoading }))
     : null
   const renderPackage = () => (
     <>

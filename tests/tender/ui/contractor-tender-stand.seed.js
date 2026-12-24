@@ -9,6 +9,8 @@
 //   ?selfReg=1 — учётка с регистрации: файлов s3_documents нет, ведомости читает служба (bid_positions), скачивание — отдельным маршрутом.
 //   ?supply=1 — у № 451 разрешены цены снабжения бетона (7 500) и взята ли она — ?supplyTaken=1; счёт «Счёт ПСК № 072813.pdf» и маршрут его просмотра.
 //   ?openDocs=1 — у № 741 (без заявки) в базе лежат файлы: проверка, что экран их не читает.
+//   ?template=1 — администратор прикрепил «Шаблон договора подряда»: маршрут /api/fn/bid-contract-template отдаёт его тому, у кого есть
+//     доступ к тендеру (без параметра — «Шаблона нет»). Вызовы — window.__templateCalls.
 // Журналы: window.__bidCalls (вызовы функций), window.__tenderChanges (onTenderChange), window.__summaries (onSummary), window.__declined.
 // Сбои и задержки (тест ставит их на лету): window.__fail = { bid_rates_save: { times: 1, code: '42501', message: '…' }, bid_form_save: {…} } — первые
 // times вызовов отвечают отказом (window.__refused — имена функций по порядку отказов); window.__hold = { bid_rates_save: промис } — запись ждёт его выполнения.
@@ -279,6 +281,26 @@ window.__vorFileCalls = []
     const key = 'tenders/self/vor.xlsx'
     files[key] = vorBook()
     return json(200, { presigned_url: `https://fake-s3.invalid/${key}`, expires_in: 300, file_name: `${body.file_id}.xlsx` })
+  }
+}
+// ── «Шаблон договора подряда» (/api/fn/bid-contract-template): в приложении решает функция базы bid_contract_template ──────────
+window.__templateCalls = []
+{
+  const prevFetch = window.fetch.bind(window)
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  const NAME = 'Шаблон договора подряда.docx'
+  window.fetch = async (url, init = {}) => {
+    const href = String(url?.url || url)
+    if (!href.endsWith('/api/fn/bid-contract-template')) return prevFetch(url, init)
+    const body = JSON.parse(init.body || '{}')
+    window.__templateCalls.push(body)
+    await new Promise((r) => setTimeout(r, 30))
+    const access = accessOf(body.tender_id)
+    if (params.get('template') !== '1' || !access || access === 'rejected') return json(404, { error: 'Шаблона нет' })
+    if (body.meta === true) return json(200, { file_name: NAME, size_bytes: 245000 })
+    const key = 'general/tpl/dogovor.docx'
+    files[key] = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${btoa('PK stand template')}`
+    return json(200, { presigned_url: `https://fake-s3.invalid/${key}`, expires_in: 300, file_name: NAME })
   }
 }
 window.__standRowsFor = (id) => rowById(id)

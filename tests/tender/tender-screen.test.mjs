@@ -2928,3 +2928,123 @@ describe('Экран тендера сотрудника: путь крупне�
     }
   })
 })
+
+// «Шаблон договора подряда» (24.12.2026) у сотрудника: строка в окне «Документы тендерного пакета» тендера на работы. Общий файл
+// администратора не входит в число документов тендера и в выгрузку реестра.
+describe('Шаблон договора подряда в пакете у сотрудника', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 300000 }, () => {
+  let stand
+  let browser
+
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // До загрузки приложения: администратор прикрепил шаблон, у № 199 нет ни ссылки на пакет, ни файлов.
+  const WITH_TEMPLATE = () => {
+    let db
+    Object.defineProperty(window, '__fakeDb', {
+      configurable: true,
+      get: () => db,
+      set: (value) => {
+        db = value
+        db.section_templates = [{ id: 'tpl-contract', code: 'tenders_contract_works', title: 'Шаблон договора подряда' }]
+        db.s3_documents.push({ id: 'tpl-file', owner_type: 'general', owner_id: 'tpl-contract', doc_category: 'section_template',
+          file_name: 'Шаблон договора подряда.docx', s3_key: 'general/tpl.docx', size_bytes: 245000, created_at: '2026-12-20T10:00:00Z' })
+      },
+    })
+  }
+  const open = async (route, ready, query = '', init = WITH_TEMPLATE) => {
+    const context = await browser.newContext({ locale: 'ru-RU', timezoneId: 'Europe/Moscow', viewport: { width: 1600, height: 1000 }, acceptDownloads: true })
+    const page = await context.newPage()
+    await page.addInitScript(init)
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
+    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&screen=1&items=90&cps=6&latency=0${query}`)
+    await page.locator(ready).first().waitFor({ timeout: 120000 })
+    return { page, errors, close: () => context.close().catch(() => {}) }
+  }
+  const emptyTender = async (page, extra = {}) => {
+    await page.evaluate((more) => {
+      const t = window.__fakeDb.tenders.find((x) => x.id === 'tender-2')
+      Object.assign(t, { vor_status: 'not_started', tender_package_link: null, materials_tender: null, cost_plan_status: 'not_started', ...more })
+      window.__navigate('/tenders/tender-2')
+    }, extra)
+    await page.waitForFunction(() => !document.querySelector('.tsc-crumb-cur')?.textContent.includes('№ 200'))
+    await page.waitForFunction(() => window.__supabaseStats.active === 0)
+  }
+  const templateRow = (page) => page.locator('.s3-doc-modal [data-contract-template]')
+  const openPackageWindow = async (page) => {
+    await page.locator('.tsc-arch-btn').click()
+    await page.locator('.tsc-arch tr[data-archive="package"]').getByRole('button', { name: /Документы/ }).click()
+    await page.locator('.s3-doc-modal-title', { hasText: 'Документы тендерного пакета' }).waitFor()
+  }
+
+  it('без права правки и с пустым пакетом: архив есть, в окне — строка шаблона со «Скачать», число «Документы (0)»', async () => {
+    const { page, errors, close } = await open('/tenders/tender-1', '.tsc-head', '&canEdit=0')
+    try {
+      await emptyTender(page)
+      await page.locator('.tsc-arch-btn').waitFor()
+      await page.locator('.tsc-arch-btn').click()
+      const row = page.locator('.tsc-arch tr[data-archive="package"]')
+      assert.equal((await row.innerText()).replace(/\s+/g, ' ').trim(), 'Тендерный пакет — — — Документы (0)')
+      await row.getByRole('button', { name: /Документы/ }).click()
+      await templateRow(page).waitFor()
+      assert.match((await templateRow(page).innerText()).replace(/\s+/g, ' '), /Шаблон договора подряда\.docx.*общий шаблон, прикрепляет администратор/)
+      await page.evaluate(() => { window.__fakeFiles = { ...(window.__fakeFiles || {}), 'general/tpl.docx': 'data:application/octet-stream;base64,UEsDBA==' } })
+      const [saved] = await Promise.all([page.waitForEvent('download'),
+        page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      assert.equal(await page.locator('.s3-doc-modal').getByRole('button', { name: /Загрузить/ }).count(), 0, 'окно ради шаблона — без загрузки')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('у редактора: на тендере на работы строка шаблона есть, на тендере на материалы — нет', async () => {
+    const works = await open('/tenders/tender-1', '.tsc-head')
+    try {
+      await emptyTender(works.page)
+      await openPackageWindow(works.page)
+      await templateRow(works.page).waitFor()
+      assert.deepEqual(works.errors, [])
+    } finally { await works.close() }
+
+    const materials = await open('/tenders/tender-1', '.tsc-head')
+    try {
+      await emptyTender(materials.page, { tender_type: 'materials' })
+      await openPackageWindow(materials.page)
+      await materials.page.waitForFunction(() => window.__supabaseStats.active === 0)
+      assert.equal(await templateRow(materials.page).count(), 0)
+      assert.deepEqual(materials.errors, [])
+    } finally { await materials.close() }
+  })
+
+  it('реестр без права правки: окно пакета открывается ради шаблона, числа у скрепки и выгрузка в Excel не меняются', async () => {
+    const snapshot = async (init) => {
+      const { page, errors, close } = await open('/tenders/construction', 'table.tenders-registry > tbody > tr', '&canEdit=0', init)
+      try {
+        await page.waitForFunction(() => window.__supabaseStats.active === 0)
+        const buttons = page.locator('.tp-docs-btn[aria-label^="Документы тендерного пакета"]')
+        const labels = () => buttons.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))
+        if (init === WITH_TEMPLATE) await buttons.nth(1).waitFor()
+        const found = await labels()
+        const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Excel' }).click()])
+        const wb = XLSX.read(fs.readFileSync(await download.path()), { type: 'buffer' })
+        const sheets = wb.SheetNames.map((name) => [name, XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '' })])
+        assert.deepEqual(errors, [])
+        return { found, sheets }
+      } finally { await close() }
+    }
+    const without = await snapshot(() => {})
+    const withTemplate = await snapshot(WITH_TEMPLATE)
+    assert.ok(withTemplate.found.length > without.found.length, 'кнопка окна появилась у тендеров без файлов')
+    const numbered = (list) => list.filter((label) => /: \d+$/.test(label)).sort()
+    assert.deepEqual(numbered(withTemplate.found), numbered(without.found), 'общий шаблон в число документов не входит')
+    assert.deepEqual(withTemplate.sheets, without.sheets)
+  })
+})

@@ -660,6 +660,75 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
+  it('шаблон договора подряда: последней строкой «Документов», скачивается маршрутом со своим именем; сводка считает его', async () => {
+    const { page, errors, close } = await open('s=participant&template=1')
+    try {
+      await block(page, 'docs').locator('summary').waitFor()
+      await page.waitForFunction(() => document.querySelector('.ctp-block[data-block="docs"] .ctp-block-count')?.textContent.includes('3'))
+      assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · РД 4 · документов 3$/)
+      await openBlock(page, 'docs')
+      assert.deepEqual(await names(page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf', 'Шаблон договора подряда.docx'])
+      const row = block(page, 'docs').locator('tbody tr').last()
+      assert.equal(await row.locator('.ctp-ext').textContent(), 'DOCX', 'вид — как у остальных файлов')
+      assert.deepEqual(await page.evaluate(() => window.__templateCalls), [{ tender_id: 't-part', meta: true }], 'список — без ссылки')
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      assert.deepEqual((await page.evaluate(() => window.__templateCalls)).at(-1), { tender_id: 't-part' })
+      assert.ok(await page.evaluate(() => !window.__fakeLastPresign), 'прямой ссылки по ключу файла нет')
+      assert.equal(await page.locator('.ctp-note.is-warn').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('шаблона нет (не прикреплён), заявки нет или отклонена — строки нет; без доступа маршрут не вызывается', async () => {
+    const none = await open('s=participant')
+    try {
+      await openBlock(none.page, 'docs')
+      assert.deepEqual(await names(none.page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      assert.equal((await none.page.evaluate(() => window.__templateCalls)).length, 1)
+      assert.deepEqual(none.errors, [])
+    } finally { await none.close() }
+    for (const query of ['s=open&template=1', 's=rejected&template=1']) {
+      const { page, errors, close } = await open(query)
+      try {
+        await page.locator('[data-note], .ctp-none, .tsc-head [data-chip]').first().waitFor()
+        assert.equal(await page.locator('.ctp-block').count(), 0, query)
+        assert.deepEqual(await page.evaluate(() => window.__templateCalls), [], query)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
+  })
+
+  it('учётка с регистрации без ведомостей и с шаблоном: «Документы · 1 файл» (только шаблон), сводка «ВОР 2 · документов 1»', async () => {
+    const { page, errors, close } = await open('s=participant&selfReg=1&template=1')
+    try {
+      await openBlock(page, 'docs')
+      assert.equal(await text(block(page, 'docs').locator('summary')), 'Документы · 1 файл')
+      assert.deepEqual(await names(page, 'docs'), ['Шаблон договора подряда.docx'])
+      assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · документов 1$/)
+      const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Скачать «Шаблон договора подряда.docx»' }).click()])
+      assert.equal(saved.suggestedFilename(), 'Шаблон договора подряда.docx')
+      assert.ok(!(await requestedTables(page)).includes('s3_documents'), 's3_documents учётке с регистрации не читаются')
+      assert.ok(!(await requestedTables(page)).includes('section_templates'), 'таблица шаблонов подрядчику не читается')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('пустые блоки: «ещё не опубликовано» без раскрытия', async () => {
+    const { page, errors, close } = await open('s=open')
+    try {
+      // Заявка без файлов: у № 741 в базе ничего нет.
+      await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      await tab(page, 'package').click()
+      await page.locator('.ctp-block').first().waitFor()
+      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
+        ['ВОР · ещё не опубликовано', 'Рабочая документация · ещё не опубликовано', 'Документы · ещё не опубликовано'])
+      assert.equal(await page.locator('.ctp-block summary').count(), 0, 'раскрывать нечего')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('учётка с регистрации: в пакете блоки «ВОР» (отдельным маршрутом) и «Документы», РД нет, s3_documents не читаются, расценка читает ведомости службы', async () => {
     const { page, errors, close } = await open('s=participant&selfReg=1')
     try {

@@ -121,6 +121,8 @@ export const fileCounts = (groups) => ({ vor: groups.vor.length, rd: groups.rd.l
 // ── Блоки пакета ──────────────────────────────────────────────────────────────────────────────────────
 
 export const PACKAGE_BLOCK_TITLES = { vor: 'ВОР', rd: 'Рабочая документация', docs: 'Документы' }
+// Строка общего «Шаблона договора подряда» среди документов пакета: не строка s3_documents, ключа файла у неё нет.
+export const CONTRACT_TEMPLATE_ID = 'contract-template'
 
 // Раскрытые блоки тендера запоминаются в браузере (решение В3.2): при следующем входе раскрыты те же.
 export const packageOpenKey = (tenderId) => `osp:contractor-package-open:${tenderId}`

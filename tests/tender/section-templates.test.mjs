@@ -6,6 +6,8 @@
 // (app_settings 'concept_agreement_template_link'); адрес — «Открыть», сетевой путь — «Скопировать путь»; файл,
 // прикреплённый раньше, виден, пока администратор его не удалит. «Шаблон ДП» (договор подряда) в «Документах»
 // договоров с 28.10.2026 — тоже ссылка, своя (app_settings 'contracts_dp_template_link'), вместо файла «Шаблон ДГП».
+// «Шаблон договора подряда» в «Документах» тендеров (24.12.2026, миграция 20270414 — только база Яндекса): файл администратора,
+// который показывается в «Тендерном пакете» тендеров на работы.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -19,6 +21,7 @@ const TEMPLATES = [
   { id: 'tpl-concept', code: 'tenders_concept_agreement', title: 'Понятийное соглашение' },
   { id: 'tpl-was', code: 'dc_was_became', title: 'Шаблон Было-Стало' },
 ]
+const CONTRACT_WORKS = { id: 'tpl-contract', code: 'tenders_contract_works', title: 'Шаблон договора подряда' }
 const read = (f) => fs.readFileSync(path.join(REPO, f), 'utf8')
 
 describe('Шаблоны разделов: миграции и сервер', () => {
@@ -40,6 +43,14 @@ describe('Шаблоны разделов: миграции и сервер', ()
     // Коды в коде страницы — те же, что в миграции.
     const service = read('src/services/sectionTemplates.js')
     for (const { code } of TEMPLATES) assert.ok(service.includes(`'${code}'`), code)
+  })
+
+  it('«Шаблон договора подряда» заводит только миграция базы Яндекса; код в коде страницы — тот же', () => {
+    const sql = read('migration/yandex/20270414_contract_template.sql')
+    assert.match(sql, /\('tenders_contract_works', 'Шаблон договора подряда'\)\s*ON CONFLICT \(code\) DO NOTHING/)
+    assert.ok(!fs.readdirSync(path.join(REPO, 'supabase/migrations')).some((f) => f.includes('contract_template')), 'в Supabase строки нет')
+    assert.ok(read('src/services/sectionTemplates.js').includes(`'${CONTRACT_WORKS.code}'`))
+    assert.ok(read('src/utils/sectionTemplateItems.js').includes("migration: '20270414_contract_template'"))
   })
 })
 
@@ -94,7 +105,7 @@ describe('Шаблоны разделов в «Документах» тенде
       await c.locator('.tdm-tpl-empty', { hasText: 'Ссылка ещё не указана' }).waitFor({ timeout: 10000 })
       assert.equal(await c.locator('.tdm-card-title').textContent(), 'Понятийное соглашение')
       assert.deepEqual(await page.locator('.tdm-cards > .tdm-card .tdm-card-title').allTextContents(),
-        ['Шаблон письма', 'Структура хранения документов', 'Напоминание об обзвоне', 'Понятийное соглашение', 'Шаблон ДП'])
+        ['Шаблон письма', 'Структура хранения документов', 'Напоминание об обзвоне', 'Понятийное соглашение', 'Шаблон ДП', 'Шаблон договора подряда'])
       // Файла у шаблона-ссылки не прикрепить.
       assert.equal(await page.getByTestId('template-input-tenders_concept_agreement').count(), 0)
 
@@ -315,6 +326,44 @@ describe('Шаблоны разделов в «Документах» тенде
       assert.equal(await card(t.page, 'tenders_concept_agreement').locator('button').count(), 0)
       assert.deepEqual([...errors, ...t.errors], [])
     } finally { await t.close() }
+  })
+
+  it('тендеры: «Шаблон договора подряда» — файл администратора; без миграции — подсказка, без права администратора — только «Скачать»', async () => {
+    const { page, errors, close } = await openTenders({ templates: [...TEMPLATES, CONTRACT_WORKS] })
+    try {
+      await page.locator('button.btn-view-toggle', { hasText: 'Документы' }).click()
+      const c = card(page, CONTRACT_WORKS.code)
+      await c.locator('.tdm-tpl-empty', { hasText: 'Файл ещё не прикреплён' }).waitFor({ timeout: 10000 })
+      assert.equal(await c.locator('.tdm-card-title').textContent(), 'Шаблон договора подряда')
+      assert.equal(await c.locator('.tdm-card-desc').textContent(), 'Файл — в пакете каждого тендера на работы: его видят подрядчики и сотрудники')
+      await page.getByTestId(`template-input-${CONTRACT_WORKS.code}`).setInputFiles([word('Договор подряда (шаблон).docx')])
+      await c.locator('.tdm-tpl-name', { hasText: 'Договор подряда (шаблон).docx' }).waitFor({ timeout: 10000 })
+      assert.deepEqual(await templateDocs(page), [{ owner_type: 'general', owner_id: CONTRACT_WORKS.id, file_name: 'Договор подряда (шаблон).docx' }])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+
+    // Строки шаблона в базе нет (миграция 20270414 не применена) — файл не прикрепить.
+    const missing = await openTenders()
+    try {
+      await missing.page.locator('button.btn-view-toggle', { hasText: 'Документы' }).click()
+      const c = card(missing.page, CONTRACT_WORKS.code)
+      await c.locator('.tdm-tpl-hint').waitFor({ timeout: 10000 })
+      assert.match(await c.locator('.tdm-tpl-hint').textContent(), /миграция 20270414_contract_template/)
+      assert.equal(await c.locator('button').count(), 0)
+      assert.deepEqual(missing.errors, [])
+    } finally { await missing.close() }
+
+    const files = [{ id: 'f-contract', owner_type: 'general', owner_id: CONTRACT_WORKS.id, doc_category: 'section_template',
+      s3_key: 'general/tpl-contract/1-Договор.docx', file_name: 'Договор.docx', size_bytes: 20480, created_at: '2026-12-20T08:00:00Z' }]
+    const viewer = await openTenders({ templates: [...TEMPLATES, CONTRACT_WORKS], files }, '&canEdit=0')
+    try {
+      await viewer.page.locator('button.btn-view-toggle', { hasText: 'Документы' }).click()
+      const c = card(viewer.page, CONTRACT_WORKS.code)
+      await c.locator('.tdm-tpl-name', { hasText: 'Договор.docx' }).waitFor({ timeout: 10000 })
+      assert.deepEqual(await c.locator('.tdm-tpl-actions button').allTextContents(), [' Скачать'])
+      assert.equal(await viewer.page.getByTestId(`template-input-${CONTRACT_WORKS.code}`).count(), 0)
+      assert.deepEqual(viewer.errors, [])
+    } finally { await viewer.close() }
   })
 
   it('заявки на ДС: «Документы» в шапке — окно с одной вкладкой «Материалы» и «Шаблон Было-Стало»', async () => {

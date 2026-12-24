@@ -13,11 +13,12 @@ import { fmtMoney, concatCombinedEstimate, getHeaderKeys } from '../utils/tender
 import { reorderSiblings } from '../utils/appendixTree'
 import { sanitizeUserText, sanitizeDeep } from '../utils/text'
 import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
-import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, docSectionCounts } from '../utils/tenderScreenModel'
+import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, docSectionCounts, isWorksTender } from '../utils/tenderScreenModel'
 import { useRole } from '../contexts/RoleContext'
 import useBodyClass from '../hooks/useBodyClass'
 import '../components/ParticipantsTable.css'
 import VorDocsModal from '../components/VorDocsModal'
+import { useContractTemplateFile } from '../hooks/useContractTemplateFile'
 import { IconPencil, IconHistory, IconCalendar, IconComment, IconFileCheck, IconUsers } from '../components/icons/ActionIcons'
 import { IconCoins, IconCompare, IconDocsStack, IconFileText, IconFolder } from '../components/icons/ToolbarIcons'
 import { IconCalculator, IconDocument, IconHardHat, IconPackage } from '../components/icons/TenderHubIcons'
@@ -131,6 +132,8 @@ function TenderDetailPage() {
   const canEditTenders = canEdit('tenders')
 
   const [tender, setTender] = useState(null)
+  // Без права правки строка «Тендерный пакет» архива есть и тогда, когда в пакете только общий шаблон договора подряда.
+  const contractTemplate = useContractTemplateFile(!canEditTenders && !tender?.deleted_at && isWorksTender(tender))
   const liveAllowed = !!(isEmployee && tender?.id === tenderId && tender.tender_type !== 'materials'
     && (canView('tenders') || canView('vors')) && !previewActive && (!scopedObjectIds.length || scopedObjectIds.includes(tender.object_id)))
   const canLivePrices = canViewLivePrices({ allowed: liveAllowed && canView('estimat_prices'), previewActive,
@@ -1736,7 +1739,9 @@ function TenderDetailPage() {
   }
 
   // Вид экрана — из модели (путь, сведения, отсчёт до окончания тендера, строки архива).
-  const view = toTenderView(tender, { audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total, canEditPackage: canEditTenders })
+  const view = toTenderView(tender, {
+    audience: 'staff', packageDocCount, vorRdDocCount: vorRdCounts.total, canEditPackage: canEditTenders, hasContractTemplate: !!contractTemplate,
+  })
   // Карточки документов по разделам (одна лёгкая выборка при открытии): слова «ТЗ · График · БСМ» в сводке пакета, счётчики
   // подвкладок (пакета и «Прочие документы» анализа) и «Прочие документы тендера (N)». Итоговая карточка до «Завершен» считается
   // в «Прочих», после — нет.
@@ -2482,6 +2487,8 @@ function TenderDetailPage() {
         tenderId={tenderId}
         title="Документы тендерного пакета"
         category="tender_package"
+        tenderType={tender?.tender_type || 'main'}
+        viewOnly={!!contractTemplate && !canEditTenders && !(packageDocCount > 0) && !tender?.tender_package_link}
         onClose={() => setPackageDocsModalOpen(false)}
         onChange={refreshPackageDocCount}
       />
