@@ -250,7 +250,7 @@ export default function BidWorkspace({
   // Файлы, которые служба ещё не разобрала (или все — просмотр до миграции 20270304), — в браузере: скачивание по нескольку сразу,
   // разбор по одному (readInBrowser).
   useEffect(() => {
-    const todo = (vor.files || []).filter((f) => f.s3_key && vor.server.get(f.id)?.status !== 'ok')
+    const todo = (vor.files || []).filter((f) => f.s3_key && vor.server.get(f.id)?.status !== 'ok' && vor.server.get(f.id)?.error !== 'preparing')
     if (!todo.length) return undefined
     return readInBrowser(todo, (f, state) => setBrowser((p) => ({ ...p, [f.id]: state })))
   }, [vor])
@@ -258,6 +258,7 @@ export default function BidWorkspace({
   const parsedOf = useCallback((f) => {
     const s = vor.server.get(f.id)
     if (s?.status === 'ok') return s
+    if (s?.error === 'preparing') return { status: 'pending' }
     if (f.s3_key) return browser[f.id] || { status: 'loading' }
     return s || { status: 'pending' }
   }, [vor.server, browser])
@@ -273,8 +274,8 @@ export default function BidWorkspace({
   // Новая версия, которую отдел не подтвердил, — не расценивается и в итог не входит.
   const held = useMemo(() => {
     if (!vor.meta) return new Map()
-    return heldBackFiles(okFiles.map((f) => ({ id: f.id, title: f.title, created_at: vor.meta.get(f.id)?.created_at })), vor.meta)
-  }, [okFiles, vor.meta])
+    return heldBackFiles(files.map((f) => ({ id: f.id, title: fileTitle(f.file_name), created_at: vor.meta.get(f.id)?.created_at })), vor.meta)
+  }, [files, vor.meta])
   const view = useMemo(() => buildBidView(
     okFiles.map((f) => ({ id: f.id, title: f.title, positions: [...(f.parsed.materials || []), ...(f.parsed.works || [])] })),
     new Set(held.keys())), [okFiles, held])

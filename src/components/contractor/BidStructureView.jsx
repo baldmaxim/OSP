@@ -27,7 +27,7 @@ export default function BidStructureView({ files, rates }) {
     return <div className="bid-state">В файлах ВОР нет листа «КП» со структурой — расценивайте по спискам «Материалы» и «Работы».</div>
   }
 
-  const rows = data.rows
+  const rows = data.rows.filter((r) => r.type !== 'section' || r.name)
   const renderRow = (i) => {
     const r = rows[i]
     if (r.type === 'section') {

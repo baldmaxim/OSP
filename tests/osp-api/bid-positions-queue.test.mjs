@@ -320,4 +320,56 @@ describe('Очередь разбора ВОР кабинета: порядок 
     }
     assert.deepEqual(infos[0], [{ ok: 0, failed: 0, retry: 1, kept: 0, due: 1 }, 'bid positions'])
   })
+  it('две миграции по очереди: старый ok закрыт, архив наследует происхождение, проверка ключей не отключается', () => {
+    seed(['b'])
+    const t = tender(FILES.b)
+    const d = doc(FILES.b)
+    const prev = id(600)
+    const sql = (file) => fs.readFileSync(path.join(ROOT, 'migration/yandex', file + '.sql'), 'utf8')
+    const site = sql('20270301_bid_site_pricing')
+    q(`ALTER TABLE public.s3_documents ADD created_at timestamptz DEFAULT now(), ADD version_group_id uuid;
+       CREATE TABLE public.tender_supply_sources(id uuid, tender_id uuid, s3_document_id uuid, updated_at timestamptz,
+         estimate_name text, prior_document_ids uuid[], separate_at timestamptz);
+       CREATE TABLE public.tender_supply_revisions(tender_id uuid, estimate_name text, old_document_id uuid);
+       CREATE TABLE public.tender_vor_supply_rates(tender_id uuid, estimate_name text);
+       CREATE FUNCTION public.bid_vor_superseded(uuid) RETURNS TABLE(file_id uuid) LANGUAGE sql AS $$ SELECT '${prev}'::uuid $$;
+       CREATE FUNCTION public.osp_counterparty_id() RETURNS uuid LANGUAGE sql AS $$ SELECT '${CP}'::uuid $$;
+       CREATE FUNCTION public.osp_self_registered() RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
+       CREATE FUNCTION public.bid_access(uuid) RETURNS text LANGUAGE sql AS $$ SELECT 'approved'::text $$;
+       ${site.slice(site.indexOf('CREATE TABLE IF NOT EXISTS osp_private.bid_vor_archive'), site.indexOf('EXECUTE FUNCTION osp_private.bid_vor_archive_keep();') + 'EXECUTE FUNCTION osp_private.bid_vor_archive_keep();'.length)}
+       UPDATE public.s3_documents SET version_group_id = '${d}';
+       INSERT INTO public.s3_documents(id, owner_id, owner_type, doc_category, created_at, file_name, version_group_id)
+       VALUES ('${prev}', '${t}', 'tender', 'vor', now() - interval '1 day', 'ВОР b.xlsx', '${d}');
+       INSERT INTO osp_private.bid_vor_files(s3_document_id,tender_id,source_version,status) VALUES ('${prev}','${t}','bid:2','ok');
+       UPDATE osp_private.bid_vor_files SET positions = '[{"key":"x","volume":5}]', structure='[{}]', conditions='["closed"]';`)
+    for (const name of ['20270408_bid_archive_origin', '20270409_bid_visible_sheets']) {
+      q(sql(name))
+      assert.doesNotMatch(q(sql(name + '.check')), /FAIL/)
+    }
+    const prior = () => q(`SELECT positions IS NULL FROM public.bid_vor_changes('${t}')`)
+    const known = () => q(`SELECT complete, known->'x'->>'volume' FROM osp_private.bid_known_positions('${t}', ARRAY['x'])`)
+    const current = () => q(`SELECT status, positions, structure, conditions FROM public.bid_positions('${t}')`)
+    assert.equal(current(), 'error|[]|[]|[]')
+    assert.equal(known(), 't|')
+    assert.equal(prior(), 't')
+    q(`DELETE FROM public.s3_documents WHERE id='${prev}'`)
+    assert.equal(q('SELECT source_version FROM osp_private.bid_vor_archive'), 'bid:2')
+    assert.equal(prior(), 't')
+    q("UPDATE osp_private.bid_vor_archive SET source_version = null")
+    assert.equal(prior(), 't')
+    q("UPDATE osp_private.bid_vor_archive SET source_version='bid:3'; UPDATE osp_private.bid_vor_files SET source_version='bid:3', error='stale:missing'")
+    assert.equal(prior(), 'f')
+    assert.match(current(), /^ok\|/)
+    assert.equal(known(), 't|5.0000')
+  })
+
+})
+
+it('в структуру уходит только допустимый уровень раздела и открытые поля', { skip: !fs.existsSync(path.join(SERVER, 'node_modules', 'pg')) }, async () => {
+  const { positionsPayload } = await import(path.join(SERVER, 'src/lib/bidPositions.js'))
+  const { structure } = positionsPayload({ structure: [0, 1, -1, 8, 1.1, null, 2].map((sectionLevel, i) => ({
+    type: i === 6 ? 'work' : 'section', sectionLevel, price: 10, note: 'private', factor: 9,
+  })) })
+  assert.deepEqual(structure.map((s) => s.sectionLevel), [0, 1, undefined, undefined, undefined, undefined, undefined])
+  assert.ok(structure.every((s) => !('price' in s || 'note' in s || 'factor' in s)))
 })
