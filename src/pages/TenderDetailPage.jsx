@@ -1088,7 +1088,7 @@ function TenderDetailPage() {
   // task 352: экспорт ВОР в Excel — 3 листа (Исходный / Материалы / Работы). Экран тендера (08.12.2026): значок xlsx у каждого ВОР
   // дерева выгружает позиции этого документа ('all' — «Объединённый»), а не выбранного в таблице. Лист «Работы» — объёмы без цен
   // работ (решение владельца).
-  const handleExportEstimate = async (docName = 'all') => {
+  const handleExportEstimate = (docName = 'all') => {
     if (!editorReady) return
     const exportItems = docName === 'all'
       ? concatCombinedEstimate(estimateItems)
@@ -1097,43 +1097,29 @@ function TenderDetailPage() {
       alert('Нечего экспортировать.')
       return
     }
-    // Расценки снабжения грузятся лениво (только при открытии их вкладки). Если
-    // экспорт нажали с вкладки «ВОР», не посетив «Расценки снабжения», подгружаем их
-    // здесь и строим локальную карту — иначе столбец «Стоимость от снабжения» пуст.
-    let ratesMap = supplyRatesMap
-    if (!loadedTabsRef.current.has('supply')) {
-      const rows = await fetchSupplyRates()
-      loadedTabsRef.current.add('supply')
-      ratesMap = new Map()
-      for (const r of rows || []) {
-        ratesMap.set(supplyKey(r.estimate_name, r.material_name), rateUnitPrice(r) || 0)
-      }
-    }
+    // Файл уходит подрядчику: стоимости материалов от снабжения (внутренняя цена) в нём нет (решение владельца 25.12.2026).
     const wb = XLSX.utils.book_new()
 
     // ===== Лист 1: Исходный ВОР =====
     // task: столбцы «Цена материалов/работ» — контрагент заполняет их; скрытый
     // столбец «ID (не изменять)» = estimate_item_id → надёжный реимпорт без
     // угадывания столбцов и без сдвига строк (матчинг по якорю в парсере).
-    const sourceHeaders = ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объём работ', 'Объём материалов', 'Стоимость материалов от снабжения', 'Цена материалов, ₽', 'Цена работ, ₽', 'ID (не изменять)']
+    const sourceHeaders = ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объём работ', 'Объём материалов', 'Цена материалов, ₽', 'Цена работ, ₽', 'ID (не изменять)']
     const sourceRows = [sourceHeaders]
     let workCount = 0
     let matCount = 0
-    let exportDoc = null // текущий ВОР-документ (для сопоставления расценок снабжения)
     for (const it of exportItems) {
       if (it._isDocDivider) {
-        sourceRows.push([`=== ВОР: ${it._docName} (${it._docCount} позиций) ===`, '', '', '', '', '', '', '', '', ''])
+        sourceRows.push([`=== ВОР: ${it._docName} (${it._docCount} позиций) ===`, '', '', '', '', '', '', '', ''])
         workCount = 0
         matCount = 0
-        exportDoc = it._docName
         continue
       }
       if (it.is_section) {
-        sourceRows.push(['', '', it.cost_name || '', '', '', '', '', '', '', ''])
+        sourceRows.push(['', '', it.cost_name || '', '', '', '', '', '', ''])
         continue
       }
       let num
-      let supplyVal = ''
       if (isWorkItem(it)) {
         workCount++
         matCount = 0
@@ -1141,8 +1127,6 @@ function TenderDetailPage() {
       } else {
         matCount++
         num = workCount > 0 ? `${workCount}.${matCount}` : String(matCount)
-        const price = ratesMap.get(supplyKey(it.estimate_name || exportDoc, it.cost_name))
-        if (price != null) supplyVal = Math.round((Number(it.material_consumption) || 0) * Number(price) * 100) / 100
       }
       sourceRows.push([
         num,
@@ -1151,7 +1135,6 @@ function TenderDetailPage() {
         it.unit || '',
         it.work_volume ?? '',
         it.material_consumption ?? '',
-        supplyVal,
         '', // Цена материалов — заполняет контрагент
         '', // Цена работ — заполняет контрагент
         it.id, // якорь для реимпорта
@@ -1159,36 +1142,26 @@ function TenderDetailPage() {
     }
     const wsSource = XLSX.utils.aoa_to_sheet(sourceRows)
     wsSource['!cols'] = [
-      { wch: 8 }, { wch: 10 }, { wch: 60 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 22 },
+      { wch: 8 }, { wch: 10 }, { wch: 60 }, { wch: 10 }, { wch: 14 }, { wch: 14 },
       { wch: 16 }, { wch: 16 }, { wch: 38, hidden: true },
     ]
     XLSX.utils.book_append_sheet(wb, wsSource, 'Исходный ВОР')
 
     // ===== Листы 2 и 3: Материалы / Работы (агрегированные по name+unit) =====
     const buildAggregateRows = (type) => {
-      const rows = aggregateEstimate(exportItems, type, ratesMap)
+      const rows = aggregateEstimate(exportItems, type)
       const grandTotal = rows.reduce((s, r) => s + r.total, 0)
       const grandCount = rows.reduce((s, r) => s + r.count, 0)
-      const r2 = (v) => Math.round(v * 100) / 100
-      if (type === 'materials') {
-        const grandSupply = rows.reduce((s, r) => s + (r.supplyCost || 0), 0)
-        return [
-          ['№', 'Наименование', 'Ед. изм.', 'Объём (сумма)', 'Кол-во позиций', 'Стоимость от снабжения'],
-          ...rows.map((r, i) => [i + 1, r.name, r.unit || '', r.total, r.count, r.supplyCost ? r2(r.supplyCost) : '']),
-          ['', 'ИТОГО', '', grandTotal, grandCount, r2(grandSupply)],
-        ]
-      }
-      const out = [
+      return [
         ['№', 'Наименование', 'Ед. изм.', 'Объём (сумма)', 'Кол-во позиций'],
         ...rows.map((r, i) => [i + 1, r.name, r.unit || '', r.total, r.count]),
         ['', 'ИТОГО', '', grandTotal, grandCount],
       ]
-      return out
     }
 
     const materialsRows = buildAggregateRows('materials')
     const wsMaterials = XLSX.utils.aoa_to_sheet(materialsRows)
-    wsMaterials['!cols'] = [{ wch: 6 }, { wch: 60 }, { wch: 10 }, { wch: 16 }, { wch: 16 }, { wch: 20 }]
+    wsMaterials['!cols'] = [{ wch: 6 }, { wch: 60 }, { wch: 10 }, { wch: 16 }, { wch: 16 }]
     XLSX.utils.book_append_sheet(wb, wsMaterials, 'Материалы')
 
     const worksRows = buildAggregateRows('works')
