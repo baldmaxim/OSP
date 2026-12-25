@@ -954,6 +954,47 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  for (const width of [1440, 390]) {
+    it(`ширина ${width}: отчёт добавил вкладки перед выбранной — она остаётся на виду; отчёт с тем же набором вкладок ряд не двигает`, async () => {
+      const phone = width < 640
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 900 }, phone })
+      try {
+        await openCard(page, 'Подрядчик 01', phone)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        const visible = () => {
+          const box = document.querySelector('.cpf-tabs').getBoundingClientRect()
+          const tab = document.querySelector('.cpf-tabs [aria-selected="true"]').getBoundingClientRect()
+          return tab.left >= box.left - 1 && tab.right <= box.right + 1
+        }
+        await pushSections(page, 'Залогодатель [4]')
+        await subTab(page, 'Залоги').click()
+        await page.waitForFunction(visible)
+
+        await pushSections(page, COUNT_LINES.join('\n'))
+        await subTab(page, 'Смена региона').waitFor()
+        assert.equal(await selectedSub(page), 'Залоги')
+        await page.waitForFunction(visible, null, { timeout: 10000 })
+
+        // Ряд прокручен рукой: плановая сверка («не изменилось») и новый отчёт с теми же вкладками его не двигают.
+        const row = page.locator('.cpf-tabs')
+        await row.evaluate((el) => el.scrollTo({ left: 0, behavior: 'instant' }))
+        const requests = await page.evaluate(() => window.__focusStats.card('cp-1').length)
+        await page.evaluate(() => window.__focusFake.importApplied())
+        await page.waitForFunction((n) => window.__focusStats.card('cp-1').length > n, requests)
+        await page.waitForTimeout(500)
+        assert.equal(await row.evaluate((el) => el.scrollLeft), 0, 'сверка без изменений')
+
+        await pushSections(page, COUNT_LINES.join('\n'), { registryDate: '2026-12-24' })
+        await page.locator('.cpf-source-date', { hasText: '24.12.2026' }).waitFor()
+        await page.waitForTimeout(500)
+        assert.equal(await row.evaluate((el) => el.scrollLeft), 0, 'те же вкладки')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
   for (const width of [320, 360, 390]) {
     it(`телефон ${width}: вкладки разделов — страница не шире экрана, цели касания от 44 px; контраст в обеих темах`, async () => {
       const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })

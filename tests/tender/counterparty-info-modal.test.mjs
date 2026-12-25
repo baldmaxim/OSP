@@ -363,6 +363,43 @@ describe('Окно контрагента: реестр договоров', { s
     } finally { await close() }
   })
 
+  it('«Контур.Фокус» в окне: стрелки ряда вкладок в круг Tab не входят — фокус из окна не уходит', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&focusReady=cp-1&focusCompany=cp-1`)
+    try {
+      await openWindow(page)
+      // Отчёт реестра без расширенных сведений: все разделы — вкладками с числом.
+      await page.evaluate(() => {
+        const sections = ['Проверки', 'Лизингополучатель', 'Лицензии', 'Товарные знаки', 'Сертификаты и декларации', 'Сайты', 'Смена региона', 'Учрежденные юрлица', 'Залогодатель']
+        window.__focusFake.setReport('cp-1', window.__focusFake.report('cp-1', { company: { otherInfo: sections.map((name) => `${name} [2]`).join('\n') } }))
+      })
+      await page.locator('.cpim-tab', { hasText: 'Контур.Фокус' }).click()
+      await page.locator('.cpim-body .cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
+      // «Реквизиты»: в панели ничего, что берёт фокус, — за выбранной вкладкой в окне только стрелка.
+      await page.locator('.cpf-tabs [role="tab"]', { hasText: 'Реквизиты' }).click()
+      assert.equal(await page.locator('.cpim-body .cpf-panel :is(a[href], button, input, select, [tabindex])').count(), 0)
+      const where = () => page.evaluate(() => {
+        const el = document.activeElement
+        return { inside: !!el?.closest('.cpim-modal'), arrow: !!el?.closest('.cpf-tabs-move') }
+      })
+      const loop = async (arrow) => {
+        await page.locator(arrow).waitFor()
+        for (const key of ['Tab', 'Shift+Tab']) {
+          await page.locator('.cpim-x').focus()
+          for (let i = 0; i < 16; i += 1) {
+            await page.keyboard.press(key)
+            assert.deepEqual(await where(), { inside: true, arrow: false }, `${arrow} ${key} №${i + 1}`)
+          }
+        }
+      }
+      await loop('.cpim-body .cpf-tabs-move.is-right')
+      // Последняя вкладка («Залоги»): видна левая стрелка, в панели — ссылка в Фокус.
+      await page.locator('.cpf-tabs [aria-selected="true"]').focus()
+      await page.keyboard.press('End')
+      await loop('.cpim-body .cpf-tabs-move.is-left')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('телефон 360: «Контур.Фокус» в окне — все подвкладки без прокрутки окна вбок', async () => {
     const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&focusReady=cp-1&focusCompany=cp-1`, { viewport: { width: 360, height: 780 } })
     try {

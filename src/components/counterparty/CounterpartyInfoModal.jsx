@@ -155,7 +155,8 @@ export default function CounterpartyInfoModal({ counterpartyId, counterparty = n
       }
       if (e.key !== 'Tab') return
       const scope = preview || dialog
-      const items = [...scope.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null)
+      // Элементы с tabindex="-1" (стрелки ряда вкладок «Контур.Фокуса», невыбранные вкладки) Tab обходит: крайними круга они не бывают.
+      const items = [...scope.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null && el.tabIndex >= 0)
       if (!items.length) return
       const first = items[0]
       const last = items[items.length - 1]

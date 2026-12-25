@@ -50,10 +50,10 @@ describe('Разделы «Другой информации»: дата чис�
     assert.deepEqual(countOrigin(REPORT, own), { kind: 'registry', date: '2026-11-05' })
   })
 
-  it('Иначе перенесённое поле отчёта, иначе дата и вид самого отчёта — в том числе без details и с частью реестра без «Другой информации»', () => {
+  it('Иначе перенесённое поле отчёта, иначе реестр с датой самого отчёта (в карточке компании «Другой информации» нет) — и без details', () => {
     for (const details of [null, normalizeDetails({ registryDate: '2026-12-20', sources: { heads: 'registry' } })]) {
       assert.deepEqual(countOrigin({ ...REPORT, keptFields: kept }, details), { date: '2026-12-01', kind: 'registry' })
-      assert.deepEqual(countOrigin(REPORT, details), { kind: 'company', date: '2026-12-10' })
+      assert.deepEqual(countOrigin(REPORT, details), { kind: 'registry', date: '2026-12-10' })
       assert.deepEqual(countOrigin({ reportDate: '2026-12-18', source: {} }, details), { kind: 'registry', date: '2026-12-18' })
     }
   })
@@ -93,7 +93,7 @@ describe('Разделы «Другой информации»: какое чи�
 describe('Разделы «Другой информации»: вкладки и ссылка', () => {
   it('Вкладка — на каждый раздел с числом, в порядке разделов; под ней — выгрузка числа; работает без details', () => {
     const text = 'Залогодатель [4]\nПроверки [2]\nЧлен ТПП РФ'
-    const sources = [{ kind: 'company', date: '2026-12-10' }]
+    const sources = [{ kind: 'registry', date: '2026-12-10' }]
     assert.deepEqual(sectionTabs(withText(text), null), [
       { id: 'checks', title: 'Проверки', heading: 'Проверки', count: 2, rows: null, note: null, sources },
       { id: 'pledges', title: 'Залоги', heading: 'Залоги', count: 4, rows: null, note: null, sources },

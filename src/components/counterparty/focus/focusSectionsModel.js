@@ -61,13 +61,15 @@ export function readOtherInfo(text) {
 
 /**
  * Из какой выгрузки и на какую дату числа разделов: часть реестра расширенных сведений, иначе перенесённое поле отчёта, иначе сам отчёт.
+ * «Другой информации» в карточке компании не бывает (server/osp-api/src/lib/focus/company.js), поэтому своя у отчёта она только из реестра.
  * @param {import('./focusModel.js').FocusReport} report
  * @param {import('./focusModel.js').FocusDetails | null} details
  * @returns {{kind: 'registry' | 'company', date: string | null}}
  */
 export function countOrigin(report, details) {
   if (details?.sources.otherInfo === 'registry') return { kind: 'registry', date: registryDateOf(details, 'otherInfo') }
-  return keptOrigin(report, 'company.otherInfo') ?? { kind: sourceKind(report.source), date: report.reportDate }
+  // sourceKind(null) — «реестр»: вид берётся не из самого отчёта.
+  return keptOrigin(report, 'company.otherInfo') ?? { kind: sourceKind(null), date: report.reportDate }
 }
 
 /**

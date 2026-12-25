@@ -29,7 +29,11 @@ export default function FocusTabBar({ tabs, active, onSelect, idBase }) {
     }
   }, [tabs])
 
-  // Прокручивается только сам ряд: scrollIntoView сдвинул бы и тело карточки, и страницу.
+  // Набор вкладок: id и числа (от них зависит ширина). Отчёт с тем же набором — не повод двигать ряд, прокрученный мышью или пальцем.
+  const layout = tabs.map((tab) => `${tab.id}:${tab.count ?? ''}`).join('|')
+
+  // Выбранная вкладка — на виду и после выбора, и когда обновление отчёта добавило вкладки перед ней. Прокручивается только сам ряд:
+  // scrollIntoView сдвинул бы и тело карточки, и страницу.
   useEffect(() => {
     const row = rowRef.current
     const tab = row.querySelector('[aria-selected="true"]')
@@ -38,7 +42,7 @@ export default function FocusTabBar({ tabs, active, onSelect, idBase }) {
     const right = left + tab.offsetWidth
     if (left - ARROW_PX < row.scrollLeft) row.scrollTo({ left: left - ARROW_PX, behavior: scrollBehavior() })
     else if (right + ARROW_PX > row.scrollLeft + row.clientWidth) row.scrollTo({ left: right + ARROW_PX - row.clientWidth, behavior: scrollBehavior() })
-  }, [active])
+  }, [active, layout])
 
   const move = (side) => rowRef.current.scrollBy({ left: side * rowRef.current.clientWidth * 0.7, behavior: scrollBehavior() })
 
