@@ -31,7 +31,7 @@ export function FocusCard({ title, children, actions = null }) {
 }
 
 /**
- * Записи с большим числом полей (лицензии, СРО): каждая — своя карточка «подпись — значение».
+ * Записи с большим числом полей (СРО): каждая — своя карточка «подпись — значение».
  * @param {{caption: string, items: object[], fields: (item: object) => {label: string, value: unknown, multiline?: boolean}[], note?: string | null, limit?: number}} props
  */
 export function FocusRecords({ caption, items, fields, note = null, limit = 10 }) {

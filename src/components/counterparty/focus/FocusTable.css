@@ -1,0 +1,127 @@
+/* Таблицы вкладок разделов (FocusTable) поверх общей основы RegistryTable и правил .cpf-table: раскрытие, плашки, линии столбцов на
+   компьютере, на телефоне — плотные карточки и выбор сортировки. Общий слой таблиц не меняется. */
+/* Обёртка основы носит общий класс table-container: его отступы из стилей других экранов здесь не нужны. */
+.cpf .cpf-table-wrap.table-container.sh-registry-scroll { margin: 0; padding: 0; }
+.cpf .cpf-table.cpf-grid { min-width: 0; }
+.cpf .cpf-table.cpf-grid col.cpf-w-main { width: 40%; }
+.cpf .cpf-table.cpf-grid td.is-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cpf .cpf-table.cpf-grid th.sortable-th { cursor: pointer; user-select: none; }
+.cpf .cpf-table.cpf-grid th.is-sorted { color: var(--text-primary); }
+.cpf .cpf-table.cpf-grid > tbody > tr.is-openable { cursor: pointer; }
+.cpf .cpf-table.cpf-grid tr.cpf-detail-row > td { padding: 0.25rem 0.875rem 0.625rem 2.375rem; }
+.cpf .cpf-toggle-gap { display: inline-block; width: 1.5rem; }
+
+.cpf .cpf-pill {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  line-height: var(--ui-hint-lh);
+  font-weight: var(--ui-medium);
+}
+
+.cpf .cpf-pill.is-good {
+  background: color-mix(in srgb, var(--success-color) 16%, var(--bg-secondary));
+  color: color-mix(in srgb, var(--success-color) 55%, var(--text-primary));
+}
+
+.cpf .cpf-pill.is-warn {
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--bg-secondary));
+  color: color-mix(in srgb, var(--warning-color) 75%, var(--text-primary));
+}
+
+.cpf .cpf-sortbar { display: none; }
+
+@media (min-width: 641px) {
+  .cpf .cpf-table.cpf-grid > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) { border-left: 1px solid var(--table-divider); }
+}
+
+@media (hover: hover) {
+  .cpf .cpf-table.cpf-grid th.sortable-th:hover { background: var(--hover-bg); color: var(--text-primary); }
+  .cpf .cpf-table.cpf-grid > tbody > tr.is-openable:hover { background: var(--hover-bg); }
+  .cpf .cpf-sortbar > button.btn-secondary:hover { background-color: var(--hover-bg); }
+}
+
+/* Порог карточек — тот же, что у общей основы. */
+@media (max-width: 640px) {
+  .cpf .cpf-sortbar { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.625rem; }
+  .cpf .cpf-sortbar > label { color: var(--text-secondary); }
+
+  .cpf .cpf-sortbar > select {
+    flex: 1;
+    min-width: 0;
+    height: 2.75rem;
+    padding: 0 0.625rem;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+  }
+
+  .cpf .cpf-sortbar > button.btn-secondary {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border-color: var(--border-color);
+    background-color: var(--bg-tertiary);
+    color: var(--text-primary);
+  }
+
+  .cpf .cpf-table-wrap.sh-registry-scroll--cards { border: 0; }
+
+  /* Карточка плотнее: подпись слева, значение справа в той же строке. */
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr > td[data-label] {
+    display: grid;
+    grid-template-columns: 6.75rem minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.3125rem 0.75rem;
+    border-bottom: 0;
+    white-space: normal;
+  }
+
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr > td[data-label]::before {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: inherit;
+    line-height: inherit;
+    font-weight: 400;
+  }
+
+  /* Первое поле — заголовок карточки: подпись сверху, значению с кнопкой раскрытия — вся ширина. */
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr > td[data-label]:first-child {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.125rem;
+    padding-top: 0.5rem;
+    font-weight: var(--ui-semibold);
+  }
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr > td:last-child { padding-bottom: 0.5rem; }
+  .cpf .cpf-table.cpf-grid .cpf-pill { justify-self: start; }
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr.cpf-detail-row { margin-top: -0.625rem; }
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr.cpf-detail-row > td { padding: 0.25rem 0.75rem; }
+}
+
+/* Самый узкий телефон (320 px): подписи и значения — друг под другом, выбору сортировки — своя строка. */
+@container (max-width: 18rem) {
+  .cpf .cpf-sortbar { flex-wrap: wrap; }
+  .cpf .cpf-sortbar > label { flex-basis: 100%; }
+
+  .cpf .cpf-table.cpf-grid.sh-registry.sh-registry--cards > tbody > tr > td[data-label] {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.125rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .cpf .cpf-table.cpf-grid .sh-registry-toggle { width: 2.75rem; height: 2.75rem; }
+  .cpf .cpf-table.cpf-grid .cpf-toggle-gap { width: 2.75rem; }
+  .cpf .cpf-table.cpf-grid td a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+  /* Кнопка выше строки текста: обёртка переключателя растёт вместе с ней. */
+  .cpf .cpf-table.cpf-grid .sh-registry-lead__toggle { height: auto; }
+  .cpf .cpf-table.cpf-grid .sh-registry-lead { align-items: center; }
+}

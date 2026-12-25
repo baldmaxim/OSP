@@ -4,8 +4,10 @@ import { IconFile, IconLink } from '../../icons/ActionIcons'
 import FocusCountOnly from './FocusCountOnly'
 import FocusCourtsTab from './FocusCourtsTab'
 import FocusFinanceTab from './FocusFinanceTab'
+import FocusLeasingTab from './FocusLeasingTab'
 import FocusLicensesTab from './FocusLicensesTab'
 import FocusLinksTab from './FocusLinksTab'
+import FocusPermitsTab from './FocusPermitsTab'
 import FocusProcurementTab from './FocusProcurementTab'
 import FocusRequisitesTab from './FocusRequisitesTab'
 import FocusSummaryTab from './FocusSummaryTab'
@@ -20,6 +22,14 @@ const STATE_TONE = { unavailable: 'warning', forbidden: 'warning', error: 'dange
 const PANEL = {
   summary: FocusSummaryTab, links: FocusLinksTab, finance: FocusFinanceTab, taxes: FocusTaxesTab, courts: FocusCourtsTab,
   procurement: FocusProcurementTab, licenses: FocusLicensesTab, requisites: FocusRequisitesTab,
+}
+// Вкладки разделов «Другой информации» с записями; остальные и разделы без записей — только число.
+const SECTION_PANEL = { leasing: FocusLeasingTab, permits: FocusPermitsTab }
+
+function SectionPanel({ section, inn }) {
+  if (!section.rows) return <FocusCountOnly title={section.heading} count={section.count} inn={inn} />
+  const Records = SECTION_PANEL[section.id]
+  return <Records rows={section.rows} note={section.note} />
 }
 
 // Отчёт с подвкладками по темам; под подвкладкой — из какой выгрузки и на какую дату её данные.
@@ -43,9 +53,7 @@ function Report({ report, texts }) {
     <>
       <FocusTabBar tabs={tabs} active={active} onSelect={setTab} idBase={id} />
       <div className="cpf-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${active}`} data-tab={active}>
-        {section
-          ? <FocusCountOnly title={section.heading} count={section.count} inn={report.company.inn} />
-          : <Body report={shown} details={details} texts={texts} />}
+        {section ? <SectionPanel section={section} inn={report.company.inn} /> : <Body report={shown} details={details} texts={texts} />}
         <footer className="cpf-source" data-source-kind={[...new Set(sources.map((s) => s.kind))].join(' ')}>
           {sources.map((s) => <span key={`${s.kind} ${s.date}`} className="cpf-inline cpf-source-date"><IconFile /> {sourceLabel(s.kind, s.date)}</span>)}
           <span className="cpf-inline"><IconLink /> Совпадение по ИНН</span>

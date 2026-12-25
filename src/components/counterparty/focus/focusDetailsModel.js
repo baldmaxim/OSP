@@ -15,7 +15,7 @@ export const FOCUS_TABS = [
   { id: 'taxes', title: 'Налоги' },
   { id: 'courts', title: 'Суды' },
   { id: 'procurement', title: 'Госзакупки' },
-  { id: 'licenses', title: 'Лицензии и СРО' },
+  { id: 'licenses', title: 'СРО' },
   { id: 'requisites', title: 'Реквизиты' },
 ]
 
@@ -57,14 +57,14 @@ const PRESENCE = {
     const count = LINK_LISTS.reduce((sum, [key]) => sum + d[key].length, 0)
     return { has: count > 0, count }
   },
-  finance: (d) => ({ has: d.finance.rows.length > 0 || d.finance.notes.length > 0 || anyValue(d.fns) || d.leasing.length > 0, count: null }),
+  finance: (d) => ({ has: d.finance.rows.length > 0 || d.finance.notes.length > 0 || anyValue(d.fns), count: null }),
   taxes: (d) => ({ has: hasTaxes(d.taxesPaid) || hasTaxes(d.taxDebts) || d.taxBurden.rows.length > 0, count: null }),
   courts: (d) => {
     const count = d.arbitration.plaintiff.length + d.arbitration.defendant.length
     return { has: count > 0, count }
   },
   procurement: (d) => ({ has: procurementRows(d).length > 0, count: null }),
-  licenses: (d) => ({ has: d.licenses.length > 0 || d.sro.length > 0 || anyValue(d.ekg), count: d.licenses.length + d.sro.length || null }),
+  licenses: (d) => ({ has: d.sro.length > 0 || anyValue(d.ekg), count: d.sro.length || null }),
   requisites: () => ({ has: true, count: null }),
 }
 
@@ -85,11 +85,11 @@ export function visibleTabs(details) {
 const TAB_SOURCE_KEYS = {
   summary: ['procurement', 'lists', 'notes', 'enforcement', 'otherInfo'],
   links: LINK_LISTS.map(([key]) => key),
-  finance: ['finance', 'fns', 'leasing'],
+  finance: ['finance', 'fns'],
   taxes: ['taxesPaid', 'taxDebts', 'taxBurden'],
   courts: ['arbitration'],
   procurement: ['procurement'],
-  licenses: ['licenses', 'sro', 'ekg'],
+  licenses: ['sro', 'ekg'],
   requisites: [
     'names', 'kpp', 'registration', 'contacts', 'formerAddresses', 'codes', 'taxOffice', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'recordDates',
   ],

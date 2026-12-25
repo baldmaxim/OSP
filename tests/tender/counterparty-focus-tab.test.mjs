@@ -6,6 +6,7 @@
 //   • событие «импорт применён» — одна новая сверка вместо начатой;
 //   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста;
 //   • разделы «Другой информации» («Раздел [число]») — свои вкладки с числом и ссылкой в Фокус; ряд вкладок: стрелки для мыши, прокрутка к выбранной;
+//   • «Лизинг» и «Лицензии» таблицами: сортировка, раскрытие, «Показать все», статусы лицензий, линии столбцов, карточки телефона;
 //   • подвкладки по темам: пустые не показываются, стрелки, таблицы, дела раскрываются, «Показать все», под подвкладкой — из какой выгрузки данные;
 //   • тексты судов тяжёлого отчёта — один запрос при первом раскрытии дела, загрузка и сбой с «Повторить»;
 //   • каждое поле отчёта, собранного настоящим focusReport из обеих выгрузок (в том числе из настоящих книг через базу), видно хотя бы в одной подвкладке;
@@ -45,7 +46,10 @@ const NEW_INN = inn10('500100732')
 const SECTION_NAMES = [
   'Проверки', 'Лизингополучатель', 'Лицензии', 'Товарные знаки', 'Сертификаты и декларации', 'Сайты', 'Смена региона', 'Учрежденные юрлица', 'Залогодатель',
 ]
-const SECTION_TABS = { Проверки: 'checks', 'Товарные знаки': 'marks', 'Сертификаты и декларации': 'certs', 'Смена региона': 'region', Залогодатель: 'pledges' }
+const SECTION_TABS = {
+  Проверки: 'checks', Лизингополучатель: 'leasing', Лицензии: 'permits', 'Товарные знаки': 'marks', 'Сертификаты и декларации': 'certs',
+  'Смена региона': 'region', Залогодатель: 'pledges',
+}
 // Пять разделов только с количеством: [id вкладки, подпись, заголовок карточки, число].
 const COUNT_SECTIONS = [
   ['checks', 'Проверки', 'Проверки', 3], ['marks', 'Товарные знаки', 'Товарные знаки', 1], ['certs', 'Сертификаты', 'Сертификаты и декларации', 12],
@@ -133,7 +137,9 @@ describe('Карточка контрагента: вкладка «Контур
   const selectedSub = (page) => page.locator('.cpf-tabs [role="tab"][aria-selected="true"]').evaluate((n) => n.firstChild.textContent.trim())
   const sourceLines = (page) => page.locator('.cpf-source .cpf-source-date').allInnerTexts().then((lines) => lines.map((l) => l.trim()))
   const fieldOf = (page, label) => panel(page).locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('xpath=following-sibling::dd[1]')
-  const ALL_SUBTABS = ['Сводка', 'Связи', 'Финансы', 'Налоги', 'Суды', 'Лицензии и СРО', 'Реквизиты']
+  const MAIN_SUBTABS = ['Сводка', 'Связи', 'Финансы', 'Налоги', 'Суды', 'СРО', 'Реквизиты']
+  // Отчёт по карточке компании без строк разделов: лизинг и лицензии — по спискам.
+  const ALL_SUBTABS = [...MAIN_SUBTABS, 'Лизинг', 'Лицензии']
   const tabCounts = (page) => page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => Object.fromEntries(nodes.map((n) => [n.dataset.tab, n.querySelector('.cpf-tab-count')?.textContent ?? null])))
   // Отчёт из обеих выгрузок с заданной «Другой информацией» реестра — вместо показанного.
   const pushSections = (page, otherInfo, patch = {}, id = 'cp-1') => page.evaluate((args) => {
@@ -640,9 +646,9 @@ describe('Карточка контрагента: вкладка «Контур
       await openCard(page, 'Подрядчик 01')
       await openTab(page)
       await waitState(page, 'ready')
-      // «Госзакупок» нет: в карточке компании их не бывает. Счётчики: связи 1+2+1, суды 30+1, лицензии и СРО 1+1.
+      // «Госзакупок» нет: в карточке компании их не бывает. Счётчики: связи 1+2+1, суды 30+1, СРО, лизинг и лицензии — по одной.
       assert.deepEqual(await subTitles(page), ALL_SUBTABS)
-      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.querySelector('.cpf-tab-count')?.textContent ?? null)), [null, '4', null, null, '31', '2', null])
+      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.querySelector('.cpf-tab-count')?.textContent ?? null)), [null, '4', null, null, '31', '1', null, '1', '1'])
       assert.equal(await selectedSub(page), 'Сводка')
       assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026'])
       assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'company')
@@ -650,9 +656,9 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(await panel(page).innerText(), /Входит в списки[\s\S]*Список поставщиков \(вымышленный\)/)
 
       // Ряд вкладок: в порядке Tab — только выбранная; стрелки, Home и End переключают и переносят фокус; панель подписана вкладкой.
-      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.tabIndex)), [0, -1, -1, -1, -1, -1, -1])
+      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.tabIndex)), [0, -1, -1, -1, -1, -1, -1, -1, -1])
       await subTab(page, 'Сводка').focus()
-      for (const [key, title] of [['ArrowRight', 'Связи'], ['End', 'Реквизиты'], ['ArrowRight', 'Сводка'], ['ArrowLeft', 'Реквизиты'], ['Home', 'Сводка']]) {
+      for (const [key, title] of [['ArrowRight', 'Связи'], ['End', 'Лицензии'], ['ArrowRight', 'Сводка'], ['ArrowLeft', 'Лицензии'], ['Home', 'Сводка']]) {
         await page.keyboard.press(key)
         assert.equal(await selectedSub(page), title, key)
         assert.equal(await page.evaluate(() => document.activeElement?.firstChild?.textContent.trim()), title, `фокус после ${key}`)
@@ -670,7 +676,7 @@ describe('Карточка контрагента: вкладка «Контур
 
       // Финансы: формы с группами, по умолчанию — конец года; «Начало и конец» добавляет столбцы.
       await subTab(page, 'Финансы').click()
-      assert.deepEqual(await panel(page).locator('.cpf-subheading').allInnerTexts(), ['Форма 1 — бухгалтерский баланс', 'Форма 2 — отчёт о финансовых результатах', 'Договоры лизинга'])
+      assert.deepEqual(await panel(page).locator('.cpf-subheading').allInnerTexts(), ['Форма 1 — бухгалтерский баланс', 'Форма 2 — отчёт о финансовых результатах'])
       const form1 = panel(page).locator('.cpf-table').first()
       assert.deepEqual(await form1.locator('thead th').allTextContents(), ['Код', 'Показатель', '2022', '2023', '2024', '2025'])
       assert.deepEqual(await form1.locator('.cpf-group-row th').allTextContents(), ['Актив', 'Пассив'])
@@ -717,8 +723,9 @@ describe('Карточка контрагента: вкладка «Контур
       await head.click()
       assert.equal(await panel(page).locator('.cpf-case-body').count(), 0)
 
-      // Лицензии и СРО, ЭКГ: ссылка на первоисточник — обычная внешняя.
-      await subTab(page, 'Лицензии и СРО').click()
+      // СРО и ЭКГ (лицензий здесь нет — у них своя вкладка): ссылка на первоисточник — обычная внешняя.
+      await subTab(page, 'СРО').click()
+      assert.deepEqual(await panel(page).locator('.cpf-heading').allInnerTexts(), ['СРО', 'ЭКГ-рейтинг'])
       assert.equal(await fieldOf(page, 'Право в отношении объектов капитального строительства').innerText(), 'Да')
       const link = panel(page).locator('a', { hasText: 'Ссылка на первоисточник' })
       assert.deepEqual(await link.evaluate((a) => [a.getAttribute('href'), a.target, a.rel]), ['https://ekg.example.invalid/company', '_blank', 'noopener noreferrer'])
@@ -811,14 +818,15 @@ describe('Карточка контрагента: вкладка «Контур
       await openCard(page, 'Подрядчик 01')
       await openTab(page)
       await waitState(page, 'ready')
-      await pushSections(page, ['Член ТПП РФ', 'Лизингополучатель [2]', ...COUNT_LINES].join('\n'))
+      await pushSections(page, ['Член ТПП РФ', 'Сайты [2]', 'Лизингополучатель [2]', ...COUNT_LINES].join('\n'))
       await subTab(page, 'Залоги').waitFor()
-      assert.deepEqual(await subTitles(page), [...ALL_SUBTABS, ...COUNT_SECTIONS.map(([, title]) => title)])
+      const [checks, ...others] = COUNT_SECTIONS.map(([, title]) => title)
+      assert.deepEqual(await subTitles(page), [...MAIN_SUBTABS, checks, 'Лизинг', 'Лицензии', ...others])
       const counts = await tabCounts(page)
       for (const [id, , , count] of COUNT_SECTIONS) assert.equal(counts[id], String(count), id)
 
       // Раздел без своей вкладки остаётся строкой «Сводки»; под ней по-прежнему обе даты.
-      assert.equal(await otherCard(page).locator('.cpf-prewrap').innerText(), 'Член ТПП РФ\nЛизингополучатель [2]')
+      assert.equal(await otherCard(page).locator('.cpf-prewrap').innerText(), 'Член ТПП РФ\nСайты [2]')
       assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 23.12.2026'])
 
       for (const [id, title, heading, count] of COUNT_SECTIONS) {
@@ -832,6 +840,14 @@ describe('Карточка контрагента: вкладка «Контур
         assert.deepEqual(await sourceLines(page), ['Реестр от 23.12.2026'])
         assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'registry')
       }
+
+      // Лизинг: карточка компании (22.12) старше реестра — на вкладке число реестра, расхождение подписано, под вкладкой обе даты.
+      assert.equal((await tabCounts(page)).leasing, '2')
+      await subTab(page, 'Лизинг').click()
+      assert.equal(await panel(page).locator('tbody tr').count(), 1)
+      assert.ok((await panel(page).locator('.cpf-note').allInnerTexts()).includes('По реестру от 23.12.2026 — 2, в списке — 1.'))
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 23.12.2026'])
+      await subTab(page, 'Залоги').click()
 
       // Отчёт обновился, выбранный раздел пропал — открывается «Сводка»; без прочих строк карточки «Другая информация» нет, а даты реестра
       // под «Сводкой» не называется.
@@ -975,6 +991,305 @@ describe('Карточка контрагента: вкладка «Контур
     })
   }
 
+  // ── «Лизинг» и «Лицензии» таблицами ──────────────────────────────────────────────────────────────────────
+  const lease = (patch) => ({
+    number: null, lessor: null, lessee: null, sublease: null, startDate: null, plannedEndDate: null, subject: null, status: null, endDate: null,
+    endReason: null, note: null, ...patch,
+  })
+  const LEASES = [
+    lease({ number: 'Л-2', subject: 'Кран', lessor: 'Бета-лизинг', startDate: '2023-05-01', plannedEndDate: '2027-05-01', status: 'Действует' }),
+    lease({ number: 'Л-10', subject: 'Бульдозер', lessor: 'Альфа-лизинг', startDate: '2022-01-01', plannedEndDate: '2024-01-01', status: 'Завершён', endDate: '2023-12-01', endReason: 'Выкуп', lessee: 'Вымышленный получатель', sublease: 'Нет' }),
+    lease({ number: 'Л-1' }),
+  ]
+  const license = (patch) => ({
+    source: null, number: null, registeredAt: null, startDate: null, endDate: null, status: null, authority: null, activity: null, territory: null,
+    addresses: null, other: null, note: null, ...patch,
+  })
+  const PERMITS = [
+    license({ activity: 'Монтаж', authority: 'Орган Б', endDate: '2027-02-01', status: 'Действует', number: 'ЛО-1' }),
+    license({ activity: 'Охрана', authority: 'Орган А', endDate: '2030-01-01' }),
+    license({ activity: 'Перевозки', note: 'Дата окончания действия: Бессрочно' }),
+    license({ activity: 'Разборка', endDate: '2026-01-01', status: 'Действует' }),
+    license({ activity: 'Связь', status: 'Приостановлена' }),
+    license({ activity: 'Торговля' }),
+  ]
+  const pushDetails = async (page, patch) => {
+    await page.evaluate((details) => {
+      window.__focusFake.setReport('cp-1', window.__focusFake.companyReport('cp-1', { details: window.__focusFake.details(details) }))
+      window.__focusFake.importApplied()
+    }, patch)
+  }
+  // Строки записей (без раскрытых) и значения их ячеек по подписи столбца.
+  const records = (page) => panel(page).locator('.cpf-grid > tbody > tr:not(.cpf-detail-row)')
+  const column = (page, label) => records(page).locator(`td[data-label="${label}"]`).allInnerTexts().then((list) => list.map((text) => text.trim()))
+  const heads = (page) => panel(page).locator('.cpf-grid thead th').allTextContents().then((list) => list.map((text) => text.replace(/\s*[↑↓]$/, '').trim()))
+  const sortBy = (page, label) => panel(page).locator('.cpf-grid thead button', { hasText: label }).click()
+  const sortedAs = (page) => panel(page).locator('.cpf-grid thead th[aria-sort]').evaluateAll((nodes) => nodes.map((n) => [n.textContent.replace(/\s*[↑↓]$/, ''), n.getAttribute('aria-sort')]))
+  // Каждый столбец — в обе стороны; пустые значения в конце при любом направлении.
+  const checkSorting = async (page, keyColumn, cases) => {
+    for (const [label, first, second] of cases) {
+      await sortBy(page, label)
+      assert.deepEqual(await column(page, keyColumn), first, `${label}: первое нажатие`)
+      await sortBy(page, label)
+      assert.deepEqual(await column(page, keyColumn), second, `${label}: второе нажатие`)
+    }
+  }
+
+  it('«Лизинг»: шесть столбцов, сортировка каждого в обе стороны, раскрытие остальных полей кнопкой и нажатием на строку', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushDetails(page, { leasing: LEASES })
+      await subTab(page, 'Лизинг').click()
+      await records(page).nth(2).waitFor()
+      assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), 'Лизинг')
+      assert.equal(await panel(page).locator('table').getAttribute('aria-label'), 'Договоры лизинга')
+      assert.deepEqual(await heads(page), ['Номер', 'Предмет', 'Лизингодатель', 'Начало', 'Окончание', 'Статус'])
+      // По умолчанию — по окончанию, новые сверху.
+      assert.deepEqual(await sortedAs(page), [['Окончание', 'descending']])
+      assert.deepEqual(await column(page, 'Номер'), ['Л-2', 'Л-10', 'Л-1'])
+      assert.deepEqual(await column(page, 'Начало'), ['01.05.2023', '01.01.2022', '—'])
+      await checkSorting(page, 'Номер', [
+        ['Номер', ['Л-1', 'Л-2', 'Л-10'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Предмет', ['Л-10', 'Л-2', 'Л-1'], ['Л-2', 'Л-10', 'Л-1']],
+        ['Лизингодатель', ['Л-10', 'Л-2', 'Л-1'], ['Л-2', 'Л-10', 'Л-1']],
+        ['Начало', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Окончание', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Статус', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+      ])
+
+      // Раскрывать нечего (все прочие поля пусты) — кнопки нет, нажатие на строку ничего не делает.
+      const row = (number) => records(page).filter({ has: page.locator(`td[data-label="Номер"]`, { hasText: new RegExp(`^${number}$`) }) })
+      assert.equal(await row('Л-2').locator('button').count(), 0)
+      await row('Л-2').click()
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 0)
+      // Кнопкой с клавиатуры.
+      const toggle = row('Л-10').locator('button[aria-expanded]')
+      assert.equal(await toggle.getAttribute('aria-label'), 'Подробности договора лизинга Л-10')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      const controls = await toggle.getAttribute('aria-controls')
+      assert.doesNotMatch(controls, /\s/)
+      const detail = panel(page).locator(`[id="${controls}"]`)
+      assert.equal(await detail.evaluate((el) => el.classList.contains('cpf-detail-row')), true, 'aria-controls находит раскрытую строку')
+      assert.match(await detail.innerText(), /Лизингополучатель\s+Вымышленный получатель\s+Сублизинг\s+Нет\s+Дата завершения\s+01\.12\.2023\s+Причина завершения\s+Выкуп/)
+      assert.doesNotMatch(await detail.innerText(), /Примечание/, 'пустого поля нет')
+      await page.keyboard.press('Space')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      // Нажатием на строку и обратно.
+      await row('Л-10').locator('td[data-label="Предмет"]').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      await row('Л-10').locator('td[data-label="Предмет"]').click()
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 0)
+
+      // Обновление отчёта с новой строкой в начале: раскрытой остаётся та же запись.
+      await toggle.click()
+      await pushDetails(page, { leasing: [lease({ number: 'Л-0', plannedEndDate: '2030-01-01', note: 'Новый договор' }), ...LEASES] })
+      await records(page).nth(3).waitFor()
+      assert.equal(await row('Л-10').locator('button').getAttribute('aria-expanded'), 'true')
+      assert.equal(await row('Л-0').locator('button').getAttribute('aria-expanded'), 'false')
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('таблица раздела: одинаковые записи раскрываются по отдельности; 25 строк и «Показать все»; пустой столбец скрыт, без столбца сортировки — порядок файла', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const twin = lease({ number: 'Л-7', note: 'Одинаковая запись' })
+      await pushDetails(page, { leasing: [twin, twin] })
+      await subTab(page, 'Лизинг').click()
+      await records(page).nth(1).waitFor()
+      const toggles = records(page).locator('button[aria-expanded]')
+      await toggles.first().click()
+      assert.deepEqual(await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-expanded'))), ['true', 'false'])
+      await toggles.nth(1).click()
+      const ids = await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-controls')))
+      assert.equal(new Set(ids).size, 2)
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 2)
+      for (const id of ids) assert.equal(await panel(page).locator(`[id="${id}"]`).count(), 1)
+      await toggles.first().click()
+      assert.deepEqual(await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-expanded'))), ['false', 'true'])
+
+      // Только номер и предмет: прочие столбцы скрыты, порядок — как в файле.
+      const many = Array.from({ length: 30 }, (_, i) => lease({ number: `Л-${30 - i}`, subject: `Предмет ${i + 1}` }))
+      await pushDetails(page, { leasing: many, truncated: { leasing: 40 } })
+      await records(page).nth(24).waitFor()
+      assert.deepEqual(await heads(page), ['Номер', 'Предмет'])
+      assert.deepEqual(await sortedAs(page), [])
+      assert.equal(await records(page).count(), 25)
+      assert.deepEqual((await column(page, 'Номер')).slice(0, 3), ['Л-30', 'Л-29', 'Л-28'])
+      assert.equal((await tabCounts(page)).leasing, '40', 'на вкладке — длина списка до сокращения')
+      const more = panel(page).locator('.cpf-more')
+      assert.equal((await more.innerText()).trim(), 'Показать все (30)')
+      assert.ok((await panel(page).locator('.cpf-note').allInnerTexts()).includes('Показано 30 из 40 — остальное в выгрузке не сохранено.'))
+      await more.click()
+      assert.equal(await records(page).count(), 30)
+      assert.equal((await more.innerText()).trim(), 'Свернуть')
+      assert.equal(await panel(page).locator('.cpf-grid button[aria-expanded]').count(), 0, 'раскрывать нечего ни у одной строки')
+      await sortBy(page, 'Номер')
+      assert.deepEqual((await column(page, 'Номер')).slice(0, 3), ['Л-1', 'Л-2', 'Л-3'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Лицензии»: статус по слову из файла и дате, «Бессрочно» только со слов файла, сортировка столбцов, все поля — в раскрытии', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushDetails(page, { licenses: PERMITS })
+      await subTab(page, 'Лицензии').click()
+      await records(page).nth(5).waitFor()
+      assert.deepEqual(await heads(page), ['Вид деятельности', 'Орган', 'Окончание', 'Статус'])
+      assert.deepEqual(await sortedAs(page), [['Окончание', 'descending']])
+      assert.deepEqual(await column(page, 'Вид деятельности'), ['Перевозки', 'Охрана', 'Монтаж', 'Разборка', 'Связь', 'Торговля'])
+      assert.deepEqual(await column(page, 'Окончание'), ['Бессрочно', '01.01.2030', '01.02.2027', '01.01.2026', '—', '—'])
+      assert.deepEqual(await column(page, 'Статус'), ['Действует', 'Действует', 'Истекает', 'Срок истёк', 'Приостановлена', '—'])
+      await checkSorting(page, 'Вид деятельности', [
+        ['Вид деятельности', ['Монтаж', 'Охрана', 'Перевозки', 'Разборка', 'Связь', 'Торговля'], ['Торговля', 'Связь', 'Разборка', 'Перевозки', 'Охрана', 'Монтаж']],
+        ['Орган', ['Охрана', 'Монтаж', 'Перевозки', 'Разборка', 'Связь', 'Торговля'], ['Монтаж', 'Охрана', 'Перевозки', 'Разборка', 'Связь', 'Торговля']],
+        ['Окончание', ['Перевозки', 'Охрана', 'Монтаж', 'Разборка', 'Связь', 'Торговля'], ['Разборка', 'Монтаж', 'Охрана', 'Перевозки', 'Связь', 'Торговля']],
+        ['Статус', ['Монтаж', 'Охрана', 'Перевозки', 'Связь', 'Разборка', 'Торговля'], ['Разборка', 'Связь', 'Охрана', 'Перевозки', 'Монтаж', 'Торговля']],
+      ])
+      const mount = records(page).filter({ hasText: 'Монтаж' })
+      await mount.locator('button[aria-expanded]').click()
+      assert.match(await panel(page).locator('.cpf-detail-row').innerText(), /Номер\s+ЛО-1\s+Статус в выгрузке\s+Действует/)
+      assert.equal(await records(page).filter({ hasText: 'Торговля' }).locator('button').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('перенос: в «Финансах» и «СРО» лизинга и лицензий нет; только лизинг и лицензии — ни пустых «Финансов», ни «СРО»', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await subTab(page, 'Финансы').click()
+      assert.doesNotMatch(await panel(page).innerText(), /лизинг/i)
+      await subTab(page, 'СРО').click()
+      assert.doesNotMatch(await panel(page).innerText(), /Лицензи/)
+      await pushDetails(page, {
+        fns: { year: null, incomeThousandRub: null, expensesThousandRub: null }, finance: { years: [], rows: [], notes: [] }, sro: [], ekg: {},
+        leasing: LEASES, licenses: PERMITS,
+      })
+      await subTab(page, 'СРО').waitFor({ state: 'detached' })
+      assert.deepEqual(await subTitles(page), ['Сводка', 'Связи', 'Налоги', 'Суды', 'Реквизиты', 'Лизинг', 'Лицензии'])
+      const counts = await tabCounts(page)
+      assert.deepEqual([counts.leasing, counts.permits], ['3', '6'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Левая черта ячеек строки: [ширина, цвет].
+  const lines = (row) => row.locator(':scope > :is(th, td)').evaluateAll((cells) => cells.map((cell) => [getComputedStyle(cell).borderLeftWidth, getComputedStyle(cell).borderLeftColor]))
+  const tokenColor = (page, token) => page.evaluate((name) => {
+    const probe = document.body.appendChild(Object.assign(document.createElement('i'), { style: `color: var(${name})` }))
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  }, token)
+
+  it('таблицы разделов на компьютере: линии между столбцами цветом --table-divider в обеих темах, плашки читаются (контраст от 4,5:1)', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await noTransitions(page)
+      await pushDetails(page, { licenses: PERMITS })
+      await subTab(page, 'Лицензии').click()
+      await records(page).nth(5).waitFor()
+      await records(page).filter({ hasText: 'Монтаж' }).locator('button[aria-expanded]').click()
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+        const divider = await tokenColor(page, '--table-divider')
+        for (const row of [panel(page).locator('.cpf-grid thead tr'), records(page).first()]) {
+          const [first, ...rest] = await lines(row)
+          assert.equal(first[0], '0px', `${mode}: внешней черты нет`)
+          assert.deepEqual(rest, rest.map(() => ['1px', divider]), mode)
+          assert.equal(rest.length, 3)
+        }
+        assert.deepEqual((await lines(panel(page).locator('.cpf-detail-row'))).map(([width]) => width), ['0px'], `${mode}: раскрытая строка`)
+        const pills = await contrasts(page, '.cpf-pill')
+        assert.equal(pills.length, 5)
+        assert.deepEqual(pills.filter((m) => m.ratio < 4.5), [], `контраст плашек, ${mode}`)
+        const texts = await contrasts(page, '.cpf-grid th, .cpf-grid td[data-label="Окончание"], .cpf-detail-row dt, .cpf-detail-row dd')
+        assert.deepEqual(texts.filter((m) => m.ratio < 4.5), [], `контраст текста, ${mode}`)
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const width of [320, 390]) {
+    it(`телефон ${width}: таблицы разделов — карточки с выбором сортировки, цели касания от 44 px, без линий и переполнения; обе темы`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        await pushDetails(page, { licenses: PERMITS, leasing: LEASES })
+        const overflow = () => page.evaluate(() => {
+          const modal = document.querySelector('.cp-detail-modal')
+          const box = modal.getBoundingClientRect()
+          const wide = [...document.querySelectorAll('.cp-detail-body .cpf, .cp-detail-body .cpf *')]
+            .filter((el) => !el.closest('.cpf-tabs') || el.classList.contains('cpf-tabs'))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) })
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 60))
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, modal: modal.scrollWidth - modal.clientWidth, wide }
+        })
+        const select = panel(page).locator('.cpf-sortbar select')
+        const direction = panel(page).locator('.cpf-sortbar button')
+        for (const [title, key] of [['Лицензии', 'Вид деятельности'], ['Лизинг', 'Номер']]) {
+          await subTab(page, title).tap()
+          await records(page).nth(2).waitFor()
+          assert.equal(await panel(page).locator('.cpf-grid thead').isVisible(), false, 'шапки у карточек нет')
+          for (const target of [select, direction, records(page).locator('button[aria-expanded]').first()]) {
+            const box = await target.boundingBox()
+            assert.ok(box.height >= 44 && box.width >= 44, `${title}: цель ${Math.round(box.width)}×${Math.round(box.height)}`)
+          }
+          assert.deepEqual([...new Set((await lines(records(page).first())).map(([w]) => w))], ['0px'], 'на телефоне линий между полями нет')
+          await records(page).locator('button[aria-expanded]').first().tap()
+          await panel(page).locator('.cpf-detail-row').waitFor()
+          for (const mode of ['light', 'dark']) {
+            await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+            assert.deepEqual(await overflow(), { doc: 0, modal: 0, wide: [] }, `«${title}», ${mode}`)
+            assert.deepEqual((await contrasts(page, '.cpf-pill, .cpf-sortbar label, .cpf-sortbar select')).filter((m) => m.ratio < 4.5), [], `контраст «${title}», ${mode}`)
+          }
+          // Выбор сортировки и направление вместо нажатий по шапке.
+          await select.selectOption({ label: key })
+          const asc = await column(page, key)
+          await direction.tap()
+          assert.equal(await direction.getAttribute('aria-label'), 'По убыванию')
+          const desc = await column(page, key)
+          assert.deepEqual(desc.filter((v) => v !== '—'), asc.filter((v) => v !== '—').reverse(), title)
+        }
+        // Столбец сортировки по умолчанию скрыт — «Как в выгрузке».
+        await pushDetails(page, { leasing: [lease({ number: 'Л-9', subject: 'Кран' }), lease({ number: 'Л-3', subject: 'Пресс' })] })
+        await subTab(page, 'Лизинг').tap()
+        await records(page).nth(1).waitFor()
+        await page.waitForFunction(() => document.querySelectorAll('.cpf-grid > tbody > tr').length === 2)
+        await select.selectOption({ label: 'Как в выгрузке' })
+        assert.deepEqual(await column(page, 'Номер'), ['Л-9', 'Л-3'])
+        assert.equal(await direction.isDisabled(), true)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
   it('перенесённые из прежней выгрузки реестра поля подписаны своей датой; КПП по выгрузке, сноски финансов, примечания и повторные значения видны', async () => {
     const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
     try {
@@ -1025,8 +1340,11 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(await panel(page).innerText(), /\* Вымышленная сноска об отчётности/)
       assert.equal(await panel(page).locator('button[aria-pressed], .cpf-caption').count(), 0)
 
-      await subTab(page, 'Лицензии и СРО').click()
-      assert.match(await panel(page).innerText(), /Окончание: бессрочно[\s\S]*Экология: нет оценки/)
+      await subTab(page, 'Лицензии').click()
+      await panel(page).locator('button[aria-expanded="false"]').click()
+      assert.match(await panel(page).innerText(), /Окончание: бессрочно/)
+      await subTab(page, 'СРО').click()
+      assert.match(await panel(page).innerText(), /Экология: нет оценки/)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -1226,6 +1544,7 @@ describe('Карточка контрагента: вкладка «Контур
   async function collect(page) {
     const texts = [await page.locator('.cpf-tabs').innerText()]
     const links = []
+    const panels = {}
     for (const title of await subTitles(page)) {
       await subTab(page, title).click()
       for (const selector of ['button[aria-pressed="false"]', 'button[aria-expanded="false"]']) {
@@ -1234,20 +1553,23 @@ describe('Карточка контрагента: вкладка «Контур
         assert.equal(await closed.count(), 0, `${title}: всё раскрыто`)
       }
       texts.push(await panel(page).innerText())
+      panels[await panel(page).getAttribute('data-tab')] = squash(texts.at(-1))
       links.push(...await panel(page).locator('a[href]').evaluateAll((nodes) => nodes.map((a) => a.getAttribute('href'))))
     }
-    return { text: squash(texts.join('\n')), links, counts: await tabCounts(page) }
+    return { text: squash(texts.join('\n')), links, panels, counts: await tabCounts(page) }
   }
 
   // Значения, которых нет на экране. «Другая информация» сверяется построчно: строка раздела со своей вкладкой показана, когда на этой
-  // вкладке стоит её число; остальные строки — текстом.
-  function notShown({ path, value }, { text, links, counts }) {
+  // вкладке стоит её число (а когда на ней длина более свежего списка — число названо в подписи под таблицей); остальные строки — текстом.
+  function notShown({ path, value }, { text, links, panels, counts }) {
     if (path === 'details.ekg.sourceUrl') return links.includes(value) ? [] : [value]
     if (path !== 'company.otherInfo') return text.includes(squash(shownAs(path, value))) ? [] : [value]
     return value.split('\n').filter((line) => {
       const section = /^(.+) \[(\d+)\]$/.exec(line)
       const tab = section && SECTION_TABS[section[1]]
-      return tab ? squash(counts[tab] ?? '') !== squash(new Intl.NumberFormat('ru-RU').format(Number(section[2]))) : !text.includes(squash(line))
+      if (!tab) return !text.includes(squash(line))
+      const number = squash(new Intl.NumberFormat('ru-RU').format(Number(section[2])))
+      return squash(counts[tab] ?? '') !== number && !panels[tab]?.includes(`—${number},всписке`)
     })
   }
 
