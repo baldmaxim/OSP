@@ -8,6 +8,8 @@ let openCount = 0
 // Открытые окна слоя от нижнего к верхнему: клавиши обрабатывает только верхнее.
 const stack = []
 const MODAL = '[aria-modal="true"]'
+// На сколько пикселей надо стянуть панель (`sheet`) вниз, чтобы она закрылась.
+const SHEET_CLOSE_PX = 80
 
 /**
  * Модальное окно в `<body>`: `role="dialog"`, `aria-modal`, доступное имя из заголовка, Tab ходит по кругу внутри окна,
@@ -25,10 +27,11 @@ const MODAL = '[aria-modal="true"]'
  * @param {string} [props.closeLabel] Доступное имя кнопки закрытия.
  * @param {'md' | 'wide'} [props.size] Ширина на широком экране: 40rem или 56rem.
  * @param {string} [props.className] Класс хозяина окна на самом окне (для его собственных стилей содержимого).
+ * @param {boolean} [props.sheet] На телефоне — панель у нижнего края: высота по содержимому, закрывается и свайпом вниз за шапку.
  * @param {boolean} [props.dismissOnBackdrop] Клик по подложке закрывает окно (пока не `busy`). Только для окон без ввода:
  *   случайный щелчок мимо не должен стирать набранное.
  */
-export default function Dialog({ title, onClose, busy = false, footer = null, opener = null, closeLabel = 'Закрыть', size = 'md', className = '', dismissOnBackdrop = false, children }) {
+export default function Dialog({ title, onClose, busy = false, footer = null, opener = null, closeLabel = 'Закрыть', size = 'md', className = '', dismissOnBackdrop = false, sheet = false, children }) {
   const titleId = useId()
   const ref = useRef(null)
   const openerRef = useRef(opener || (typeof document !== 'undefined' ? document.activeElement : null))
@@ -96,9 +99,30 @@ export default function Dialog({ title, onClose, busy = false, footer = null, op
     return () => { document.body.style.overflow = previous }
   }, [])
 
+  // Свайп вниз за шапку панели: окно идёт за пальцем, отпустили ниже порога — закрывается, иначе возвращается (как и прерванный
+  // жест). Операция, начавшаяся посреди жеста, закрыться не даёт.
+  const drag = useRef(null)
+  const onDragStart = (event) => {
+    if (busy || !window.matchMedia('(max-width: 40rem)').matches) return
+    drag.current = { y: event.touches[0].clientY, dy: 0 }
+  }
+  const onDragMove = (event) => {
+    if (!drag.current || !ref.current) return
+    drag.current.dy = Math.max(0, event.touches[0].clientY - drag.current.y)
+    ref.current.style.transition = 'none'
+    ref.current.style.transform = `translateY(${drag.current.dy}px)`
+  }
+  const onDragEnd = (event) => {
+    const dy = drag.current?.dy || 0
+    drag.current = null
+    if (dy > SHEET_CLOSE_PX && event.type !== 'touchcancel' && !busy) { onClose(); return }
+    if (ref.current) { ref.current.style.transition = ''; ref.current.style.transform = '' }
+  }
+  const dragProps = sheet ? { onTouchStart: onDragStart, onTouchMove: onDragMove, onTouchEnd: onDragEnd, onTouchCancel: onDragEnd } : {}
+
   return createPortal(
     <div
-      className="sh-dialog-overlay"
+      className={`sh-dialog-overlay${sheet ? ' is-sheet' : ''}`}
       onMouseDown={dismissOnBackdrop ? (event) => { pressedOutside.current = event.target === event.currentTarget } : undefined}
       onClick={dismissOnBackdrop ? (event) => {
         if (event.target === event.currentTarget && pressedOutside.current && !busy) onClose()
@@ -106,7 +130,7 @@ export default function Dialog({ title, onClose, busy = false, footer = null, op
       } : undefined}
     >
       <div
-        className={`sh-dialog sh-dialog--${size}${className ? ` ${className}` : ''}`}
+        className={`sh-dialog sh-dialog--${size}${sheet ? ' is-sheet' : ''}${className ? ` ${className}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -114,7 +138,7 @@ export default function Dialog({ title, onClose, busy = false, footer = null, op
         ref={ref}
         tabIndex={-1}
       >
-        <div className="sh-dialog__head">
+        <div className="sh-dialog__head" {...dragProps}>
           <h2 className="sh-dialog__title" id={titleId}>{title}</h2>
           <button type="button" className="sh-dialog__close" onClick={onClose} disabled={busy} aria-label={closeLabel}>
             <span aria-hidden="true">×</span>

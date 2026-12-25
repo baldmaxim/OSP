@@ -3,7 +3,7 @@
 // вкладка и подвкладка в адресе, архив, окно истории (ленивая загрузка, фокус), права (canEdit=0, scope), телефон 390, тёмная тема.
 // Содержимое вкладок (этап (в)): xlsx у каждого ВОР, «Файлы ВОР ▾», РД без номеров шагов, ТЗ / График / БСМ (раздел документа,
 // без столбца раздела в базе), архив с окнами «Документы (N)», итоговая карточка в «Прочих», участники.
-// Общие части без страницы (недоступные вкладки-карточки, окошко под кнопкой) — стенд /stand/tab-cards.
+// Общие части без страницы (недоступные вкладки-карточки, окошко под кнопкой, дерево документов) — стенд /stand/tab-cards.
 // Модель без браузера — tender-screen-model.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -2777,6 +2777,48 @@ describe('Вкладки-карточки: недоступные вкладки
       assert.equal(await active(page), 'pkg')
       const selected = (await log(page)).filter((e) => e.select).map((e) => e.select)
       assert.ok(!selected.includes('bid') && !selected.includes('kp'), 'недоступные не выбирались')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('дерево документов: dense — без рамки, действия одной колонкой справа; single — без вкладок; обычное — без колонки действий', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const plain = page.locator('#tree-plain .doc-tree')
+      const dense = page.locator('#tree-dense .doc-tree')
+      const single = page.locator('#tree-single .doc-tree')
+      assert.equal(await plain.locator('.doc-tree-action').count(), 0, 'без действий колонки нет')
+      assert.equal(await plain.evaluate((el) => getComputedStyle(el).borderTopWidth), '1px')
+      assert.equal(await dense.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px', 'плотное — без рамки')
+      const height = (tree) => tree.evaluate((el) => el.getBoundingClientRect().height)
+      assert.ok(await height(dense) < await height(plain), 'плотное ниже обычного')
+
+      // Действие есть не у всех строк, а место держат все: сведения не съезжают.
+      assert.equal(await dense.locator('.doc-tree-action').count(), 3)
+      const right = await dense.locator('.doc-tree-action').evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().left)))
+      assert.equal(new Set(right).size, 1, `колонка действий ровная: ${right}`)
+
+      // Выбор плашкой и стрелками; действие строку не выбирает.
+      await dense.getByRole('tab', { name: 'Ведомость 1' }).click()
+      await dense.getByRole('button', { name: 'Скачать 1' }).click()
+      await dense.getByRole('tab', { name: 'Ведомость 1' }).press('ArrowDown')
+      assert.deepEqual(await log(page), [{ tree: 'dense', key: 'd1' }, { act: 'Скачать 1' }, { tree: 'dense', key: 'd2' }])
+
+      assert.equal(await single.getByRole('tab').count(), 0, 'один документ — выбирать не из чего')
+      assert.equal(await single.getAttribute('role'), 'group')
+      assert.equal(await single.getAttribute('aria-label'), 'Документы single')
+      assert.match(await single.innerText(), /Ведомость 1[\s\S]*сводка[\s\S]*Подтвердить одну[\s\S]*что изменилось/)
+
+      // Телефон: действия — своей строкой под плашкой, пустые места не держат.
+      await page.setViewportSize({ width: 390, height: 844 })
+      const rows = await dense.locator('.doc-tree-row').evaluateAll((els) => els.map((el) => {
+        const box = (q) => el.querySelector(q).getBoundingClientRect()
+        return { below: box('.doc-tree-action').top >= box('.doc-tree-plate').bottom, height: box('.doc-tree-action').height }
+      }))
+      assert.deepEqual(rows.map((r) => r.height > 0), [true, true, false])
+      assert.ok(rows[0].below && rows[1].below, 'действие под плашкой')
       assert.deepEqual(errors, [])
     } finally {
       await close()

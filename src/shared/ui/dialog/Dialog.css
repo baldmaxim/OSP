@@ -107,4 +107,12 @@
   .sh-dialog__head { padding: 0.75rem 0.75rem 0.25rem; }
   .sh-dialog__body { padding: 0.5rem 0.75rem 0.75rem; }
   .sh-dialog__foot { padding: 0.625rem 0.75rem; }
+  /* Панель снизу (sheet): высота по содержимому, «ручка» над заголовком, свайп вниз закрывает. */
+  .sh-dialog-overlay.is-sheet { align-items: flex-end; }
+  .sh-dialog.is-sheet { max-height: 85vh; max-height: 85dvh; border-radius: 1rem 1rem 0 0; transition: transform 0.16s; }
+  .sh-dialog.is-sheet .sh-dialog__head { position: relative; padding-top: 1.125rem; touch-action: none; }
+  .sh-dialog.is-sheet .sh-dialog__head::before { content: ''; position: absolute; top: 0.5rem; left: 50%; width: 2.25rem; height: 0.25rem; margin-left: -1.125rem;
+    border-radius: 2px; background: var(--border-color-dark, var(--border-color)); }
+  .sh-dialog.is-sheet .sh-dialog__foot { padding-bottom: calc(0.625rem + env(safe-area-inset-bottom)); }
 }
+@media (prefers-reduced-motion: reduce) { .sh-dialog.is-sheet { transition: none; } }

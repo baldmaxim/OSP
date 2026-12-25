@@ -140,16 +140,17 @@ function ContactChips() {
   )
 }
 
-// Окна: обычное, с закрытием щелчком по подложке и такое же во время операции (busy).
+// Окна: обычное, с закрытием щелчком по подложке, такое же во время операции (busy) и панели снизу (sheet) — свободная и занятая.
 function DialogDemo() {
   const [open, setOpen] = useState(null)
   return (
     <section data-stand-block="dialog" style={{ display: 'flex', gap: '0.5rem' }}>
-      {['plain', 'dismiss', 'busy'].map((kind) => (
+      {['plain', 'dismiss', 'busy', 'sheet', 'sheet-busy'].map((kind) => (
         <button key={kind} type="button" data-dialog={kind} onClick={() => setOpen(kind)}>Окно {kind}</button>
       ))}
       {open && (
-        <Dialog title={`Окно ${open}`} onClose={() => setOpen(null)} busy={open === 'busy'} dismissOnBackdrop={open !== 'plain'}>
+        <Dialog title={`Окно ${open}`} onClose={() => setOpen(null)} busy={open.endsWith('busy')} sheet={open.startsWith('sheet')}
+          dismissOnBackdrop={open !== 'plain'}>
           <p>Текст окна</p>
         </Dialog>
       )}

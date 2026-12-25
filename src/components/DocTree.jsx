@@ -13,15 +13,22 @@ import './DocTree.css'
 //              meta  — сведения в той же строке после плашки; below — строки под плашкой (изменения, замечания);
 //              rowTitle — подсказка всей строки части (title плашки поверх неё);
 //   className — дополнительный класс корня (размер шрифта сведений и т. п.);
+//   dense    — плотный вид без рамки вокруг дерева; hint и meta — столбцы сведений по правому краю (сводка расценки подрядчика);
+//   parent.action, items[].action — действия справа от плашки, своей колонкой (ширина — --doc-tree-act); есть хоть у одной строки —
+//              место держат все строки, столбцы не съезжают;
+//   single   — документ один: только строка parent, без частей и без выбора (плашка — не вкладка);
 //   arrowKeys — стрелки, Home и End переходят по плашкам и выбирают документ (включено во вкладке ВОР).
 //
 // ARIA: рядом с плашками стоят свои кнопки (xlsx, действия), а внутри tablist допустимы только вкладки. Поэтому список вкладок — пустой
 // элемент, который владеет плашками через aria-owns; плашки стоят в разметке на своих местах.
-export default function DocTree({ label, selected, onSelect, parent, items, className = '', arrowKeys = false }) {
+export default function DocTree({ label, selected, onSelect, parent, items, className = '', arrowKeys = false, dense = false, single = false }) {
   const baseId = useId()
   if (!items || items.length === 0) return null
   const tabId = (i) => `${baseId}-tab-${i}` // 0 — «Объединённый», дальше — части по порядку
   const owns = Array.from({ length: items.length + 1 }, (_, i) => tabId(i)).join(' ')
+  const hasAct = !!parent.action || items.some((it) => it.action)
+  const act = (node) => (hasAct ? <div className="doc-tree-action">{node || null}</div> : null)
+  const rootClass = `doc-tree${dense ? ' is-dense' : ''}${single ? ' is-single' : ''}${className ? ` ${className}` : ''}`
   const plate = (tab, addon) => <span className={`doc-tree-plate${addon ? ' has-addon' : ''}`}>{tab}{addon || null}</span>
   const allOn = selected === 'all'
 
@@ -38,8 +45,32 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
     onSelect(next === 0 ? 'all' : items[next - 1].key)
   }
 
+  const parentBody = (
+    <>
+      <span className="doc-tree-icon" aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
+        </svg>
+      </span>
+      <span className="doc-tree-label">{parent.label}</span>
+      {parent.count != null && <span className="doc-tree-count">{parent.count}</span>}
+      {parent.hint && <span className="doc-tree-hint">{parent.hint}</span>}
+    </>
+  )
+  if (single) {
+    return (
+      <div className={rootClass} role="group" aria-label={label}>
+        <div className="doc-tree-row is-parent" title={parent.title}>
+          {plate(<div className="doc-tree-tab doc-tree-parent">{parentBody}</div>, parent.addon)}
+          {act(parent.action)}
+        </div>
+        {parent.below && <div className="doc-tree-below">{parent.below}</div>}
+      </div>
+    )
+  }
+
   return (
-    <div className={`doc-tree ${className}`.trim()} onKeyDown={onKeyDown}>
+    <div className={rootClass} onKeyDown={onKeyDown}>
       <div className="doc-tree-tablist" role="tablist" aria-label={label} aria-orientation="vertical" aria-owns={owns} />
       <div className="doc-tree-row is-parent">
         {plate(
@@ -52,17 +83,11 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
             onClick={() => onSelect('all')}
             title={parent.title}
           >
-            <span className="doc-tree-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 7h18" /><path d="M3 12h18" /><path d="M3 17h18" />
-              </svg>
-            </span>
-            <span className="doc-tree-label">{parent.label}</span>
-            {parent.count != null && <span className="doc-tree-count">{parent.count}</span>}
-            {parent.hint && <span className="doc-tree-hint">{parent.hint}</span>}
+            {parentBody}
           </button>,
           parent.addon,
         )}
+        {act(parent.action)}
       </div>
       <div className="doc-tree-children">
         {items.map((it, i) => {
@@ -86,6 +111,7 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
                   it.addon,
                 )}
                 {it.meta && <div className="doc-tree-meta">{it.meta}</div>}
+                {act(it.action)}
               </div>
               {it.below && <div className="doc-tree-below">{it.below}</div>}
             </div>
