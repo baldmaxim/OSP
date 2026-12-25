@@ -2,10 +2,11 @@ import { useId } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog } from '../../shared/ui/dialog'
 import { IconFileCheck } from '../icons/ActionIcons'
-import { CopyMailbox, KpSteps } from './KpMailNotice'
+import { KpSteps } from './KpSteps'
 
-// Окно «Как отправить КП»: те же шаги, что в блоке под сводкой. Открывается само, когда всё расценено и анкета заполнена,
-// а КП не подтверждено, и по ссылке из блока. Закрывается крестиком, «Закрыть», Escape и щелчком по подложке — ввода в нём нет.
+// Окно «Как отправить КП»: те же шаги, что строкой над сводкой (KpSteps), столбцом; на телефоне — панель снизу. Открывается само,
+// когда всё расценено и анкета заполнена, а КП не подтверждено, по «?» в строке шагов и по панели телефона. Закрывается крестиком,
+// «Закрыть», Escape и щелчком по подложке — ввода в нём нет.
 // canConfirm — подтверждать ещё нужно и можно; confirmedText — дата подтверждения, если оно действует. anketa — часть подсказки
 // про незаполненную анкету ссылкой в «Мою компанию»; skipped — что сказать о ведомостях, не вошедших в КП.
 export default function KpSendDialog({
@@ -15,7 +16,7 @@ export default function KpSendDialog({
   const hintId = useId()
   const confirmed = !!confirmedText
   return (
-    <Dialog title="Как отправить КП" onClose={onClose} dismissOnBackdrop className="kp-dialog"
+    <Dialog title="Как отправить КП" onClose={onClose} dismissOnBackdrop sheet className="kp-dialog"
       footer={(
         <>
           <button type="button" className="cab-btn" onClick={onClose}>Закрыть</button>
@@ -35,15 +36,14 @@ export default function KpSendDialog({
           )}
         </>
       )}>
-      <p>КП фиксируется электронным письмом на почту тендерного отдела.</p>
-      <KpSteps {...steps} mailHref={mailHref} onMail={onMail} />
+      <p>КП фиксируется электронным письмом на почту тендерного отдела: скачайте заполненное КП и приложите его к письму.</p>
+      <KpSteps steps={steps} column />
       <p className="kp-dlg-status" role="status">{confirmed ? `КП подтверждено ${confirmedText}.` : ''}</p>
       {skipped.map((note, i) => <p key={i} className="kp-dlg-left">{note}</p>)}
       {canConfirm && hint && (
         <p className="kp-dlg-left" id={hintId}>{anketa ? <>{anketa.before}<Link to={anketa.to}>{anketa.text}</Link></> : hint}</p>
       )}
       {error && <p className="kp-dlg-error" role="alert">{error}</p>}
-      <div><CopyMailbox /></div>
     </Dialog>
   )
 }

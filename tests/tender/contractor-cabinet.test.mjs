@@ -91,6 +91,17 @@ describe('Кабинет подрядчика: расценка на сайте'
   const sidebar = (page) => page.locator('aside.sidebar')
   const goCompany = (page) => sidebar(page).getByRole('link', { name: 'Моя компания' }).click()
   const goTenders = (page) => sidebar(page).getByRole('link', { name: /^Тендеры/ }).click()
+  // Виды расценки — переключатель в строке инструментов; счётчик — «с ценой / всего» (по выбранной ведомости).
+  const bidTab = (page, name) => page.locator('.bid-tools [role="tab"]', { hasText: name })
+  const bidCount = (page, name, all) => bidTab(page, name).locator('.tender-tab-count', { hasText: new RegExp(` / ${all}$`) })
+  // Сводка — дерево «Ведомости ВОР»: строка «Объединённый ВОР», ведомости под ней, суммы столбцами (count, material, work, total).
+  const vorTotal = (page) => page.locator('.bid-vs-wrap .doc-tree-row.is-parent')
+  const vorRow = (page, name) => page.locator('.bid-vs-wrap .doc-tree-node', { has: page.getByRole('tab', { name, exact: true }) })
+  const sum = (row, key) => row.locator(`.bid-sum.is-${key}`)
+  const sumText = (row, key) => text(sum(row, key).locator('b'))
+  // Путь КП — строкой над сводкой: price, anketa, confirm, mail; done — выполненные шаги.
+  const step = (page, key) => page.locator(`.kp-line [data-step="${key}"]`)
+  const stepKeys = (page, sel = 'li') => page.locator(`.kp-line .kp-steps ${sel}`).evaluateAll((els) => els.map((el) => el.dataset.step))
   // Номера тендеров реестра сверху вниз.
   const registryOrder = (page) => page.locator('table.tenders-registry tbody tr td.tp-num').allTextContents()
 
@@ -106,7 +117,8 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.ctp-files').count(), 0, 'без заявки файлов нет')
 
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
+      await step(page, 'price').waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('[data-note="offer"]').count(), 0, 'порядок показывают шаги, а не пояснение')
       assert.equal((await calls(page, 'bid_request')).length, 1)
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
       // Решение 18.12.2026 (отмена решения 11.11.2026): файл ВОР — и в «Тендерном пакете» (скачивание), и в «Отправке КП».
@@ -116,15 +128,14 @@ describe('Кабинет подрядчика: расценка на сайте'
       await tabCard(page, 'offer').click()
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor()
 
-      const tab = (name) => page.locator('.bid-tab', { hasText: name })
-      await tab('Материалы').locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 30000 })
-      assert.equal(await tab('Работы').locator('.bid-tab-count').textContent(), '2')
+      await bidCount(page, 'Материалы', 2).waitFor({ timeout: 30000 })
+      assert.equal(await bidTab(page, 'Работы').locator('.tender-tab-count').textContent(), '0 / 2')
 
       const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800,5')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       const saves = await calls(page, 'bid_rates_save')
       assert.equal(saves.length, 1)
       const row = saves[0].rows[0]
@@ -135,12 +146,16 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(row.source, 'manual')
       assert.ok(row.key && row.unit_key === 'м3', JSON.stringify(row))
       assert.match(await concrete.locator('.bid-col-sum').textContent(), /1\s017\s965,25/)
-      const totalMat = page.locator('.bid-vs-total .bid-vs-num').nth(0)
-      assert.equal(await text(totalMat), '1 017 965,25', 'итог — один раз, строкой «ИТОГО по всем ВОР»')
-      assert.match(await totalMat.getAttribute('title'), /без цены 1 из 2/, 'сколько расценено — в подсказке')
-      assert.equal(await page.locator('.bid-vs-wrap table.bid-vs-table').count(), 1, 'сводка — одной таблицей')
+      const total = vorTotal(page)
+      assert.equal(await sumText(total, 'material'), '1 017 965,25')
+      assert.match(await sum(total, 'material').getAttribute('title'), /без цены 1 из 2/, 'сколько расценено — в подсказке')
+      assert.equal(await sumText(total, 'count'), '1 из 4')
+      assert.equal(await bidTab(page, 'Материалы').locator('.tender-tab-count').textContent(), '1 / 2')
+      // Ведомость одна — одной строкой с её названием: без ветки и без выбора.
+      assert.equal(await page.locator('.bid-vs-wrap .doc-tree-node, .bid-vs-wrap [role="tab"]').count(), 0)
+      assert.equal(await text(total.locator('.doc-tree-label')), 'ВОР паркинга')
 
-      await tab('Структура КП').click()
+      await bidTab(page, 'Структура КП').click()
       const kp = page.locator('.bid-kp-table')
       await kp.waitFor()
       const section = kp.locator('tr.bid-kp-section', { hasText: 'Плита паркинга' })
@@ -172,8 +187,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       await concrete.locator('.bid-money-input').press('Enter')
       await rebar.locator('.bid-money-input').fill('90000')
       await rebar.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Остальные цены сохранены' }).waitFor({ timeout: 10000 })
-      assert.match(await text(page.locator('.bid-save')), /не записано 1 поз\. \(«Арматура А500С d12»\): их нет в актуальной ВОР/)
+      const lost = page.getByRole('alert').filter({ hasText: 'Остальные цены сохранены' })
+      await lost.waitFor({ timeout: 10000 })
+      assert.match(await text(lost), /не записано 1 поз\. \(«Арматура А500С d12»\): их нет в актуальной ВОР/)
       const before = (await calls(page, 'bid_rates_save')).length
       assert.ok(before >= 2 && before <= 4, `деление порции: ${before} вызова`)
       assert.ok((await calls(page, 'bid_rates_save')).some((c) => !c.failed && c.rows.some((r) => r.name === 'Бетон В25 W8')), 'бетон записан')
@@ -240,7 +256,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       const [saved] = await Promise.all([page.waitForEvent('download'), vorBtn.click()])
       assert.equal(saved.suggestedFilename(), 'ВОР фасада.xlsx')
       // Решение пользователя 24.11.2026: файл — не основной путь, «Исходный ВОР» (с 25.11.2026; было «ВОР») — кнопка у ведомости в сводке.
-      assert.match(await vorBtn.getAttribute('class'), /bid-dl is-source/)
+      assert.match(await vorBtn.getAttribute('class'), /tsc-xlsx doc-tree-addon/, 'значком вплотную к плашке ведомости')
       // Решение пользователя 11.11.2026: шаблонов нет, даже если смета во вкладке «ВОР» есть.
       assert.equal(await page.getByRole('button', { name: 'Скачать шаблон' }).count(), 0)
       assert.equal(await page.getByRole('button', { name: 'Шаблон Excel' }).count(), 0)
@@ -289,23 +305,27 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       const summary = page.locator('.bid-vs-wrap')
       await summary.waitFor({ timeout: 60000 })
-      await summary.locator('tr.bid-vs-row', { hasText: 'ВОР корпус 2' }).waitFor({ timeout: 60000 })
-      assert.deepEqual(await summary.locator('tr.bid-vs-row .bid-vs-pick').allTextContents(), ['ВОР корпус 2', 'ВОР паркинга'], 'ведомости — по имени')
-      // Просьба пользователя 27.11.2026: сводка — таблицей, как в «Сравнении КП»: строка на ВОР, ИТОГО внизу; скачать — значками без текста
-      // слева (подпись — для диктора и в подсказке). С 24.12.2026 слева только «Исходный ВОР», справа — колонка «КП».
-      assert.deepEqual((await summary.locator('thead th').allTextContents()).map((h) => h.trim()),
-        ['Скачать', 'ВОР', 'Материалы, ₽', 'Работы, ₽', 'Итого, ₽', 'КП'])
-      // Ставка в анкете не выбрана — в подписях сумм НДС не назван, строка под ИТОГО ведёт в анкету.
-      assert.match(await text(summary.locator('tr.bid-vs-vat.is-missing')), /Ставка НДС не указана/)
-      const icons = summary.locator('tr.bid-vs-row', { hasText: 'ВОР паркинга' }).locator('td.bid-vs-dl button')
+      const row = (name) => vorRow(page, name)
+      const total = vorTotal(page)
+      await row('ВОР корпус 2').waitFor({ timeout: 60000 })
+      // Решение владельца 25.12.2026: сводка — деревом документов, как у сотрудника: «Объединённый ВОР» и ведомости под ним, суммы —
+      // столбцами (подписи — в строке «Объединённый ВОР»); скачать исходный — значком у плашки (подпись — для диктора и в подсказке).
+      const tree = page.getByRole('tablist', { name: 'Ведомости ВОР' })
+      assert.equal(await tree.count(), 1)
+      assert.deepEqual(await summary.locator('.doc-tree-label').allTextContents(), ['Объединённый ВОР', 'ВОР корпус 2', 'ВОР паркинга'], 'ведомости — по имени')
+      // Ставка в анкете не выбрана — в подписях сумм НДС не назван; шаг «Заполнить анкету» ведёт в анкету.
+      assert.deepEqual(await total.locator('.bid-sum i').allTextContents(), ['с ценой', 'Материалы, ₽', 'Работы, ₽', 'Итого, ₽'])
+      assert.match(await text(step(page, 'anketa').getByRole('link')), /^осталось \d+ пол/)
+      const icons = row('ВОР паркинга').locator('button:not([role="tab"])')
       assert.equal(await icons.count(), 1, 'расценённый — только после подтверждения')
       assert.deepEqual(await icons.evaluateAll((els) => els.map((e) => e.innerText.trim())), [''], 'значки — без текста')
       assert.deepEqual(await icons.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label'))), ['Исходный ВОР «ВОР паркинга.xlsx»'])
       assert.equal(await summary.getByRole('button', { name: /расценённ|заполненное КП/i }).count(), 0)
       assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
-      // Ничего не расценено — суммы сводки выделены: 2 ВОР × 3 суммы + ИТОГО.
-      assert.equal(await summary.locator('.bid-vs-num.is-incomplete').count(), 9)
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-missing', { hasText: 'без цены 2' }).waitFor()
+      // Ничего не расценено — «с ценой 0 из N» помечено неполным в каждой строке (2 ВОР + «Объединённый»), сумм ещё нет.
+      assert.equal(await summary.locator('.bid-sum.is-incomplete').count(), 3)
+      assert.deepEqual(await summary.locator('.bid-sum.is-count b').allTextContents(), ['0 из 4', '0 из 4', '0 из 4'], 'позиции в ведомостях те же')
+      assert.equal(await text(page.locator('.bid-chip.is-missing')), 'Без цены 2')
       assert.equal(await page.locator('.bid-vor tbody tr.is-unpriced').count(), 2)
       // Просьба пользователя 27.11.2026: строка без цены не заливается — жёлтым только поле цены, как в «Тендерах на материалы».
       const unpriced = page.locator('.bid-vor tbody tr.is-unpriced').first()
@@ -333,23 +353,23 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /261/, 'все ВОР — объём суммой')
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
-      const row = (name) => summary.locator('tr.bid-vs-row', { hasText: name })
-      assert.equal(await text(row('ВОР паркинга').locator('.bid-vs-num').nth(0)), '1 017 900,00')
-      assert.match(await row('ВОР паркинга').locator('.bid-vs-num').nth(0).getAttribute('title'), /без цены 1 из 2/)
-      assert.equal(await text(summary.locator('.bid-vs-total .bid-vs-num').nth(0)), '2 035 800,00')
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
+      assert.equal(await sumText(row('ВОР паркинга'), 'material'), '1 017 900,00')
+      assert.match(await sum(row('ВОР паркинга'), 'material').getAttribute('title'), /без цены 1 из 2/)
+      assert.equal(await sumText(total, 'material'), '2 035 800,00')
       assert.equal(await page.locator('.bid-vor tbody tr.is-priced').count(), 1)
       assert.notEqual(await concrete.locator('.bid-money-input').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(255, 251, 235)',
         'расценённая позиция — поле цены без жёлтого')
 
       // Строка сводки — ведомость таблицы: объём и сумма — по ней.
-      await row('ВОР паркинга').locator('.bid-vs-pick').click()
-      assert.equal(await row('ВОР паркинга').getAttribute('class'), 'bid-vs-row is-selected')
+      const parking = page.getByRole('tab', { name: 'ВОР паркинга', exact: true })
+      await parking.click()
+      assert.equal(await parking.getAttribute('aria-selected'), 'true')
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       assert.match(await concrete.locator('.bid-col-sum').textContent(), /1\s017\s900,00/)
-      assert.equal(await page.locator('.bid-select').inputValue(), 'doc-vor')
-      await page.locator('.bid-select').selectOption('')
-      assert.equal(await row('ВОР паркинга').getAttribute('class'), 'bid-vs-row')
+      await page.getByRole('tab', { name: /^Объединённый ВОР/ }).click()
+      assert.equal(await parking.getAttribute('aria-selected'), 'false')
+      assert.match(await concrete.locator('.bid-col-vol').textContent(), /261/, 'снова все ВОР')
 
       // Скачать ВОР отдела — у ведомости; «ВОР паркинга» пришёл с сервера (не скачивался), корпус 2 служба не разобрала — разбор в браузере.
       const [saved] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Исходный ВОР «ВОР корпус 2.xlsx»' }).click()])
@@ -367,27 +387,51 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  // Просьба пользователя 27.11.2026: сводка — таблицей; на телефоне строка — карточкой, все три суммы видны без прокрутки вбок.
-  it('телефон: сводка ВОР карточками — значки, название и суммы с подписями в пределах экрана, страница вбок не прокручивается', async () => {
+  // Ради этого экран и переделан (решения владельца 25.12.2026): раньше на ноутбуке таблица начиналась ниже первого экрана.
+  it('1366×768: с одной ведомостью таблица цен начинается выше 370 px, с двумя — на первом экране; страница вбок не прокручивается', async () => {
+    for (const [query, limit] of [['', 370], ['&bidFiles=1', 440]]) {
+      const { page, errors, close } = await open(query, { width: 1366, height: 768 })
+      try {
+        await joinAndRead(page)
+        const top = await page.locator('.bid-vor thead').evaluate((el) => el.getBoundingClientRect().top + window.scrollY)
+        assert.ok(top < limit, `таблица с ${Math.round(top)} px, предел ${limit}`)
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  // На телефоне ведомости свёрнуты под кнопку, в строке видны «с ценой» и «Итого» — без прокрутки вбок.
+  it('телефон: сводка ВОР — «Объединённый ВОР» с суммой, ведомости раскрываются кнопкой; всё в пределах экрана, страница вбок не прокручивается', async () => {
     const { page, errors, close } = await open('&bidFiles=1', { width: 390, height: 900 })
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      const row = page.locator('.bid-vs-wrap tr.bid-vs-row', { hasText: 'ВОР паркинга' })
-      await row.waitFor({ timeout: 60000 })
-      const cells = await row.locator('td.bid-vs-num').evaluateAll((els) => els.map((e) => {
-        const r = e.getBoundingClientRect()
-        return { label: getComputedStyle(e, '::before').content, left: Math.round(r.left), right: Math.round(r.right) }
-      }))
-      assert.deepEqual(cells.map((c) => c.label), ['"Материалы"', '"Работы"', '"Итого"'])
-      for (const c of cells) assert.ok(c.left >= 0 && c.right <= 390, `сумма в пределах экрана: ${JSON.stringify(c)}`)
-      const icons = await row.locator('td.bid-vs-dl button').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().right)))
-      assert.equal(icons.length, 1)
-      assert.ok(icons.every((x) => x <= 390))
-      const confirm = await page.getByRole('button', { name: 'Подтвердить' }).boundingBox()
-      assert.ok(confirm.x >= 0 && confirm.x + confirm.width <= 390, 'кнопка «Подтвердить» в пределах экрана')
+      const more = page.getByRole('button', { name: 'Выбрать ведомость: 2' })
+      await more.waitFor({ timeout: 60000 })
+      const row = vorRow(page, 'ВОР паркинга')
+      assert.equal(await row.isVisible(), false, 'ведомости свёрнуты')
+      const within = async (locator, name) => {
+        for (const el of await locator.all()) {
+          const box = await el.boundingBox()
+          assert.ok(box && box.x >= 0 && box.x + box.width <= 390, `${name} в пределах экрана: ${JSON.stringify(box)}`)
+        }
+      }
+      const shown = (scope) => scope.locator('.bid-sum').evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => e.innerText.replace(/\s+/g, ' ').trim()))
+      assert.deepEqual(await shown(vorTotal(page)), ['с ценой 0 из 4', 'Итого, ₽ —'])
+      await within(vorTotal(page).locator('.bid-sum:visible, button'), 'строка «Объединённый ВОР»')
+      await within(page.getByRole('button', { name: 'Подтвердить' }), 'кнопка «Подтвердить»')
+
+      await more.click()
+      assert.equal(await row.isVisible(), true)
+      assert.equal((await shown(row)).length, 2, 'у ведомости — те же две величины с подписями')
+      await within(row.locator('.bid-sum:visible, button'), 'строка ведомости')
+      await page.getByRole('button', { name: 'Свернуть ведомости' }).click()
+      assert.equal(await row.isVisible(), false)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0, 'страница вбок не прокручивается')
-      assert.equal(await page.locator('.bid-vs-scroll').evaluate((e) => e.scrollWidth - e.clientWidth), 0, 'сводка — без прокрутки вбок')
+      assert.equal(await page.locator('.bid-vs-wrap').evaluate((e) => e.scrollWidth - e.clientWidth), 0, 'сводка — без прокрутки вбок')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -397,7 +441,7 @@ describe('Кабинет подрядчика: расценка на сайте'
   // Расценить все четыре позиции № 857 по 1000 (листы «Материалы» и «Работы»).
   const priceAll = async (page, skip = []) => {
     for (const [sheet, names] of [['Материалы', ['Бетон В25 W8', 'Арматура А500С d12']], ['Работы', ['Устройство монолитной плиты', 'Армирование плиты']]]) {
-      await page.locator('.bid-tab', { hasText: sheet }).click()
+      await bidTab(page, sheet).click()
       for (const name of names) {
         if (skip.includes(name)) continue
         const input = page.locator('.bid-vor tbody tr', { hasText: name }).locator('.bid-money-input')
@@ -409,7 +453,7 @@ describe('Кабинет подрядчика: расценка на сайте'
   const joinAndRead = async (page) => {
     await openTender(page, 857)
     await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-    await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+    await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
   }
   const kpDialog = (page) => page.getByRole('dialog', { name: 'Как отправить КП' })
   // Поле с ценой в фокусе показывает «сырое» число (перерисовка сбрасывает выделение): сначала фокус, потом набор поверх.
@@ -431,9 +475,14 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await page.locator('.kp-confirm').getAttribute('title'), /без цены 4/)
       assert.equal(await confirm.isDisabled(), true)
       assert.equal(await summary.getByRole('button', { name: /заполненное КП/i }).count(), 0)
-      const mail = page.getByRole('note').filter({ hasText: 'КП фиксируется электронным письмом' })
-      assert.equal(await mail.locator('.kp-steps li').count(), 3, 'блок о письме виден всегда')
-      assert.match(await mail.getByRole('link', { name: 'Написать письмо' }).getAttribute('href'), /^mailto:tender\.osp@su10\.ru\?subject=/)
+      // Путь КП — четыре шага строкой над сводкой: анкета заполнена, цен нет; «Подтвердить» — только в строке «Объединённый ВОР».
+      assert.deepEqual(await stepKeys(page), ['price', 'anketa', 'confirm', 'mail'], 'шаги видны всегда')
+      assert.deepEqual(await stepKeys(page, 'li.is-done'), ['anketa'])
+      assert.deepEqual(await stepKeys(page, 'li[aria-current="step"]'), ['price'])
+      assert.match(await text(step(page, 'price')), /0 из 4/)
+      assert.match(await text(step(page, 'confirm')), /после шагов 1 и 2/)
+      assert.equal(await page.locator('.kp-line').getByRole('button', { name: 'Подтвердить' }).count(), 0)
+      assert.match(await step(page, 'mail').getByRole('link', { name: 'tender.osp@su10.ru' }).getAttribute('href'), /^mailto:tender\.osp@su10\.ru\?subject=/)
       assert.equal(await kpDialog(page).count(), 0)
 
       await priceAll(page)
@@ -451,22 +500,31 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.mouse.click(8, 8)
       await dialog.waitFor({ state: 'detached' })
       await page.getByRole('button', { name: 'Как отправить КП' }).click()
+      assert.deepEqual(await dialog.locator('.kp-steps li').evaluateAll((els) => els.map((el) => el.dataset.step)), ['price', 'anketa', 'confirm', 'mail'], 'в окне — те же шаги')
       await dialog.getByRole('button', { name: 'Закрыть' }).last().click()
 
+      assert.deepEqual(await stepKeys(page, 'li.is-done'), ['price', 'anketa'])
+      assert.deepEqual(await stepKeys(page, 'li[aria-current="step"]'), ['confirm'])
       await confirm.click()
-      await summary.getByText('КП подтверждено').waitFor({ timeout: 10000 })
-      assert.match(await text(summary), /КП подтверждено \d\d\.\d\d\.\d{4}, \d\d:\d\d/)
+      await page.locator('.kp-line [data-step="confirm"].is-done').waitFor({ timeout: 10000 })
+      assert.match(await text(step(page, 'confirm')), /\d\d\.\d\d\.\d{4}, \d\d:\d\d/, 'дата — в шаге')
+      assert.match(await summary.getByRole('link', { name: 'Написать' }).getAttribute('title'), /^КП подтверждено \d\d\.\d\d\.\d{4}, \d\d:\d\d/)
       const sent = await calls(page, 'bid_kp_confirm')
       assert.equal(sent.length, 1)
       assert.equal(sent[0].p_hashes.length, 4)
       assert.ok(sent[0].p_hashes.every((h) => /^[0-9a-f]{16}$/.test(h)), 'вместо ключей позиций — отпечатки')
       assert.equal(sent[0].p_docs.length, 1, 'ведомости, показанные на странице')
       assert.deepEqual([sent[0].p_priced, sent[0].p_skipped], [sent[0].p_docs, []])
-      assert.equal(await summary.getByRole('button', { name: 'Расценённый ВОР «ВОР паркинга.xlsx»' }).count(), 1, 'значок в строке ведомости')
+      // Ведомость одна — и значок один: «Скачать заполненное КП» в её строке.
+      assert.equal(await summary.locator('button.is-priced').count(), 1)
       assert.equal(await dialog.count(), 0)
       const [file] = await Promise.all([page.waitForEvent('download'), summary.getByRole('button', { name: 'Скачать заполненное КП' }).click()])
       assert.match(file.suggestedFilename(), /ВОР.*\.(xlsx|zip)$/)
-      await mail.locator('.kp-steps li.is-done').nth(1).waitFor()
+      // «Написать» — в строке «Объединённый ВОР»; после щелчка выполнен и последний шаг.
+      await page.evaluate(() => document.addEventListener('click', (e) => { if (e.target.closest('a[href^="mailto:"]')) e.preventDefault() }))
+      await summary.getByRole('link', { name: 'Написать' }).click()
+      await page.locator('.kp-line [data-step="mail"].is-done').waitFor()
+      assert.equal(await page.locator('.kp-line li.is-done').count(), 4)
       // Повторный вход после подтверждения окна не открывает.
       await tabCard(page, 'package').click()
       await tabCard(page, 'offer').click()
@@ -480,7 +538,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       await summary.getByText('изменились после подтверждения').waitFor()
       await summary.getByRole('button', { name: 'Подтвердить' }).waitFor()
       assert.equal(await summary.getByRole('button', { name: /заполненное КП/i }).count(), 0)
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      assert.match(await text(page.locator('.kp-line [data-step="confirm"].is-warn')), /подтвердите снова/)
+      assert.deepEqual(await stepKeys(page, 'li.is-done'), ['price', 'anketa'], 'и письмо надо отправить снова')
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await tabCard(page, 'package').click()
       await tabCard(page, 'offer').click()
       await dialog.waitFor()
@@ -506,7 +566,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await joinAndRead(page)
       await priceAll(page, ['Армирование плиты'])
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await page.evaluate(() => { window.__fakeRpc.bid_rates_save = () => ({ data: null, error: { code: '57014', message: 'сервер не ответил' } }) })
       const input = page.locator('.bid-vor tbody tr', { hasText: 'Армирование плиты' }).locator('.bid-money-input')
       await input.fill('1000')
@@ -547,7 +607,7 @@ describe('Кабинет подрядчика: расценка на сайте'
           await dialog.getByText(/^КП подтверждено /).waitFor({ timeout: 10000 })
           await dialog.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
           await dialog.getByRole('button', { name: 'Закрыть' }).last().click()
-          await summary.getByText('КП подтверждено').waitFor()
+          await page.locator('.kp-line [data-step="confirm"].is-done').waitFor()
           await summary.getByText('Ведомость «ВОР кровли» не разобрана и в КП не вошла.').waitFor()
           const [sent] = await calls(page, 'bid_kp_confirm')
           assert.deepEqual(sent.p_skipped, ['doc-vor-bad'])
@@ -570,7 +630,9 @@ describe('Кабинет подрядчика: расценка на сайте'
         await summary.getByText('КП не подтверждено').waitFor({ timeout: 120000 })
         await summary.getByRole('button', { name: 'Скачать заполненное КП' }).waitFor({ timeout: 30000 })
         assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
-        assert.equal(await page.getByRole('note').filter({ hasText: 'КП фиксируется' }).locator('.kp-steps li').count(), 2)
+        assert.deepEqual(await stepKeys(page), ['confirm', 'mail'], 'расценивать и заполнять уже нельзя')
+        assert.match(await text(step(page, 'confirm')), /не подтверждено/)
+        assert.equal(await page.locator('.kp-line [aria-current]').count(), 0, 'текущего шага нет')
         assert.equal(await kpDialog(page).count(), 0)
         assert.deepEqual(errors, [])
       } finally {
@@ -582,14 +644,14 @@ describe('Кабинет подрядчика: расценка на сайте'
       try {
         await joinAndRead(page)
         const summary = page.locator('.bid-vs-wrap')
-        await summary.getByRole('button', { name: 'Расценённый ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
-        await summary.getByRole('button', { name: 'Скачать все расценённые ВОР' }).waitFor()
+        await summary.getByRole('button', { name: 'Скачать все расценённые ВОР' }).waitFor({ timeout: 30000 })
+        assert.equal(await summary.locator('button.is-priced').count(), 1, 'ведомость одна — и значок один')
         await priceAll(page)
-        await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+        await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
         await page.waitForTimeout(500)
         assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
         assert.equal(await kpDialog(page).count(), 0)
-        assert.equal(await page.getByRole('note').filter({ hasText: 'КП фиксируется' }).locator('.kp-steps li').count(), 2)
+        assert.deepEqual(await stepKeys(page), ['price', 'anketa', 'mail'], 'шага «Подтвердить КП» нет')
         assert.deepEqual(errors, [])
       } finally {
         await close()
@@ -597,19 +659,73 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('телефон: подтверждённое КП — значки, дата и блок о письме в пределах экрана', async () => {
+  it('телефон: подтверждённое КП — значки и «Написать» в пределах экрана; панель снизу открывает окно с шагами и датой', async () => {
     const { page, errors, close } = await open('&formDone=1&kpDone=1', { width: 390, height: 900 })
     try {
       await joinAndRead(page)
-      await page.locator('.bid-vs-wrap', { hasText: 'КП подтверждено' }).waitFor({ timeout: 30000 })
-      for (const button of await page.locator('.bid-vs-wrap button.is-priced, .kp-mail a, .kp-mail button').all()) {
+      const summary = page.locator('.bid-vs-wrap')
+      await summary.getByRole('link', { name: 'Написать' }).waitFor({ timeout: 30000 })
+      for (const button of await page.locator('.bid-vs-wrap button.is-priced:visible, .bid-vs-wrap a, .kp-bar button, .kp-bar a').all()) {
         const box = await button.boundingBox()
         assert.ok(box && box.x >= 0 && box.x + box.width <= 390, `в пределах экрана: ${JSON.stringify(box)}`)
       }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0)
-      await page.getByRole('button', { name: 'Как отправить КП' }).click()
+      assert.equal(await page.locator('.kp-line').count(), 0, 'строки шагов на телефоне нет — вместо неё панель')
+      const bar = page.locator('.kp-bar')
+      assert.match(await text(bar), /Шаг 4 из 4 Зафиксировать письмом/)
+      await bar.locator('.kp-bar-main').click()
+      await kpDialog(page).getByText(/^КП подтверждено /).waitFor()
       const box = await kpDialog(page).boundingBox()
       assert.ok(box.x >= 0 && box.x + box.width <= 390, `окно во всю ширину: ${JSON.stringify(box)}`)
+      assert.ok(Math.abs(box.y + box.height - 900) < 1, 'окно — панелью у нижнего края')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('телефон: панель ведёт по шагам — «К пустой» ставит курсор в цену, при вводе панель прячется, «К кнопке» ставит фокус на «Подтвердить»', async () => {
+    const { page, errors, close } = await open('&formDone=1', { width: 390, height: 844 })
+    try {
+      await joinAndRead(page)
+      const bar = page.locator('.kp-bar')
+      assert.match(await text(bar), /Шаг 1 из 4 Расценить ВОР/)
+      const fixed = await bar.boundingBox()
+      assert.ok(Math.abs(fixed.y + fixed.height - 844) < 1, `панель у нижнего края экрана: ${JSON.stringify(fixed)}`)
+      const focusedPrice = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') || '')
+      await bar.getByRole('button', { name: 'К пустой' }).click()
+      await page.waitForFunction(() => document.activeElement?.classList.contains('bid-money-input'))
+      assert.match(await focusedPrice(), /^Цена за единицу: /)
+      assert.equal(await bar.isVisible(), false, 'пока вводят цену, панель не занимает место над клавиатурой')
+      const field = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { top: r.top, bottom: r.bottom } })
+      assert.ok(field.top >= 0 && field.bottom <= 844, `поле на виду: ${JSON.stringify(field)}`)
+
+      // Материалы расценены — «К пустой» переходит к работам.
+      for (const name of ['Бетон В25 W8', 'Арматура А500С d12']) {
+        const input = page.getByRole('textbox', { name: `Цена за единицу: ${name}` })
+        await input.fill('1000')
+        await input.press('Tab')
+      }
+      await page.evaluate(() => document.activeElement?.blur())
+      assert.match(await text(bar), /Шаг 1 из 4/)
+      await bar.getByRole('button', { name: 'К пустой' }).click()
+      await page.waitForFunction(() => /Цена за единицу: (Устройство|Армирование)/.test(document.activeElement?.getAttribute('aria-label') || ''))
+      assert.equal(await bidTab(page, 'Работы').getAttribute('aria-selected'), 'true')
+      for (const name of ['Устройство монолитной плиты', 'Армирование плиты']) {
+        const input = page.getByRole('textbox', { name: `Цена за единицу: ${name}` })
+        await input.fill('1000')
+        await input.press('Tab')
+      }
+      // Всё расценено и заполнено — окно открылось само; закрываем и идём кнопкой панели.
+      await kpDialog(page).waitFor({ timeout: 15000 })
+      await kpDialog(page).getByRole('button', { name: 'Закрыть' }).last().click()
+      await kpDialog(page).waitFor({ state: 'detached' })
+      await page.evaluate(() => document.activeElement?.blur())
+      assert.match(await text(bar), /Шаг 3 из 4 Подтвердить КП/)
+      await bar.getByRole('button', { name: 'К кнопке' }).click()
+      await page.waitForFunction(() => document.activeElement?.hasAttribute('data-kp-confirm'))
+      assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Подтвердить')
+      assert.deepEqual(await calls(page, 'bid_kp_confirm'), [], 'сама панель ничего не подтверждает')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -621,7 +737,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await joinAndRead(page)
       await priceAll(page, ['Армирование плиты'])
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await page.evaluate(() => {
         const real = window.__fakeRpc.bid_rates_save
         window.__fakeRpc.bid_rates_save = (args) => new Promise((resolve) => { window.__release = () => resolve(real(args)) })
@@ -654,7 +770,8 @@ describe('Кабинет подрядчика: расценка на сайте'
         const summary = page.locator('.bid-vs-wrap')
         await summary.getByText('Отдел обновил ВОР — проверьте цены и подтвердите КП снова').waitFor({ timeout: 30000 })
         assert.equal(await summary.getByText('изменились после подтверждения').count(), 0, 'подрядчик ничего не правил')
-        assert.equal(await summary.getByText(/КП подтверждено/).count(), 0)
+        assert.equal(await summary.getByRole('link', { name: 'Написать' }).count(), 0)
+        assert.equal(await page.locator('.kp-line [data-step="confirm"].is-done').count(), 0)
         assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
         assert.equal(await summary.getByRole('button', { name: /заполненное КП/i }).count(), 0)
         assert.deepEqual(errors, [])
@@ -698,7 +815,8 @@ describe('Кабинет подрядчика: расценка на сайте'
         await openOffer(page)
         const summary = page.locator('.bid-vs-wrap')
         await summary.getByText('· устарело').waitFor({ timeout: 60000 })
-        assert.match(await text(summary), /КП подтверждено 28\.10\.2026, \d\d:\d\d · устарело/)
+        assert.match(await text(summary), /подтверждено 28\.10\.2026, \d\d:\d\d · устарело/)
+        assert.match(await text(step(page, 'confirm')), /28\.10\.2026, \d\d:\d\d · устарело/)
         assert.equal(await summary.getByText('КП не подтверждено').count(), 0)
         assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
         assert.equal(await kpDialog(page).count(), 0)
@@ -721,6 +839,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       const summary = page.locator('.bid-vs-wrap')
       await summary.getByText('Не загрузилось').waitFor({ timeout: 30000 })
       assert.equal(await summary.getByRole('button', { name: 'Подтвердить' }).count(), 0)
+      assert.match(await text(page.locator('.kp-line [data-step="confirm"].is-warn')), /не загрузилось/)
       assert.equal(await summary.getByRole('button', { name: /заполненное КП|расценённые ВОР|Расценённый ВОР/i }).count(), 0, 'значки — после подтверждения')
       const note = page.getByRole('alert').filter({ hasText: 'Состояние подтверждения КП не загрузилось' })
       await page.evaluate(() => { window.__fakeRpc.bid_kp_state = window.__kpStateReal })
@@ -733,18 +852,23 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('анкета не заполнена — в подсказке кнопки и в окне это ссылка в «Мою компанию» → «Для тендера»; карточка компании не читается — анкета на месте', async () => {
+  it('анкета не заполнена — в шаге и в окне это ссылка в «Мою компанию» → «Для тендера», в подсказке кнопки — текстом; карточка компании не читается — анкета на месте', async () => {
     const { page, errors, close } = await open('&cardFail=1')
     try {
       await joinAndRead(page)
       await priceAll(page)
-      const link = page.locator('.bid-vs-wrap .kp-left.has-link a')
+      const link = step(page, 'anketa').getByRole('link')
       await link.waitFor()
-      const label = await text(link)
-      assert.match(label, /анкет/i)
-      assert.equal(await page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' }).isDisabled(), true)
+      assert.match(await text(link), /^осталось \d+ пол/)
+      const confirm = page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' })
+      assert.equal(await confirm.isDisabled(), true)
+      // Чего не хватает — в подсказке кнопки и в её описании для диктора; невидимой ссылки, ловящей фокус, там нет.
+      assert.match(await page.locator('.kp-confirm').getAttribute('title'), /анкета — не заполнено/)
+      const hint = await confirm.getAttribute('aria-describedby')
+      assert.match(await page.evaluate((id) => document.getElementById(id).textContent, hint), /анкета — не заполнено/)
+      assert.equal(await page.locator('.bid-vs-wrap .kp-left a').count(), 0)
       await page.getByRole('button', { name: 'Как отправить КП' }).click()
-      await kpDialog(page).getByRole('link', { name: label }).click()
+      await kpDialog(page).getByRole('link', { name: /^анкета — не заполнено/ }).click()
       await page.getByRole('heading', { name: /^Для тендера № 857/ }).waitFor({ timeout: 30000 })
       assert.equal(await kpDialog(page).count(), 0)
       // Карточка не прочиталась — плашка на месте раздела «Компания», остальное нарисовано.
@@ -752,7 +876,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.getByRole('heading', { name: 'Учётная запись' }).waitFor()
       await page.getByRole('link', { name: /Вернуться к тендеру № 857/ }).click()
       await page.locator('.bid-ws').waitFor({ timeout: 30000 })
-      // И ссылка самой подсказки у кнопки.
+      // И ссылка шага.
       await link.click()
       await page.getByRole('heading', { name: /^Для тендера № 857/ }).waitFor()
       assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
@@ -787,20 +911,23 @@ describe('Кабинет подрядчика: расценка на сайте'
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       const summary = page.locator('.bid-vs-wrap')
-      await summary.locator('.bid-vs-badge.is-changed').waitFor({ timeout: 60000 })
-      assert.match(await text(summary.locator('.bid-vs-badge.is-changed')), /Отдел обновил ВОР 20\.10\.2026: новых 1 · убрано 1 · изменено 1/)
       // Новая версия, которую отдел не подтвердил: видна, но не расценивается и в итог не входит; позиций не удваивает.
-      const held = summary.locator('tr.bid-vs-row.is-held')
+      // Её ждём первой: пока прочитана одна ведомость, сводка — одной строкой, со второй она становится деревом.
+      const held = summary.locator('.doc-tree-node', { hasText: 'не входит в итог' })
       await held.waitFor({ timeout: 60000 })
-      assert.match(await text(held), /ВОР паркинга изм\.1.*ждёт подтверждения отдела.*не входит в итог/)
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor()
+      const changed = vorRow(page, 'ВОР паркинга').locator('.bid-vs-badge.is-changed')
+      await changed.waitFor({ timeout: 60000 })
+      assert.match(await text(changed), /Отдел обновил ВОР 20\.10\.2026: новых 1 · убрано 1 · изменено 1/)
+      assert.equal(await held.locator('.bid-sum').count(), 0, 'сумм у неё нет')
+      assert.match(await text(held), /ВОР паркинга изм\.1.*не входит в итог.*ждёт подтверждения отдела/)
+      await bidCount(page, 'Материалы', 2).waitFor()
       const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/, 'объём только актуальной ведомости')
       assert.match(await text(concrete.locator('.bid-change')), /объём: было 100 м3/)
 
-      await page.locator('.bid-tab', { hasText: 'Работы' }).click()
+      await bidTab(page, 'Работы').click()
       assert.match(await text(page.locator('.bid-vor tbody tr', { hasText: 'Армирование плиты' }).locator('.bid-change')), /новая/)
-      await page.getByLabel('только изменения ВОР').check()
+      await page.getByLabel('Изменения ВОР').check()
       assert.equal(await page.locator('.bid-vor tbody tr').count(), 1)
 
       // Убранное — списком; своя цена убранной позиции — «перенести» на похожую без цены.
@@ -808,7 +935,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.match(await text(removed), /Демонтаж опалубки/)
       assert.match(await text(removed), /ваша цена 15 000,00 ₽/)
       await removed.getByRole('button', { name: /перенести на «Армирование плиты, т»/ }).click()
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       const rows = (await calls(page, 'bid_rates_save')).flatMap((c) => c.rows)
       assert.deepEqual(rows.map((r) => [r.name, r.price]).sort((x, y) => x[0].localeCompare(y[0], 'ru')),
         [['Армирование плиты', 15000], ['Армирование плиты перекрытия', null]], 'цена — на похожую позицию, у убранной — снята')
@@ -825,7 +952,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       const { page } = view
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
       await page.waitForFunction(() => window.__supabaseStats.requests.some((r) => r.table === 'tender_bid_supply_access'))
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       return view
@@ -894,7 +1021,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Своя цена — отметка уходит; «Заменить мои цены» — снова цена снабжения.
       await concrete.locator('.bid-money-input').fill('7000')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       assert.equal(await concrete.locator('.bid-source').count(), 0)
       await bar.getByRole('button', { name: 'Заменить мои цены (1)' }).click()
       await concrete.locator('.bid-source', { hasText: 'цена снабжения' }).waitFor({ timeout: 10000 })
@@ -951,7 +1078,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await concrete.locator('.bid-money-input').fill('7000')
       await concrete.locator('.bid-money-input').press('Enter')
       assert.equal(await invoice.count(), 0)
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await concrete.getByRole('button', { name: /Взять цену снабжения/ }).click()
       await invoice.waitFor({ timeout: 10000 })
       assert.equal(await page.locator('.bid-doc-link').count(), 1, 'у работ и у материалов без цены снабжения счетов нет')
@@ -1027,7 +1154,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         const rebar = page.locator('.bid-vor tbody tr', { hasText: 'Арматура А500С d12' })
         await rebar.locator('.bid-hint', { hasText: 'ваша цена в тендере № 905' }).waitFor({ timeout: 60000 })
         assert.match(await text(rebar.locator('.bid-hint')), /64 000,00 ₽/, 'последняя цена')
-        await page.getByRole('button', { name: 'Мои прошлые цены (1)' }).waitFor()
+        await page.getByRole('button', { name: 'Мои прошлые цены: 1' }).waitFor()
         const viaFn = await calls(page, 'bid_rate_history')
         if (query) assert.equal(viaFn.length, 0)
         else {
@@ -1061,9 +1188,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       await goTenders(page)
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      const warn = page.getByRole('link', { name: 'Анкета: не заполнено 2 поля — заполнить в «Моей компании»' })
+      const warn = step(page, 'anketa').getByRole('link', { name: 'осталось 2 поля' })
       await warn.waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).count(), 0, 'вкладки «Анкета» в расценке нет')
+      assert.equal(await bidTab(page, 'Анкета').count(), 0, 'вкладки «Анкета» в расценке нет')
       await page.waitForFunction(() => window.__fakeDb.tender_bid_forms.some((f) => f.tender_id === 't-open' && f.answers['f-sro']), null, { timeout: 30000 })
       const form = await page.evaluate(() => window.__fakeDb.tender_bid_forms.find((f) => f.tender_id === 't-open').answers)
       assert.deepEqual([form['f-name']?.value, form['f-vat']?.value, form['f-sro']?.value], ['ООО Альфа', '22 %', 'да, 500 000 ₽'], 'отдел видит анкету заполненной')
@@ -1087,8 +1214,9 @@ describe('Кабинет подрядчика: расценка на сайте'
       // Назад в тендер — на «Отправку КП», предупреждения больше нет.
       await page.getByRole('link', { name: '← Вернуться к тендеру № 857' }).click()
       await page.locator('.bid-ws').waitFor({ timeout: 60000 })
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
-      await page.locator('.kp-anketa').waitFor({ state: 'detached', timeout: 10000 })
+      await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
+      await page.locator('.kp-line [data-step="anketa"].is-done').waitFor({ timeout: 10000 })
+      assert.equal(await step(page, 'anketa').getByRole('link').count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1104,7 +1232,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
         await openTender(page, 857)
         await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-        await page.locator('.bid-vs-wrap', { hasText: 'КП подтверждено 28.10.2026' }).waitFor({ timeout: 60000 })
+        await page.locator('.kp-line [data-step="confirm"].is-done', { hasText: '28.10.2026' }).waitFor({ timeout: 60000 })
         assert.equal((await calls(page, 'bid_kp_state'))[0].p_counterparty, 'cp-alpha')
         const input = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-money-input')
         await input.fill('1234')
@@ -1123,7 +1251,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
         await openTender(page, 857)
         await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-        await page.getByRole('link', { name: /^Анкета: не заполнено/ }).click()
+        await step(page, 'anketa').getByRole('link').click()
         const block = page.getByRole('region', { name: /Для тендера № 857/ })
         const visit = block.getByLabel('Информация о посещении объекта')
         await visit.waitFor({ timeout: 30000 })
@@ -1132,7 +1260,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         await block.locator('.cab-org-state.is-saved').waitFor()
         // Ушли и вернулись — ответ из черновика на месте.
         await page.getByRole('link', { name: '← Вернуться к тендеру № 857' }).click()
-        await page.locator('.kp-anketa').click()
+        await step(page, 'anketa').getByRole('link').click()
         await visit.waitFor({ timeout: 30000 })
         assert.equal(await visit.inputValue(), 'черновик')
         assert.deepEqual(await writes(page), [])
@@ -1198,16 +1326,16 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.cab-note', { hasText: 'Просмотр от имени подрядчика' }).count(), 0, 'пометка — в полосе просмотра, не на странице')
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 60000 })
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
-      await page.locator('.bid-save', { hasText: 'в базу не записываются' }).waitFor()
-      assert.match(await page.locator('.bid-vs-total .bid-vs-num').nth(0).getAttribute('title'), /без цены 2 из 2/, 'цена другой организации в просмотр не попала')
+      await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
+      await page.locator('.bid-save', { hasText: 'В базу не пишется' }).waitFor()
+      assert.match(await sum(vorTotal(page), 'material').getAttribute('title'), /без цены 2 из 2/, 'цена другой организации в просмотр не попала')
       await page.getByRole('button', { name: 'Загрузить файл с ценами' }).waitFor()
       // Цену можно ввести, как подрядчику: она остаётся на экране (черновик просмотра), в базу не уходит.
       const input = page.locator('.bid-vor .bid-money-input:not([disabled])').first()
       await input.fill('1234')
       await input.press('Tab')
       await page.waitForTimeout(1200)
-      assert.match(await page.locator('.bid-vs-total .bid-vs-num').nth(0).getAttribute('title'), /без цены 1 из 2/, 'цена встала в сводку')
+      assert.match(await sum(vorTotal(page), 'material').getAttribute('title'), /без цены 1 из 2/, 'цена встала в сводку')
       assert.deepEqual(await calls(page, 'bid_request'), [], 'заявка не записана')
       assert.deepEqual(await calls(page, 'bid_rates_save'), [], 'цена не записана')
       assert.deepEqual(errors, [])
@@ -1247,13 +1375,13 @@ describe('Кабинет подрядчика: расценка на сайте'
         await openTender(page, 857)
         await openOffer(page) // у организации в просмотре уже есть заявка (pending): «Отправка КП» доступна
         await page.waitForFunction(() => !document.body.innerText.includes('Читаем ведомости')
-          && document.querySelectorAll('.bid-vs-wrap tr.bid-vs-row').length >= 6, null, { timeout: 60000 })
+          && document.querySelectorAll('.bid-vs-wrap .doc-tree-node').length >= 6, null, { timeout: 60000 })
         assert.equal((await calls(page, 'bid_positions')).length, 1, 'сначала — разбор службы')
         assert.equal((await vorKeys(page)).length, 6, 'все шесть ведомостей скачаны')
         const atOnce = await page.evaluate(() => window.__fakeFileMaxInFlight)
         assert.ok(atOnce >= 2 && atOnce <= 4, `одновременно скачивалось ${atOnce}: нужно по нескольку, но не больше 4`)
-        // Просьба пользователя 27.11.2026: ведомости — строками одной таблицы (как «Сравнение КП»), каждая — своей строкой.
-        const rowsOf = await page.evaluate(() => [...document.querySelectorAll('.bid-vs-wrap tr.bid-vs-row')]
+        // Просьба пользователя 27.11.2026: ведомости — одним списком, каждая — своей строкой.
+        const rowsOf = await page.evaluate(() => [...document.querySelectorAll('.bid-vs-wrap .doc-tree-node')]
           .map((e) => Math.round(e.getBoundingClientRect().top)))
         assert.equal(new Set(rowsOf).size, rowsOf.length, 'каждая ведомость — своей строкой')
         // Под позицией — не перечень всех шести ВОР, а число; названия — в подсказке.
@@ -1274,7 +1402,7 @@ describe('Кабинет подрядчика: расценка на сайте'
         await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
         await openTender(page, 857)
         await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-        await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+        await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
         assert.ok((await calls(page, 'bid_positions')).length >= 1)
         assert.deepEqual(await vorKeys(page), [], 'книга ВОР не скачивалась')
         assert.deepEqual(errors, [])
@@ -1308,7 +1436,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await page.waitForFunction(() => !document.body.innerText.includes('Читаем ведомости'), null, { timeout: 60000 })
 
       const [one] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Расценённый ВОР «ВОР паркинга.xlsx»' }).click()])
@@ -1329,7 +1457,7 @@ describe('Кабинет подрядчика: расценка на сайте'
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('.bid-tab', { hasText: 'Работы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await bidCount(page, 'Работы', 2).waitFor({ timeout: 60000 })
       await page.getByRole('button', { name: 'Загрузить файл с ценами' }).click()
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
@@ -1344,7 +1472,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.bid-import-table tbody tr').count(), 3)
       assert.match(await page.locator('.bid-filters-total', { hasText: 'сопоставлено' }).textContent(), /сопоставлено 2 из 3 · поставим цен: 2/)
       await page.getByRole('button', { name: 'Поставить цены: 2' }).click()
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       const rows = (await calls(page, 'bid_rates_save')).flatMap((c) => c.rows)
       assert.deepEqual(rows.map((r) => [r.name, r.price, r.source]).sort(), [
         ['Бетон В25 W8', 7700, 'import'], ['Устройство монолитной плиты', 2500, 'import'],
@@ -1368,7 +1496,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await row('Бетон В25 W8').waitFor({ timeout: 60000 })
       await row('Бетон В25 W8').locator('.bid-money-input').fill('7800')
       await row('Бетон В25 W8').locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
 
       const file = (rows, name) => {
         const wb = XLSX.utils.book_new()
@@ -1386,7 +1514,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.equal(await page.locator('.bid-modal-foot .cab-btn-primary').textContent(), 'Поставить цены: 1', 'по умолчанию своя цена не заменяется')
       await conflicts.getByRole('button', { name: 'Заменить все мои цены (1)' }).click()
       await page.getByRole('button', { name: 'Поставить цены: 2' }).click()
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       await priceIs('Бетон В25 W8', /^9 100,00$/)
       await priceIs('Арматура А500С d12', /^65 000,00$/)
 
@@ -1402,7 +1530,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await log.getByRole('button', { name: 'Отменить загрузку целиком' }).click()
       await priceIs('Бетон В25 W8', /^7 800,00$/)
       await priceIs('Арматура А500С d12', /^$/)
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       const last = new Map((await calls(page, 'bid_rates_save')).flatMap((c) => c.rows).map((r) => [r.name, [r.price, r.source]]))
       assert.deepEqual(last.get('Бетон В25 W8'), [7800, 'manual'], 'прежняя цена — с прежним источником')
       assert.deepEqual(last.get('Арматура А500С d12'), [null, 'manual'], 'новая цена из файла убрана')
@@ -1412,20 +1540,25 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
-  it('анкета: в «Моей компании» по ссылке из расценки — без скрытых полей, ответ при уходе из поля; ставка НДС — из списка, видна в итогах', async () => {
+  it('анкета: в «Моей компании» по ссылке из расценки — без скрытых полей, ответ при уходе из поля; ставка НДС — из списка, видна в шаге и в подсказке итога', async () => {
     const { page, errors, close } = await open()
     try {
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      // Особые условия «Главного листа» — над вкладками.
-      await page.locator('.bid-conditions li', { hasText: 'ГУ в размере 5 %' }).waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.bid-conditions li').count(), 2)
-      // Ставка не выбрана — в итогах «не указана» строкой под ИТОГО; нажатие ведёт в «Мою компанию».
-      const vatLink = page.getByRole('button', { name: 'Ставка НДС не указана — выбрать в анкете' })
-      await vatLink.waitFor()
-      assert.equal(await page.locator('tr.bid-vs-vat.is-missing').count(), 1, 'строкой под ИТОГО сводки')
-      await page.getByRole('link', { name: 'Анкета: не заполнено 2 поля — заполнить в «Моей компании»' }).waitFor()
-      await vatLink.click()
+      // Особые условия «Главного листа» — свёрнутой строкой над вкладками: начало видно сразу, список — по щелчку.
+      const conditions = page.locator('.bid-conditions')
+      await conditions.locator('.bid-conditions-line', { hasText: 'ГУ в размере 5 %' }).waitFor({ timeout: 60000 })
+      assert.equal(await conditions.locator('li:visible').count(), 0)
+      await conditions.locator('summary').click()
+      await conditions.locator('li', { hasText: 'ГУ в размере 5 %' }).waitFor()
+      assert.equal(await conditions.locator('li:visible').count(), 2)
+      // Ставка не выбрана — в подписи итога её нет, в «Структуре КП» — «не указана»; шаг ведёт в «Мою компанию».
+      const anketa = step(page, 'anketa').getByRole('link', { name: 'осталось 2 поля' })
+      await anketa.waitFor()
+      assert.equal(await text(sum(vorTotal(page), 'total').locator('i')), 'Итого, ₽')
+      await bidTab(page, 'Структура КП').click()
+      await page.getByRole('button', { name: 'ставка НДС не указана — анкета' }).first().waitFor()
+      await anketa.click()
       const block = page.getByRole('region', { name: /Для тендера № 857/ })
       await block.locator('.cab-org-row').first().waitFor({ timeout: 30000 })
       assert.equal(await block.locator('.cab-org-row').count(), 2)
@@ -1440,14 +1573,14 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.deepEqual((await calls(page, 'bid_form_save')).map((s) => s.answers), [{ 'f-name': 'ООО «Альфа»' }, { 'f-vat': '22 %' }])
       const back = page.getByRole('link', { name: '← Вернуться к тендеру № 857' })
       await back.click()
-      await page.locator('tr.bid-vs-vat', { hasText: 'НДС: 22 %' }).waitFor({ timeout: 60000 })
-      assert.equal(await page.locator('.kp-anketa').count(), 0)
-      assert.equal(await page.locator('tr.bid-vs-vat.is-missing').count(), 0)
+      await page.locator('.kp-line [data-step="anketa"].is-done', { hasText: 'НДС: 22 %' }).waitFor({ timeout: 60000 })
+      assert.equal(await step(page, 'anketa').getByRole('link').count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'ставка НДС не указана — анкета' }).count(), 0)
       // Цена → в т. ч. НДС 22 %: 1000 × 130,5 = 130 500 → НДС 23 532,79.
       const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       await concrete.locator('.bid-money-input').fill('1000')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('tr.bid-vs-vat', { hasText: 'НДС: 22 %' }).filter({ hasText: /23\s532,79/ }).waitFor({ timeout: 10000 })
+      await page.waitForFunction(() => /23\s532,79/.test(document.querySelector('.doc-tree-row.is-parent .bid-sum.is-total')?.title || ''), null, { timeout: 10000 })
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1996,7 +2129,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.ok(mine.height >= 40 && mine.x + mine.width <= 390, `переключатель под палец и в пределах экрана: ${JSON.stringify(mine)}`)
       await openTender(page, 857)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await bidCount(page, 'Материалы', 2).waitFor({ timeout: 60000 })
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       assert.ok(overflow <= 1, `страница шире экрана на ${overflow}px`)
       assert.deepEqual(errors, [])

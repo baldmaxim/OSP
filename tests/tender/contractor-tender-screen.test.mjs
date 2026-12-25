@@ -237,7 +237,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     try {
       await page.locator('.bid-ws').waitFor({ timeout: 60000 })
       assert.equal(await activeTab(page), 'offer')
-      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок нет')
+      assert.equal(await page.locator('.tsc-seg:not([data-seg="bid"])').count(), 0, 'подвкладок нет: переключатель — только у расценки')
       await page.reload()
       await page.locator('.bid-ws').waitFor({ timeout: 60000 })
       assert.equal(await activeTab(page), 'offer')
@@ -296,11 +296,14 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       const kept = page.locator('.tsc-pane[data-kept-tab="offer"]')
       for (let i = 0; i < 3; i++) {
         await tab(page, 'package').click()
+        // Роутер меняет адрес отложенным обновлением (startTransition): выбор вкладки ждём, а не читаем сразу после щелчка.
+        await page.locator('.tsc-tab[data-tab="package"][aria-selected="true"]').waitFor()
         assert.equal(await activeTab(page), 'package')
         assert.equal(await page.locator('.bid-ws').count(), 1, 'в пакете рабочее место остаётся в странице, скрытое')
         assert.equal(await kept.getAttribute('hidden'), '')
         assert.equal(await page.locator('.bid-ws:visible').count(), 0)
         await tab(page, 'offer').click()
+        await page.locator('.tsc-tab[data-tab="offer"][aria-selected="true"]').waitFor()
         assert.equal(await page.locator('.bid-ws').count(), 1, 'ровно один экземпляр — не два')
         assert.equal(await kept.getAttribute('hidden'), null)
       }
@@ -326,7 +329,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       await page.waitForFunction(() => window.__fakeDb.tender_bid_rates.length === 1)
       await tab(page, 'offer').click()
       assert.match((await input.inputValue()).replace(/\s/g, ''), /^7800,50?$/, 'цена на месте (после записи — с копейками)')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
       const saves = await calls(page, 'bid_rates_save')
       assert.equal(saves.length, 1)
       assert.equal(saves[0].rows[0].price, 7800.5)
@@ -343,25 +346,25 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       const input = concreteRow(page).locator('.bid-money-input')
       await input.fill('7800,5')
       await input.press('Enter')
-      const bar = page.locator('.bid-save.is-error')
+      const bar = page.getByRole('alert').filter({ hasText: 'Не сохранено' })
       await bar.waitFor({ timeout: 15000 })
       assert.match(await text(bar), /Не сохранено: 1 — Приём предложений закрыт/)
       await tab(page, 'package').click()
       await tab(page, 'offer').click()
       assert.match((await input.inputValue()).replace(/\s/g, ''), /^7800,50?$/, 'после ухода в пакет и возврата ввод на месте')
-      assert.match(await text(page.locator('.bid-save.is-error')), /Не сохранено: 1/, 'очередь не потеряна')
+      assert.match(await text(bar), /Не сохранено: 1/, 'очередь не потеряна')
       assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_rates.length), 0, 'в базе цены ещё нет')
-      await page.locator('.bid-save.is-error').getByRole('button', { name: 'Повторить' }).click()
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 15000 })
+      await bar.getByRole('button', { name: 'Повторить' }).click()
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 15000 })
       assert.equal((await calls(page, 'bid_rates_save')).length, 2)
       assert.equal(await page.evaluate(() => window.__fakeDb.tender_bid_rates[0].price), 7800.5)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  // Анкета — в «Моей компании» (решение 24.12.2026 № 9): туда ведёт ссылка расценки «Анкета: не заполнено …», обратно —
+  // Анкета — в «Моей компании» (решение 24.12.2026 № 9): туда ведёт ссылка шага «Заполнить анкету» («осталось N полей»), обратно —
   // «Вернуться к тендеру № N»; поля этого тендера — в блоке «Для тендера № N».
-  const anketaLink = (page) => page.locator('.kp-anketa')
+  const anketaLink = (page) => page.locator('.kp-line [data-step="anketa"] a')
   const visitField = (page) => page.locator('textarea#bid-f-f-visit')
   const formRow = (page, label = 'Информация о посещении') => page.locator('.cab-org-form .cab-org-row', { hasText: label })
   const formNote = (page) => page.locator('.cab-org .cab-note.is-warn')
@@ -400,7 +403,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal((await calls(page, 'bid_form_save')).length, 1)
       // Расценка видит записанный ответ: незаполненным осталось одно поле.
       await backToTender(page)
-      await page.getByRole('link', { name: 'Анкета: не заполнено 1 поле — заполнить в «Моей компании»' }).waitFor()
+      await page.locator('.kp-line [data-step="anketa"]').getByRole('link', { name: 'осталось 1 поле' }).waitFor()
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -531,9 +534,9 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
         },
       }))
       await openOffer(page)
-      assert.equal(await text(anketaLink(page)), '! Анкета: не заполнено 3 поля — заполнить в «Моей компании»')
+      assert.equal(await text(anketaLink(page)), 'осталось 3 поля')
       await page.locator('.kp-confirm[title*="анкета — не заполнено 3 поля"]').first().waitFor()
-      assert.equal(await page.locator('.bid-tab', { hasText: 'Анкета' }).count(), 0, 'вкладки «Анкета» в расценке нет')
+      assert.equal(await page.locator('.bid-tools [role="tab"]', { hasText: 'Анкета' }).count(), 0, 'вкладки «Анкета» в расценке нет')
 
       await openAnketa(page)
       const fill = page.getByRole('button', { name: 'Подставить ответы из прошлой анкеты' })

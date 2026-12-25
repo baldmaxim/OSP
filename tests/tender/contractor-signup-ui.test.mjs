@@ -66,15 +66,15 @@ describe('Регистрация подрядчика на сайте: стра�
       await page.locator('.tsc-head').waitFor({ timeout: 60000 })
       assert.match(await page.locator('[data-note="join"]').textContent(), /Файлы тендера откроются после заявки на участие/)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 30000 })
+      await page.locator('.bid-tools [role="tab"]', { hasText: 'Материалы' }).locator('.tender-tab-count', { hasText: / \/ 2$/ }).waitFor({ timeout: 30000 })
       // «Тендерный пакет» учётки с регистрации — свёрнутые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
       // ни РД, ни документов пакета, ни подвкладок.
       await page.locator('.tsc-tab[data-tab="package"]').click()
       await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-files').waitFor()
       assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР паркинга.xlsx'])
-      assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок пакета нет')
-      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.dataset.block)), ['vor', 'docs'])
+      assert.equal(await page.locator('.tsc-seg:not([data-seg="bid"])').count(), 0, 'подвкладок пакета нет')
+      assert.deepEqual(await page.locator('.ctp-blocks .ctp-block').evaluateAll((els) => els.map((e) => e.dataset.block)), ['vor', 'docs'])
       await page.locator('.tsc-tab[data-tab="offer"]').click()
 
       // Файл ВОР — по id, через свой маршрут сервера (ключа и строк s3_documents у этой учётки нет).
@@ -100,8 +100,8 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
-      await page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 10000 })
-      await page.locator('.bid-tab', { hasText: 'Структура КП' }).click()
+      await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
+      await page.locator('.bid-tools [role="tab"]', { hasText: 'Структура КП' }).click()
       await page.locator('.bid-kp-table').waitFor()
 
       // Разобрать ещё не успели — подсказка, а не ошибка.
@@ -144,7 +144,7 @@ describe('Регистрация подрядчика на сайте: стра�
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       // Файл ВОР — в расценке; в «Тендерном пакете» он тоже есть (решение 18.12.2026 отменило «только в расценке» от 11.11.2026).
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 60000 })
-      await page.locator('.bid-tab', { hasText: 'Работы' }).locator('.bid-tab-count', { hasText: '2' }).waitFor({ timeout: 60000 })
+      await page.locator('.bid-tools [role="tab"]', { hasText: 'Работы' }).locator('.tender-tab-count', { hasText: / \/ 2$/ }).waitFor({ timeout: 60000 })
       assert.equal((await page.evaluate(() => window.__bidCalls.filter((c) => c.fn === 'bid_positions'))).length, 1, 'позиции — с сервера')
       assert.deepEqual(await page.evaluate(() => (window.__fakeFileRequests || []).filter((k) => k.endsWith('vor.xlsx'))), [], 'книгу ВОР не скачивали')
       assert.deepEqual(errors, [])
