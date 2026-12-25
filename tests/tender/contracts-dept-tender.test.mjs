@@ -219,7 +219,7 @@ describe('Договоры и ДС: ОС и ГО, тендер', { skip: !launch
       const parent = rowOf(page, 2)
       await parent.waitFor({ timeout: 60000 })
       await page.locator('.contracts-table tr.contract-expanded-row').first().waitFor()
-      assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').innerText().then((t) => t.replace('×', '').trim()), 'ДС ID 3')
+      assert.equal(await page.locator('.cr-toolbar .cr-focus-chip').innerText().then((t) => t.replace('×', '').trim()), 'ДС ID 2.3.26')
       assert.equal(await rowCount(page), 1, 'строка — договор этого ДС; «2» поиском нашёл бы все «N/26»')
       assert.match(await parent.getAttribute('class'), /\bis-expanded\b/, 'договор с ДС раскрыт')
       assert.match(await page.locator('.contracts-table tr.contract-expanded-row').first().innerText(), /3\/26/)

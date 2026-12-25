@@ -70,9 +70,10 @@ export const UPLOAD_STEP_TEXT = Object.freeze({
   link: 'Привязка к договору',
 })
 
+// idLabel — ID документа для человека (у ДС — 131.1); нет его — сквозной.
 // Итог загрузки для окна: { title, warning, linked, attention }. attention — жёлтая плашка (противоречие или ссылку сменил другой).
-export function uploadOutcome(result, { displayId = null } = {}) {
-  const id = result?.contract?.displayId ?? displayId
+export function uploadOutcome(result, { displayId = null, idLabel = null } = {}) {
+  const id = idLabel || (result?.contract?.displayId ?? displayId)
   if (result?.status === 'uploaded_not_linked') {
     return { title: 'Файл загружен, но ссылка договора за это время изменилась — не привязан', warning: null, linked: false, attention: true }
   }

@@ -52,6 +52,7 @@ const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
 
 export default function DocCheckFiles({
   requestId, canEdit, note = null, onChange, postedChatIds = NO_POSTED, canViewContracts = false, signalUpload = null, onSignalUploaded,
+  contractIdLabel = null, // ID документа реестра для человека (у ДС — 131.1); null — сквозной из signalUpload
 }) {
   const [docs, setDocs] = useState([])
   const [state, setState] = useState('loading') // loading | ready | error
@@ -320,6 +321,7 @@ export default function DocCheckFiles({
             requestId={requestId}
             doc={exporting}
             context={signalCtx}
+            idLabel={contractIdLabel}
             canViewContracts={canViewContracts}
             returnFocus={() => exportOpener.current}
             onUploaded={uploaded}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { db } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
-import { DS_TYPE_LABEL, NO_RESPONSIBLE, STATUS_LABEL, dcResponsibleOf } from '../../utils/dcRequestOptions'
+import { DS_TYPE_LABEL, NO_RESPONSIBLE, STATUS_LABEL, dcResponsibleResolver } from '../../utils/dcRequestOptions'
 import { isMissingColumnError } from '../../utils/dcRequestAmounts'
 import { KP_GRANULARITY, formatDuration, periodStarts } from '../../utils/kpStats'
 import {
@@ -179,6 +179,7 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
 
   useEffect(() => { load() }, [load])
 
+  const responsibleOf = useMemo(() => dcResponsibleResolver(rows), [rows])
   // Списки фильтров — из самих заявок (только то, что встречается).
   const options = useMemo(() => {
     const objects = new Map()
@@ -189,7 +190,7 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
     for (const r of rows) {
       if (r.deleted_at) continue
       if (r.object_id) objects.set(r.object_id, r.objects?.name || 'Объект')
-      const resp = dcResponsibleOf(r)
+      const resp = responsibleOf(r)
       if (resp.key !== NO_RESPONSIBLE) people.set(resp.key, resp.name)
       else unassigned = true
       if (r.ds_type) types.add(r.ds_type)
@@ -202,7 +203,7 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
       types: [...[...types].map(t => ({ id: t, name: DS_TYPE_LABEL[t] || t })), ...(noType ? [{ id: '_none', name: 'Не указан' }] : [])],
       depts: DEPTS.filter(d => rows.some(r => r.objects?.status === d.value)),
     }
-  }, [rows])
+  }, [rows, responsibleOf])
 
   const filtered = useMemo(
     () => filterDcRequests(rows, { dept, objectId, respId, dsType }),
@@ -210,7 +211,7 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
   const completed = useMemo(() => completionTimes(events), [events])
   // «Сейчас» фиксируется вместе с загрузкой: числа не меняются сами, пока страница открыта.
   const now = useMemo(() => loadedAt || new Date(), [loadedAt])
-  const s = useMemo(() => computeDcStats(filtered, completed, now), [filtered, completed, now])
+  const s = useMemo(() => computeDcStats(filtered, completed, now, responsibleOf), [filtered, completed, now, responsibleOf])
   const dynamics = useMemo(() => buildDcDynamics(filtered, completed, granularity, now), [filtered, completed, granularity, now])
   const starts = periodStarts(now)
 

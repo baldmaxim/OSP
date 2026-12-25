@@ -293,7 +293,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
 
       modal = await openCard(page, 'dcr-1')
       await modal.locator('.dc-detail-registry').waitFor()
-      assert.match(await modal.locator('.dc-detail-registry').innerText(), /ДС · ID 2081 · в «Удалённых»/)
+      assert.match(await modal.locator('.dc-detail-registry').innerText(), /ДС · ID 2080\.1 · в «Удалённых»/)
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
 

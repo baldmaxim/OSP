@@ -42,6 +42,7 @@ import {
 import { useRole } from '../../contexts/RoleContext'
 import { Link } from 'react-router-dom'
 import { CONTRACTS_REGISTRY_PATH } from '../../utils/contractsHub'
+import { docIdText } from '../../utils/contractDocId'
 
 // Карточка заявки: две вкладки — «Общая» и «История» (11.11.2026, решение пользователя: шагов нет, «Документы» и «Обсуждение» —
 // не вкладки, а части «Общей»).
@@ -195,14 +196,19 @@ export default function DocCheckDetailModal({
     if (!canSeeRegistry) return undefined
     let cancelled = false
     db.from('contracts')
-      .select('id, display_id, record_type, deleted_at')
+      .select('id, display_id, record_type, deleted_at, contract_number, root_contract_id')
       .eq('doc_check_request_id', request.id)
       .limit(1)
       .then(({ data, error }) => {
         if (cancelled) return
         // Нет колонки (миграции 20270225 нет) или сбой — строки «Реестр» просто нет.
         if (error) { console.warn('Не удалось узнать документ реестра заявки:', error.message); return }
-        setRegistryDoc(data?.[0] || null)
+        const doc = data?.[0] || null
+        if (!doc || doc.record_type === 'dp' || !doc.root_contract_id) { setRegistryDoc(doc); return }
+        // ID ДС — с ID его договора (131.1); договор не прочитался — прежний сквозной.
+        db.from('contracts').select('display_id').eq('id', doc.root_contract_id).limit(1).then(
+          ({ data: roots }) => { if (!cancelled) setRegistryDoc({ ...doc, root_display_id: roots?.[0]?.display_id ?? null }) },
+          () => { if (!cancelled) setRegistryDoc(doc) })
       })
     return () => { cancelled = true }
   }, [canSeeRegistry, request.id, request.doc_type, request.object_id, request.counterparty_id, request.doc_number, request.deleted_at, refreshKey])
@@ -358,7 +364,7 @@ export default function DocCheckDetailModal({
                             <IconLink size={14} />Открыть в реестре
                           </Link>
                           <span className="dc-detail-registry-id">
-                            {registryDoc.record_type === 'dp' ? 'договор' : 'ДС'} · ID {registryDoc.display_id}
+                            {registryDoc.record_type === 'dp' ? 'договор' : 'ДС'} · ID {docIdText(registryDoc, registryDoc.root_display_id)}
                             {registryDoc.deleted_at ? ' · в «Удалённых»' : ''}
                           </span>
                         </Row>
@@ -382,6 +388,7 @@ export default function DocCheckDetailModal({
                       postedChatIds={postedIds}
                       canViewContracts={canSeeRegistry}
                       signalUpload={signalUpload}
+                      contractIdLabel={registryDoc && registryDoc.id === signalUpload?.contract?.id ? docIdText(registryDoc, registryDoc.root_display_id) : null}
                       onSignalUploaded={setSignalUpload}
                     />
                   </Box>

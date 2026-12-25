@@ -14,7 +14,7 @@ import './SignalUploadDialog.css'
 
 // «Экспорт в Signal»: файл заявки на проверку ДП/ДС загружается в Signal и сразу привязывается к договору заявки (план загрузки,
 // К-12). Окно — в <body>, выше окна заявки (.srd-overlay), на телефоне — на весь экран, кнопки 40px; стили srd- (SignalReviewDialog.css).
-//   <SignalUploadDialog requestId doc context canViewContracts onClose onUploaded [returnFocus] />
+//   <SignalUploadDialog requestId doc context canViewContracts onClose onUploaded [idLabel] [returnFocus] />
 // context — ответ GET /api/signal/requests/:id/upload (договор, текущая ссылка, дата данных); окно заявки читает его один раз.
 // Папку выбирают «как в проводнике» (SignalExplorer: крошки, дерево папок, содержимое папки со списком файлов из снимка; файл выбрать нельзя),
 // предвыбора нет: папка назначения — та, в которую вошли. «Новая папка» добавляет звено черновой цепочки внутри неё (до пяти), «✕» убирает
@@ -24,7 +24,7 @@ import './SignalUploadDialog.css'
 // ключ (сервер не создаст второй файл), изменили папку, цепочку или имя — новый ключ; «Данные изменились» — окно перечитывает
 // контекст и следующая попытка идёт с новым ключом. Итог — текст и ↗ на файл; противоречие с договором (Р-9) — предупреждение;
 // «Открыть в реестре» — только при праве смотреть «Договоры». Права проверяет сервер.
-export default function SignalUploadDialog({ requestId, doc, context, canViewContracts = false, onClose, onUploaded, returnFocus = null }) {
+export default function SignalUploadDialog({ requestId, doc, context, idLabel = null, canViewContracts = false, onClose, onUploaded, returnFocus = null }) {
   const titleId = useId()
   const titleRef = useRef(null)
   const modalRef = useRef(null)
@@ -157,7 +157,7 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
     }
   }
 
-  const outcome = result ? uploadOutcome(result, { displayId: ctx?.contract?.displayId }) : null
+  const outcome = result ? uploadOutcome(result, { displayId: ctx?.contract?.displayId, idLabel }) : null
   const displayId = ctx?.contract?.displayId
   const linkChoice = ctx?.linkChoice === true
   const linking = !linkChoice || linkWanted
@@ -181,12 +181,12 @@ export default function SignalUploadDialog({ requestId, doc, context, canViewCon
       <div className="srd-up-file">
         <span className="srd-k">Файл</span>
         <span className="srd-v srd-up-name" title={doc?.file_name}>{doc?.file_name}</span>
-        {displayId != null && <span className="srd-muted">· договор ID {displayId}</span>}
+        {displayId != null && <span className="srd-muted">· договор ID {idLabel || displayId}</span>}
       </div>
       {linkChoice && !result && (
         <label className="srd-up-choice">
           <input type="checkbox" checked={linkWanted} disabled={busy} onChange={(e) => { setLinkWanted(e.target.checked); setFailure(null) }} />
-          <span>Привязать к договору{displayId != null ? ` ID ${displayId}` : ''} — {current ? 'заменить ссылку Signal' : 'записать ссылку Signal'}</span>
+          <span>Привязать к договору{displayId != null ? ` ID ${idLabel || displayId}` : ''} — {current ? 'заменить ссылку Signal' : 'записать ссылку Signal'}</span>
         </label>
       )}
       {current && !result && linking && (

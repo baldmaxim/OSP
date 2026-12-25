@@ -37,7 +37,7 @@ import {
   NO_SUBMISSION_RESP, contactRepresentatives, costIncreaseEmployees, hasSubmissionRespColumns, isCostIncreaseRole,
   matchPersonOption, responsibleContacts, submissionRespKey,
   STO_STATUS_CLASS, STO_STATUS_LABEL, STO_STATUS_OPTIONS, hasStoColumns, isOspEngineer, isStoRole, personKey, stoStatusOf,
-  LEGACY_RESPONSIBLE_PREFIX, NO_RESPONSIBLE, cleanPersonName, dcResponsibleOf, hasResponsibleUserColumns,
+  LEGACY_RESPONSIBLE_PREFIX, NO_RESPONSIBLE, cleanPersonName, dcResponsibleOf, dcResponsibleResolver, hasResponsibleUserColumns,
 } from '../utils/dcRequestOptions'
 import { fetchStoEmployees } from '../services/stoEmployees'
 import { useResponsibleCandidates } from '../hooks/useResponsibleCandidates'
@@ -719,7 +719,7 @@ function SubStatusChosen({ value, onChange }) {
 // Фильтр по ответственному заявки. Ответственный показан в столбце «Объект» — на компьютере (inHeader) фильтр там же, в
 // заголовке (24.12.2026, просьба пользователя): значок человека рядом с названием, выбранное — строкой под ним с крестиком.
 // Название «Объект» — просто текст: фильтр по объекту — в панели. На телефоне шапки нет — фильтр в панели. value — ключи
-// dcResponsibleOf и NO_RESPONSIBLE («Не назначен»); пусто — фильтр не применён.
+// dcResponsibleResolver и NO_RESPONSIBLE («Не назначен»); пусто — фильтр не применён.
 function RespFilter({ value, onChange, options, inHeader = false }) {
   const active = value.length > 0
   const names = value.map(v => options.find(o => o.value === v)?.name).filter(Boolean)
@@ -1865,7 +1865,7 @@ function DcRequestsPage() {
     return { responsible_user_id: userId, responsible_name: name || null, responsible_contact_id: contactIdByName.get(personKey(name)) || null }
   }
   const responsibleValue = (req) => {
-    const key = dcResponsibleOf(req).key
+    const key = responsibleOf(req).key
     return key === NO_RESPONSIBLE ? '' : key
   }
   const saveResponsibleUser = async (req, value) => {
@@ -2202,6 +2202,19 @@ function DcRequestsPage() {
     return SUBMISSION_OPTIONS.map(o => ({ value: o.value, label: `${o.label} (${counts.get(o.value) || 0})` }))
   })()
 
+  // Инженер ОСП — по ФИО: у человека бывает несколько строк справочника (по объекту), должность хоть в одной.
+  const ospEngineerNames = useMemo(() => new Set(contacts.filter(isOspEngineer).map(c => personKey(c.full_name))), [contacts])
+  // Ответственный — пользователь портала (миграция 20270313): список — настройка /admin → «Ответственные»; без функции
+  // (аварийный откат) — прежнее правило: «Инженер ОСП» по ФИО среди пользователей. Назначенный раньше и не входящий в список —
+  // в строке своей заявки с пометкой (respOptionsFor).
+  const respStaff = useMemo(() => {
+    if (!respUserEnabled) return []
+    if (!respCandidates.missing) return respCandidates.list
+    return employees.filter(e => ospEngineerNames.has(personKey(e.display_name || e.full_name)))
+  }, [respUserEnabled, respCandidates, employees, ospEngineerNames])
+  // Один человек — один ключ, даже если часть заявок осталась на прежнем контакте (dcResponsibleResolver).
+  const responsibleOf = useMemo(() => dcResponsibleResolver(requests, respStaff), [requests, respStaff])
+
   // Фильтр ответственных: «Не назначен» — первым, дальше только те, кто реально назначен хотя бы на одну заявку
   // (пользователь или прежний контакт); число — заявок вкладки без этого фильтра.
   // Сохранённый в браузере выбор, которого больше нет (до 20270313 там были id контактов), не применяется.
@@ -2209,14 +2222,14 @@ function DcRequestsPage() {
     const byKey = new Map()
     const counts = new Map()
     for (const r of requests) {
-      const resp = dcResponsibleOf(r)
+      const resp = responsibleOf(r)
       if (resp.key !== NO_RESPONSIBLE && !byKey.has(resp.key)) byKey.set(resp.key, resp.name)
       if (isDeletedTab ? r.deleted_at != null : r.deleted_at == null) counts.set(resp.key, (counts.get(resp.key) || 0) + 1)
     }
     const people = [...byKey].sort((a, b) => a[1].localeCompare(b[1], 'ru'))
     return [[NO_RESPONSIBLE, 'Не назначен'], ...people]
       .map(([value, name]) => ({ value, name, label: `${name} (${counts.get(value) || 0})` }))
-  }, [requests, isDeletedTab])
+  }, [requests, isDeletedTab, responsibleOf])
   const respFilterKeys = new Set(responsibleFilterOptions.map(o => o.value))
   const activeRespFilter = filterResponsibleIds.filter(k => respFilterKeys.has(k))
 
@@ -2231,7 +2244,7 @@ function DcRequestsPage() {
     .filter(r => filterStatuses.length === 0 || filterStatuses.includes(r.status || 'in_work'))
     .filter(r => filterObjectIds.length === 0 || filterObjectIds.includes(r.object_id))
     .filter(r => filterCounterpartyIds.length === 0 || filterCounterpartyIds.includes(r.counterparty_id))
-    .filter(r => activeRespFilter.length === 0 || activeRespFilter.includes(dcResponsibleOf(r).key))
+    .filter(r => activeRespFilter.length === 0 || activeRespFilter.includes(responsibleOf(r).key))
     .filter(r => !divisionFilterOn || filterDivisions.includes(r.division || NO_VOR_DIVISION))
     .filter(r => !subRespFilterOn || filterSubResps.includes(submissionRespKey(r)))
     .filter(r => !subCheckFilterOn || filterSubChecks.includes(submissionOf(r)))
@@ -2262,8 +2275,6 @@ function DcRequestsPage() {
   // (по записи на каждый объект). В UI показываем по одной строке на ФИО.
   const dedupedContacts = useMemo(() => responsibleContacts(contacts), [contacts])
   const contactRepById = useMemo(() => contactRepresentatives(contacts), [contacts])
-  // Инженер ОСП — по ФИО: у человека бывает несколько строк справочника (по объекту), должность хоть в одной.
-  const ospEngineerNames = useMemo(() => new Set(contacts.filter(isOspEngineer).map(c => personKey(c.full_name))), [contacts])
   // Один список на все строки реестра и форму заявки. Выбрать можно только инженеров ОСП — как ответственного тендера
   // (03.12.2026: «лишних людей» в списке не было нужно); назначенный раньше другой сотрудник виден в строке по ФИО.
   const responsibleOptions = useMemo(() => [
@@ -2271,20 +2282,12 @@ function DcRequestsPage() {
     ...dedupedContacts.filter(c => ospEngineerNames.has(personKey(c.full_name))).map(c => ({ value: c.id, label: c.full_name })),
   ], [dedupedContacts, ospEngineerNames])
 
-  // Ответственный — пользователь портала (миграция 20270313): список — настройка /admin → «Ответственные»; без функции
-  // (аварийный откат) — прежнее правило: «Инженер ОСП» по ФИО среди пользователей. Назначенный раньше и не входящий в список —
-  // в строке своей заявки с пометкой (respOptionsFor).
-  const respStaff = useMemo(() => {
-    if (!respUserEnabled) return []
-    if (!respCandidates.missing) return respCandidates.list
-    return employees.filter(e => ospEngineerNames.has(personKey(e.display_name || e.full_name)))
-  }, [respUserEnabled, respCandidates, employees, ospEngineerNames])
   const respUserOptions = useMemo(() => [
     { value: '', label: 'Не назначен' },
     ...respStaff.map(e => ({ value: e.user_id, label: cleanPersonName(e.display_name) })),
   ], [respStaff])
   const respOptionsFor = (req) => {
-    const cur = dcResponsibleOf(req)
+    const cur = responsibleOf(req)
     if (cur.key === NO_RESPONSIBLE || respStaff.some(e => e.user_id === cur.key)) return respUserOptions
     return [...respUserOptions, { value: cur.key, label: cur.name, away: true, legacy: cur.legacy }]
   }
@@ -2334,7 +2337,7 @@ function DcRequestsPage() {
         'Заключение по проверке': req.check_result_notes || '',
         'Проверил': req.checked_by_name || '',
         'Дата проверки': formatShortDate(req.checked_at),
-        'Ответственный': dcResponsibleOf(req).name,
+        'Ответственный': responsibleOf(req).name,
         ...(stoEnabled ? {
           'Статус СТО': STO_STATUS_LABEL[stoStatusOf(req)] || '',
           'Ответственный СТО': req.sto_name || '',
@@ -2624,7 +2627,7 @@ function DcRequestsPage() {
                 >+ Итог проверки</button>
               ) : null}
               <DcResponsiblePicker
-                name={dcResponsibleOf(req).name}
+                name={responsibleOf(req).name}
                 value={respUserEnabled ? responsibleValue(req) : (contactRepById[req.responsible_contact_id] || req.responsible_contact_id || '')}
                 options={respUserEnabled ? respOptionsFor(req) : responsibleOptions}
                 canEdit={canEditDc && !isDeletedTab}
@@ -3264,7 +3267,7 @@ function DcRequestsPage() {
                     </div>
                     <div className="mcard-row">
                       <span className="mcard-label">Ответственный</span>
-                      <span className="mcard-value">{dcResponsibleOf(req).name || '—'}</span>
+                      <span className="mcard-value">{responsibleOf(req).name || '—'}</span>
                     </div>
                     <div className="mcard-row">
                       <span className="mcard-label">Ориент. срок</span>

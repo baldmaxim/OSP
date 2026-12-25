@@ -31,6 +31,7 @@ import {
   shouldRestoreView, sortableKeys, writeRegistryView,
 } from '../utils/contractRegistryView'
 import { matchNotice, softWarningText } from '../utils/signalReview'
+import { amendmentTargets, docIdLabel, docIdSearchText, docIdText, findAmendmentTargets, labelDocIds, resolveDocId } from '../utils/contractDocId'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../utils/contractTender'
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
@@ -794,6 +795,8 @@ function ContractRegistry() {
   // реестру (актуальная сумма, счётчик ДС), и форме (наследование условий).
   // Считаем по ЖИВЫМ документам — удалённый ДС на условия не влияет.
   const docIndex = useMemo(() => buildDocIndex(contracts.filter(c => !c.deleted_at)), [contracts])
+  // ID для показа (131, у ДС — 131.1) — по всему реестру вместе с «Удалёнными»: у удалённого ДС он такого же вида.
+  const idIndex = useMemo(() => buildDocIndex(contracts), [contracts])
   // Одно число «Сумма» строк верхнего уровня (договор; ДС без договора своей строкой) — действующая сумма ДП: id → сумма. Один
   // расчёт на строку, карточку телефона и сортировку по столбцу (в компараторе не пересчитывается). Строка ДС в раскрытом списке под
   // договором показывает собственную сумму документа (effectiveDocumentAmount).
@@ -864,12 +867,13 @@ function ContractRegistry() {
       const found = list.some(ds => [
         ds.contract_number,
         ds.display_id != null ? String(ds.display_id) : '',
+        docIdSearchText(ds, idIndex, q),
         ds.work_name,
       ].filter(Boolean).join(' ').toLowerCase().includes(q))
       if (found) hits.add(rootId)
     }
     return hits
-  }, [searchText])
+  }, [searchText, idIndex])
   const dsSearchHits = useMemo(() => searchHitsOf(tabView), [searchHitsOf, tabView])
 
   // Раскрытые договоры: найденные поиском по их ДС и договоры, показанные ради своих ДС, раскрыты сразу, щелчок по строке или «ДС: N»
@@ -915,6 +919,7 @@ function ContractRegistry() {
         c.tenders?.public_tender_number != null ? `тендер ${c.tenders.public_tender_number}` : '',
         c.contract_number,
         c.display_id != null ? String(c.display_id) : '',
+        docIdSearchText(c, idIndex, q),
         root && root.id !== c.id ? root.contract_number : '',
         root && root.id !== c.id && root.display_id != null ? String(root.display_id) : '',
         c.notes,
@@ -923,7 +928,7 @@ function ContractRegistry() {
       if (!hay.includes(q) && !hits.has(c.id)) return false
     }
     return true
-  }, [filterObjectIds, filterLawyerId, focusDoc, searchText, employees, docIndex])
+  }, [filterObjectIds, filterLawyerId, focusDoc, searchText, employees, docIndex, idIndex])
 
   const filteredBeforeCounterparty = useMemo(
     () => tabContracts.filter(c => rowPassesFilters(c, dsSearchHits)),
@@ -1099,7 +1104,8 @@ function ContractRegistry() {
     const raw = (searchParams.get('id') || '').trim()
     if (!raw || !contractsLoaded) return
     setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('id'); return next }, { replace: true })
-    const doc = contracts.find(c => String(c.display_id) === raw)
+    // Ссылки портала несут сквозной ID; набранный руками вид 131.1 тоже понимаем.
+    const { doc } = resolveDocId(raw, idIndex)
     if (!doc) {
       alert(`Документ ID ${raw} в реестре не найден: он удалён насовсем или относится не к вашим объектам.`)
       return
@@ -1114,7 +1120,7 @@ function ContractRegistry() {
     // Вкладка — по самому документу: удалённый — «Удаленные», остальные — все статусы.
     setActiveTab(doc.deleted_at ? 'deleted' : 'all')
     const dsId = row.id === doc.id ? null : doc.id
-    setFocusDoc({ id: row.id, dsId, label: `${isDs ? 'ДС' : 'Договор'} ID ${doc.display_id}` })
+    setFocusDoc({ id: row.id, dsId, label: `${isDs ? 'ДС' : 'Договор'} ID ${docIdLabel(doc, idIndex)}` })
     setPage(1)
     setOpenTarget({ rowId: row.id, dsId })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1187,10 +1193,11 @@ function ContractRegistry() {
   // «Создать ДС» из строки реестра или из карточки: тип по умолчанию — изменение
   // ВОР, родителя подбираем по правилам (вершина ветки), объект и стороны берём
   // из основного договора.
-  const handleAddAmendment = (target, type = DOC_TYPE.CHANGE) => {
+  // own — уже набранные в этой форме № и дата ДС: смена изменяемого документа их не стирает.
+  const handleAddAmendment = (target, type = DOC_TYPE.CHANGE, own = null) => {
     ensureFormRefs()
     const plan = planAmendment(type, target, docIndex)
-    if (!plan.ok) { alert(plan.reason); return }
+    if (!plan.ok) { alert(labelDocIds(plan.reason, docIndex)); return }
     const parent = plan.parent
     const root = docIndex.byId.get(parent.root_contract_id) || parent
     const snapshot = inheritedSnapshot(type, parent)
@@ -1209,6 +1216,7 @@ function ContractRegistry() {
       // Юрист договора — если он действующий юрист ОСП (заблокированного база назначить не даст).
       responsible_user_id: shownLawyerId(root, employees),
       status: 'new_request',
+      ...own,
     })
     setFormCounterpartyIds(contractParties(root).map(p => p.id))
     setCounterpartySearch('')
@@ -1243,9 +1251,9 @@ function ContractRegistry() {
       }
       if (!editingContract) {
         const plan = planAmendment(formData.record_type, amendmentTarget || parentDoc, docIndex)
-        if (!plan.ok) { alert(plan.reason); return }
+        if (!plan.ok) { alert(labelDocIds(plan.reason, docIndex)); return }
         if (plan.parent.id !== parentDoc.id) {
-          alert(`Ветка уже изменена: новое соглашение создаётся к документу ID ${plan.parent.display_id}`)
+          alert(`Ветка уже изменена: новое соглашение создаётся к документу ID ${docIdLabel(plan.parent, docIndex)}`)
           return
         }
       }
@@ -1385,6 +1393,8 @@ function ContractRegistry() {
         }
       }
 
+      const savedRoot = parentDoc ? docIndex.byId.get(parentDoc.root_contract_id) || parentDoc : null
+      const savedLabel = docIdText({ ...payload, display_id: savedDisplayId }, savedRoot?.display_id)
       setShowModal(false)
       setEditingContract(null)
       setAmendmentTarget(null)
@@ -1395,7 +1405,7 @@ function ContractRegistry() {
       setFormAttachments(new Set())
       fetchContracts()
       // Сверка с Signal по снимку — после сохранения, не дожидаясь ответа и не задерживая форму (Р8).
-      checkSignalAfterSave(contractId, `Документ сохранён${savedDisplayId != null ? ` (ID ${savedDisplayId})` : ''}`)
+      checkSignalAfterSave(contractId, `Документ сохранён${savedDisplayId != null ? ` (ID ${savedLabel})` : ''}`)
     } catch (error) {
       if (!isDsForm && isSchemeNumberTaken(error) && parseContractNumber(formData.contract_number)) {
         // Номер по схеме не повторяется (уникальность в базе) — называем, у какого договора он уже есть.
@@ -1408,7 +1418,7 @@ function ContractRegistry() {
         return
       }
       console.error('Ошибка сохранения договора:', error.message)
-      alert(contractLawyerSaveError(error))
+      alert(labelDocIds(contractLawyerSaveError(error), idIndex))
     }
   }
 
@@ -1475,7 +1485,7 @@ function ContractRegistry() {
       fetchContracts()
     } catch (error) {
       console.error('Ошибка удаления договора:', error.message)
-      alert('Ошибка удаления: ' + error.message)
+      alert('Ошибка удаления: ' + labelDocIds(error.message, idIndex))
     }
   }
 
@@ -1491,7 +1501,7 @@ function ContractRegistry() {
       fetchContracts()
     } catch (error) {
       console.error('Ошибка восстановления договора:', error.message)
-      alert('Ошибка: ' + error.message)
+      alert('Ошибка: ' + labelDocIds(error.message, idIndex))
     }
   }
 
@@ -1529,7 +1539,7 @@ function ContractRegistry() {
       fetchContracts()
     } catch (error) {
       console.error('Ошибка безвозвратного удаления:', error.message)
-      alert('Ошибка удаления: ' + error.message)
+      alert('Ошибка удаления: ' + labelDocIds(error.message, idIndex))
     }
   }
 
@@ -1581,7 +1591,7 @@ function ContractRegistry() {
       actorName: userProfile?.full_name,
     })
     if (!res.ok) {
-      alert(res.message)
+      alert(labelDocIds(res.message, idIndex))
       return
     }
     fetchContracts()
@@ -1604,7 +1614,7 @@ function ContractRegistry() {
       onSaved: (value) => setContracts(prev => prev.map(c => c.id === contractId ? { ...c, [field]: value } : c)),
     })
     if (!res.ok) {
-      alert(res.message)
+      alert(labelDocIds(res.message, idIndex))
       return false
     }
     return true
@@ -1716,6 +1726,26 @@ function ContractRegistry() {
   const fieldGroupCls = (field, extra = '') =>
     `form-group${extra ? ` ${extra}` : ''}${changedSet.has(field) ? ' is-ds-changed' : ''}`
 
+  // Изменяемый документ выбирают в форме нового ДС (24.12.2026): «Добавить договор» → тип ДС открывает её без документа.
+  const canPickParent = showModal && isDsForm && !editingContract
+  const parentOptions = useMemo(
+    () => (canPickParent
+      ? amendmentTargets({
+        docs: contracts,
+        index: docIndex,
+        type: formData.record_type,
+        plan: (doc) => planAmendment(formData.record_type, doc, docIndex),
+        objectId: formData.object_id,
+        partyNames: (doc) => contractParties(doc).map(p => p.name),
+      })
+      : []),
+    [canPickParent, contracts, docIndex, formData.record_type, formData.object_id])
+  const handleParentPick = (id) => {
+    const target = docIndex.byId.get(id)
+    if (!target) return
+    handleAddAmendment(target, formData.record_type, { contract_number: formData.contract_number, contract_date: formData.contract_date })
+  }
+
   // Смена типа в форме нового документа: родитель и наследование зависят от типа.
   const handleTypeChange = (e) => {
     const type = e.target.value
@@ -1726,7 +1756,12 @@ function ContractRegistry() {
       return
     }
     const target = amendmentTarget || formParentDoc
-    if (!target) { setFormData(prev => ({ ...prev, record_type: type })); return }
+    if (!target) {
+      // Номер, подставленный по схеме договоров, ДС не нужен; вернут тип «Договор» — форма подставит его снова.
+      const autoNumber = numbering.supported && !numberManual
+      setFormData(prev => ({ ...prev, record_type: type, ...(autoNumber && !isDsForm ? { contract_number: '' } : {}) }))
+      return
+    }
     handleAddAmendment(target, type)
   }
 
@@ -1766,7 +1801,7 @@ function ContractRegistry() {
     const parentDoc = ds.parent_contract_id ? docIndex.byId.get(ds.parent_contract_id) : null
     const opt = statusOption(ds.status || 'new_request')
     const amount = formatMoney(effectiveDocumentAmount(ds), ds.currency)
-    const hit = focusDoc?.dsId === ds.id || (!!q && [ds.contract_number, ds.display_id != null ? String(ds.display_id) : '', ds.work_name]
+    const hit = focusDoc?.dsId === ds.id || (!!q && [ds.contract_number, ds.display_id != null ? String(ds.display_id) : '', docIdSearchText(ds, idIndex, q), ds.work_name]
       .filter(Boolean).join(' ').toLowerCase().includes(q))
     const numLabel = ds.contract_number ? `№ ${ds.contract_number}` : ''
     return (
@@ -1783,7 +1818,7 @@ function ContractRegistry() {
             {/* ДС, которое меняет другое ДС, а не сам договор. */}
             {parentDoc && isAmendment(parentDoc) && (
               // ID в таблице не показываем (он в карточке): у изменяемого ДС без номера — дата, нет и её — «без номера»; ID — только в подсказке.
-              <span className="ds-parent-note" title={`Изменяемый документ${parentDoc.display_id != null ? ` (ID ${parentDoc.display_id})` : ''}`}>
+              <span className="ds-parent-note" title={`Изменяемый документ${parentDoc.display_id != null ? ` (ID ${docIdLabel(parentDoc, idIndex)})` : ''}`}>
                 к ДС {parentDoc.contract_number ? `№ ${parentDoc.contract_number}` : formatDateRu(parentDoc.contract_date) ? `от ${formatDateRu(parentDoc.contract_date)}` : 'без номера'}
               </span>
             )}
@@ -2540,24 +2575,51 @@ function ContractRegistry() {
                 {editingContract && editingContract.display_id != null && (
                   <div className="form-group">
                     <label>ID портала</label>
-                    <input type="text" value={editingContract.display_id} readOnly disabled />
-                    <small className="form-hint">Постоянный идентификатор документа. Не изменяется.</small>
+                    <input type="text" value={docIdLabel(editingContract, idIndex)} readOnly disabled />
+                    <small className="form-hint">
+                      {isDsForm
+                        ? `ID договора и № ДС: меняется вместе с номером. Сквозной ID — ${editingContract.display_id}, по нему ДС тоже находится.`
+                        : 'Постоянный идентификатор документа. Не изменяется.'}
+                    </small>
                   </div>
                 )}
 
                 {isDsForm && (
                   <div className="form-group">
                     <label>Изменяемый документ *</label>
+                    {canPickParent ? (
+                      <FilterDropdown
+                        className="contract-object-picker contract-parent-picker"
+                        label=""
+                        value={formData.parent_contract_id}
+                        onChange={handleParentPick}
+                        options={parentOptions}
+                        searchable
+                        searchPlaceholder="ID, №, контрагент, объект…"
+                        filterOptions={findAmendmentTargets}
+                        allLabel={formData.record_type === DOC_TYPE.EXTRA ? 'Выберите договор' : 'Выберите договор или ДС'}
+                        renderOption={(o) => (
+                          <span className="parent-option">
+                            <span className="parent-option-main">{o.label}</span>
+                            {o.about && <span className="parent-option-about">{o.about}</span>}
+                            {o.note && <span className="parent-option-note">{o.note}</span>}
+                          </span>
+                        )}
+                      />
+                    ) : (
                     <input
                       type="text"
                       value={formParentDoc
-                        ? `ID ${formParentDoc.display_id} · ${formParentDoc.contract_number ? `№ ${formParentDoc.contract_number}` : 'без номера'} · ${DOC_TYPE_LABEL[formParentDoc.record_type] || 'Договор'}`
+                        ? `ID ${docIdLabel(formParentDoc, idIndex)} · ${formParentDoc.contract_number ? `№ ${formParentDoc.contract_number}` : 'без номера'} · ${DOC_TYPE_LABEL[formParentDoc.record_type] || 'Договор'}`
                         : 'не выбран'}
                       readOnly
                       disabled
                     />
+                    )}
                     <small className="form-hint">
-                      {formData.record_type === DOC_TYPE.CHANGE
+                      {canPickParent && !formParentDoc
+                        ? 'Объект, стороны и условия подставятся из выбранного документа.'
+                        : formData.record_type === DOC_TYPE.CHANGE
                         ? 'Подставлен последний документ ветки — новое изменение всегда крепится к нему.'
                         : 'ДС на дополнительные работы создаётся к основному договору.'}
                     </small>

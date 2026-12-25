@@ -8,6 +8,7 @@ import {
   getBatchIssues, getBatchItems, getPsdc, listPsdcBatches, saveBytes, setBatchDocuments, setBatchNotes, stagePsdcFile,
 } from '../services/psdc'
 import { buildDocumentMatcher, matchFileName } from '../utils/psdcMatching'
+import { docIdLabel, docIdText, labelDocIds, resolveDocId } from '../utils/contractDocId'
 import { formatDecimal } from '../utils/psdcWorkbook'
 import { DOC_TYPE_SHORT } from '../utils/contractAmendments'
 import { IconDownload, IconFileSpreadsheet, IconUpload } from '../components/icons/BsmIcons'
@@ -35,13 +36,13 @@ const FILTERS = [
   { key: 'applied', label: 'Применено' },
 ]
 
-function describe(item) {
+function describe(item, index) {
   const doc = item.document
   if (item.state === 'applied') return { match: 'Применено', matchCls: 'is-applied' }
   if (!doc) return { match: 'Не сопоставлено', matchCls: 'is-muted', note: item.match_note }
   if (item.conflict) return { match: 'Конфликт: документ назначен нескольким файлам', matchCls: 'is-error' }
   if (item.document_has_applied) return { match: 'ПСДЦ уже существует', matchCls: 'is-warning', note: 'Удалите или замените её в карточке документа' }
-  if (item.lock_reason) return { match: item.lock_reason, matchCls: 'is-warning' }
+  if (item.lock_reason) return { match: labelDocIds(item.lock_reason, index), matchCls: 'is-warning' }
   return { match: METHOD_LABEL[item.match_method] || 'Сопоставлено', matchCls: 'is-ok' }
 }
 
@@ -63,10 +64,10 @@ function documentLabel(doc) {
   if (!doc) return ''
   const number = doc.contract_number ? `№ ${doc.contract_number}` : 'без номера'
   const root = doc.root_display_id ? ` · к договору ID ${doc.root_display_id}${doc.root_contract_number ? ` (№ ${doc.root_contract_number})` : ''}` : ''
-  return `ID ${doc.display_id} · ${number}${root}`
+  return `ID ${docIdText(doc, doc.root_display_id)} · ${number}${root}`
 }
 
-function DocumentPicker({ docs, onPick, onClose }) {
+function DocumentPicker({ docs, index, onPick, onClose }) {
   const [query, setQuery] = useState('')
   const inputRef = useRef(null)
   useEffect(() => { inputRef.current?.focus() }, [])
@@ -75,12 +76,13 @@ function DocumentPicker({ docs, onPick, onClose }) {
     if (!q) return []
     const out = []
     for (const d of docs) {
-      const hay = `${d.display_id} ${d.contract_number || ''} ${d.counterparties?.name || ''}`.toLowerCase()
-      if (String(d.display_id) === q || hay.includes(q)) out.push(d)
-      if (out.length >= 30) break
+      const hay = `${d.display_id} ${docIdLabel(d, index)} ${d.contract_number || ''} ${d.counterparties?.name || ''}`.toLowerCase()
+      if (hay.includes(q)) out.push(d)
     }
-    return out.sort((a, b) => (String(a.display_id) === q ? -1 : String(b.display_id) === q ? 1 : 0))
-  }, [docs, query])
+    // Точный ID — первым: он не должен теряться за пределом списка.
+    const exact = (d) => String(d.display_id) === q || docIdLabel(d, index).toLowerCase() === q
+    return [...out.filter(exact), ...out.filter((d) => !exact(d))].slice(0, 30)
+  }, [docs, index, query])
 
   return (
     <div className="psdc-picker">
@@ -104,7 +106,7 @@ function DocumentPicker({ docs, onPick, onClose }) {
           {results.map((d) => (
             <li key={d.id}>
               <button type="button" onClick={() => onPick(d)}>
-                <span className="mono">ID {d.display_id}</span>
+                <span className="mono">ID {docIdLabel(d, index)}</span>
                 <span className={`ds-type-badge is-${d.record_type}`}>{DOC_TYPE_SHORT[d.record_type]}</span>
                 <span>{d.contract_number ? `№ ${d.contract_number}` : 'без номера'}</span>
                 <span className="psdc-hint">{d.counterparties?.name || ''}</span>
@@ -221,7 +223,7 @@ function PsdcBatchPage() {
     setProgress({ label: 'Сопоставление', done: 0, total: assign.length })
     const results = assign.length ? await setBatchDocuments(assign, (done, total) => setProgress({ label: 'Сопоставление', done, total })) : []
     const failed = results.filter((r) => !r.ok)
-    for (const f of failed) notes.push({ psdc_id: f.psdc_id, note: f.error })
+    for (const f of failed) notes.push({ psdc_id: f.psdc_id, note: labelDocIds(f.error, matcher.index) })
     if (notes.length) await setBatchNotes(notes)
     return { assigned: results.length - failed.length, left: notes.length }
   }
@@ -281,7 +283,7 @@ function PsdcBatchPage() {
     setPicking(null)
     try {
       const [res] = await setBatchDocuments([{ psdc_id: item.id, document_id: documentId, method: 'manual' }])
-      if (!res.ok) setNotice({ kind: 'error', text: `${item.source_filename}: ${res.error}` })
+      if (!res.ok) setNotice({ kind: 'error', text: `${item.source_filename}: ${labelDocIds(res.error, matcher.index)}` })
       await reload()
     } catch (e) {
       setNotice({ kind: 'error', text: e.message })
@@ -299,7 +301,7 @@ function PsdcBatchPage() {
       await reload()
       setNotice({
         kind: failed.length ? 'warning' : 'success',
-        text: `Применено: ${results.length - failed.length}. Не применено: ${failed.length}.${failed.length ? ` Первая причина: ${failed[0].error}` : ''}`,
+        text: `Применено: ${results.length - failed.length}. Не применено: ${failed.length}.${failed.length ? ` Первая причина: ${labelDocIds(failed[0].error, matcher.index)}` : ''}`,
       })
     } catch (e) {
       setNotice({ kind: 'error', text: e.message })
@@ -329,7 +331,7 @@ function PsdcBatchPage() {
 
   // Отдельная таблица «Имя файла | ID документа» на весь пакет. Файлы ПСДЦ не меняются.
   const downloadMappingTable = () => {
-    const rows = [['Имя файла', 'ID документа'], ...items.filter((i) => i.state !== 'applied').map((i) => [i.source_filename, i.document ? i.document.display_id : ''])]
+    const rows = [['Имя файла', 'ID документа'], ...items.filter((i) => i.state !== 'applied').map((i) => [i.source_filename, i.document ? docIdText(i.document, i.document.root_display_id) : ''])]
     const ws = XLSX.utils.aoa_to_sheet(rows)
     ws['!cols'] = [{ wch: 60 }, { wch: 16 }]
     const wb = XLSX.utils.book_new()
@@ -343,7 +345,10 @@ function PsdcBatchPage() {
     if (!file) return
     try {
       const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()), { type: 'array' })
-      const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' })
+      const sheet = wb.Sheets[wb.SheetNames[0]]
+      const aoa = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' })
+      // Те же строки значениями ячеек: ID «131.1» числом и текстом — разное (contractDocId.js).
+      const values = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' })
       const byName = new Map()
       for (const item of items) {
         if (item.state === 'applied') continue
@@ -354,18 +359,19 @@ function PsdcBatchPage() {
       const assign = []
       aoa.slice(1).forEach((row, idx) => {
         const name = String(row[0] || '').trim()
-        const id = String(row[1] || '').trim().replace(/\s/g, '')
+        const id = String(row[1] || '').trim()
+        const { doc, reason } = resolveDocId(values[idx + 1]?.[1] ?? id, matcher.index)
         if (!name || !id) return
         const matches = byName.get(name)
         if (!matches) problems.push(`Строка ${idx + 2}: файла «${name}» нет в пакете`)
         else if (matches.length > 1) problems.push(`Строка ${idx + 2}: в пакете несколько файлов «${name}» — сопоставьте их вручную`)
-        else if (!/^\d+$/.test(id)) problems.push(`Строка ${idx + 2}: некорректный ID документа «${id}»`)
-        else if (String(matches[0].document?.display_id ?? '') !== id) assign.push({ psdc_id: matches[0].id, display_id: id, method: 'table' })
+        else if (!doc) problems.push(`Строка ${idx + 2}: ${reason}`)
+        else if (matches[0].document?.id !== doc.id) assign.push({ psdc_id: matches[0].id, display_id: String(doc.display_id), method: 'table' })
       })
       setProgress({ label: 'Сопоставление по таблице', done: 0, total: assign.length })
       const results = await setBatchDocuments(assign, (done, total) => setProgress({ label: 'Сопоставление по таблице', done, total }))
       const nameById = new Map(items.map((i) => [i.id, i.source_filename]))
-      results.filter((r) => !r.ok).forEach((r) => problems.push(`${nameById.get(r.psdc_id)}: ${r.error}`))
+      results.filter((r) => !r.ok).forEach((r) => problems.push(`${nameById.get(r.psdc_id)}: ${labelDocIds(r.error, matcher.index)}`))
       await reload()
       setNotice({
         kind: problems.length ? 'warning' : 'success',
@@ -543,7 +549,7 @@ function PsdcBatchPage() {
                 {loading && !items.length && <tr><td colSpan={8} className="psdc-hint">Загрузка…</td></tr>}
                 {!loading && !filtered.length && <tr><td colSpan={8} className="psdc-hint">Файлов нет</td></tr>}
                 {pageItems.map((item) => {
-                  const info = describe(item)
+                  const info = describe(item, matcher.index)
                   const editable = canEditContracts && item.state !== 'applied' && !busy
                   return (
                     <Fragment key={item.id}>
@@ -554,7 +560,7 @@ function PsdcBatchPage() {
                         </td>
                         <td className="psdc-batch-doc">
                           {picking === item.id ? (
-                            <DocumentPicker docs={docs} onPick={(d) => mapOne(item, d.id)} onClose={() => setPicking(null)} />
+                            <DocumentPicker docs={docs} index={matcher.index} onPick={(d) => mapOne(item, d.id)} onClose={() => setPicking(null)} />
                           ) : (
                             <>
                               {item.document ? (

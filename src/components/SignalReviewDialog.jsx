@@ -4,6 +4,7 @@ import { db, signal } from '../api'
 import AnchoredPopover from './AnchoredPopover'
 import { useIsPhone } from '../hooks/useMediaQuery'
 import { DOC_TYPE, DOC_TYPES, DOC_TYPE_LABEL } from '../utils/contractAmendments'
+import { docIdText } from '../utils/contractDocId'
 import { contractParties } from '../utils/contractCounterpartyFilter'
 import {
   STATE_LABEL, WARN_STATES, attemptKeys, candidateFlagText, candidateReasonText, isCurrentConfirmable, reasonText, softWarningText,
@@ -47,7 +48,7 @@ const ChipIcon = ({ kind }) => {
   return <Svg><path d="M12 11v6M12 7.5v.01" /></Svg>
 }
 
-function ContractSide({ contract, dsCount }) {
+function ContractSide({ contract, dsCount, rootDisplayId }) {
   if (!contract) return <p className="srd-muted">Загрузка данных договора…</p>
   const parties = contractParties(contract).map((p) => p.name).filter(Boolean)
   const isDp = (contract.record_type || DOC_TYPE.CONTRACT) === DOC_TYPE.CONTRACT
@@ -62,7 +63,7 @@ function ContractSide({ contract, dsCount }) {
       </div>
       {contract.objects?.name && <div className="srd-line">{contract.objects.name}</div>}
       {parties.length > 0 && <div className="srd-line">{parties.join(', ')}</div>}
-      <div className="srd-sub">{kind}{contract.display_id != null ? ` · ID ${contract.display_id}` : ''}</div>
+      <div className="srd-sub">{kind}{contract.display_id != null ? ` · ID ${docIdText(contract, rootDisplayId)}` : ''}</div>
     </div>
   )
 }
@@ -193,13 +194,24 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
     if (contractProp) return undefined
     let cancelled = false
     db.from('contracts')
-      .select('id, display_id, record_type, contract_number, contract_date, objects(name), counterparties(id, name), contract_counterparties(sort_order, counterparties(id, name))')
+      .select('id, display_id, record_type, root_contract_id, contract_number, contract_date, objects(name), counterparties(id, name), contract_counterparties(sort_order, counterparties(id, name))')
       .eq('id', contractId)
       .maybeSingle()
       .then(({ data: row }) => { if (!cancelled && row) setFetchedContract(row) }, () => {})
     return () => { cancelled = true }
   }, [contractId, contractProp])
   const isDp = !!contract && (contract.record_type || DOC_TYPE.CONTRACT) === DOC_TYPE.CONTRACT
+  // ID ДС показывается с ID договора (131.1); договор не прочитался — прежний сквозной ID.
+  const rootId = contract && !isDp ? contract.root_contract_id : null
+  const [rootDisplayId, setRootDisplayId] = useState(null)
+  useEffect(() => {
+    setRootDisplayId(null)
+    if (!rootId) return undefined
+    let cancelled = false
+    db.from('contracts').select('display_id').eq('id', rootId).maybeSingle()
+      .then(({ data: row }) => { if (!cancelled) setRootDisplayId(row?.display_id ?? null) }, () => {})
+    return () => { cancelled = true }
+  }, [rootId])
   useEffect(() => {
     if (!isDp) { setDsCount(0); return undefined }
     let cancelled = false
@@ -378,7 +390,7 @@ export default function SignalReviewDialog({ contractId, contract: contractProp 
           <div className="srd-grid">
             <section className="srd-col" aria-label="Договор">
               <h4 className="srd-cap">Договор</h4>
-              <ContractSide contract={contract} dsCount={dsCount} />
+              <ContractSide contract={contract} dsCount={dsCount} rootDisplayId={rootDisplayId} />
             </section>
             <section className="srd-col" aria-label={targetPicker ? 'Документ в Signal' : 'Папка в Signal'}>
               <h4 className="srd-cap">{targetPicker ? 'Документ в Signal' : 'Папка в Signal'}</h4>

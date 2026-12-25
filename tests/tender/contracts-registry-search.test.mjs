@@ -57,6 +57,7 @@ describe('Договоры и ДС: поиск реестра по ID', { skip: 
 
       assert.deepEqual(await find('7005'), { rows: ['ctr-5'], expanded: [], hits: [] }, 'ID договора — его строка')
       assert.deepEqual(await find('7006'), { rows: ['ctr-5'], expanded: ['ctr-5'], hits: ['ctr-6'] }, 'ID ДС — строка договора, ДС подсвечен')
+      assert.deepEqual(await find('7005.6.26'), { rows: ['ctr-5'], expanded: ['ctr-5'], hits: ['ctr-6'] }, 'ID ДС вида «договор.№ ДС»')
       assert.deepEqual(await find('7901'), { rows: ['ctr-2'], expanded: ['ctr-2'], hits: ['ctr-x1'] }, 'ID ДС на доп. работы')
       assert.deepEqual(await find('7999'), { rows: [], expanded: [], hits: [] }, 'чужой ID — пусто')
       await page.getByText('Нет договоров под выбранные фильтры.').waitFor({ timeout: 5000 })

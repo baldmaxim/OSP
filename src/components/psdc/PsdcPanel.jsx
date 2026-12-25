@@ -45,7 +45,8 @@ function Totals({ psdc, label }) {
   )
 }
 
-function PsdcPanel({ documentId, displayId, onChanged }) {
+// idLabel — ID документа для человека (131.1), labelIds(текст) — он же вместо сквозных ID в сообщениях базы.
+function PsdcPanel({ documentId, displayId, idLabel = null, labelIds = (text) => text, onChanged }) {
   const [state, setState] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -85,7 +86,7 @@ function PsdcPanel({ documentId, displayId, onChanged }) {
       if (out?.notice) setNotice(out.notice)
       else if (success) setNotice({ kind: 'success', text: success })
     } catch (e) {
-      setNotice({ kind: 'error', text: e.message })
+      setNotice({ kind: 'error', text: labelIds(e.message) })
       await load()
     } finally {
       setBusy('')
@@ -114,7 +115,7 @@ function PsdcPanel({ documentId, displayId, onChanged }) {
       ])
       setViewer({ psdcId: psdc.id, rows, compare, onlyChanges: false })
     } catch (e) {
-      setNotice({ kind: 'error', text: e.message })
+      setNotice({ kind: 'error', text: labelIds(e.message) })
     } finally {
       setBusy('')
     }
@@ -191,7 +192,7 @@ function PsdcPanel({ documentId, displayId, onChanged }) {
               <div className="psdc-card-title">Загрузка: {staging.source_filename}</div>
               <div className="psdc-hint">
                 {staging.uploaded_by_name || 'Пользователь'} · {formatDateTime(staging.uploaded_at)}
-                {previous ? ` · предыдущая ПСДЦ ветки: ID ${previous.display_id}, итого ${formatDecimal(previous.total)}` : ''}
+                {previous ? ` · предыдущая ПСДЦ ветки: ${labelIds(`ID ${previous.display_id}`)}, итого ${formatDecimal(previous.total)}` : ''}
               </div>
             </div>
             <div className="psdc-actions">
@@ -254,7 +255,7 @@ function PsdcPanel({ documentId, displayId, onChanged }) {
             </div>
             <div className="psdc-actions">
               <button type="button" className="btn-secondary psdc-btn" disabled={!!busy}
-                onClick={() => run('export', () => exportPsdc(applied, { documentDisplayId: displayId ?? doc.display_id }))}>
+                onClick={() => run('export', () => exportPsdc(applied, { documentDisplayId: /^[\d.]+$/.test(idLabel || '') ? idLabel : displayId ?? doc.display_id }))}>
                 <IconDownload size={15} /> {busy === 'export' ? 'Экспорт…' : 'Экспорт ВОР'}
               </button>
               {canEdit && (

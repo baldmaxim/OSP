@@ -70,8 +70,8 @@ describe('Карточка договора: переходы между док�
 
       // Переход на ДС ctr-6 по дереву ДС: ни сообщения, ни окна сверки; открыта «Информация», шапка — ДС.
       await toDs(page)
-      await page.waitForFunction(() => /ID\s+6/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
-      assert.equal(await idChip(page), 'ID 6')
+      await page.waitForFunction(() => /ID\s+5\.6\.26/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
+      assert.equal(await idChip(page), 'ID 5.6.26')
       assert.equal(await notice.count(), 0, 'сообщение о сверке договора не висит на ДС')
       assert.equal(await page.locator('.srd-modal, .apop').count(), 0)
       assert.equal(await activeTab(page), 'Информация')
@@ -79,7 +79,7 @@ describe('Карточка договора: переходы между док�
 
       // Обратно — «Основной договор»: так же чисто.
       await page.locator('.info-row', { hasText: 'Основной договор' }).locator('a').click()
-      await page.waitForFunction(() => /ID\s+5/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
+      await page.waitForFunction(() => /ID\s+5$/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
       assert.equal(await notice.count(), 0)
       assert.equal(await doc(page, 'ctr-5').then((c) => c.signal_link), 'https://signal.su10.ru/folder/conflict-5', 'ссылка договора — как записали')
       assert.deepEqual(errors, [])
@@ -93,7 +93,7 @@ describe('Карточка договора: переходы между док�
       await pop(page).waitFor()
       await page.keyboard.type('\\\\su10-fs\\Договоры\\не сохранять')
       await toDs(page)
-      await page.waitForFunction(() => /ID\s+6/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
+      await page.waitForFunction(() => /ID\s+5\.6\.26/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
       assert.equal(await pop(page).count(), 0, 'окно путей договора не осталось над ДС')
       assert.equal((await doc(page, 'ctr-5')).folder_path ?? null, null)
       assert.equal((await doc(page, 'ctr-6')).folder_path ?? null, null)
@@ -120,11 +120,11 @@ describe('Карточка договора: переходы между док�
       await page.waitForFunction(() => window.__signal.held.length === 1, null, { timeout: 5000 })
       assert.equal(await page.locator('.srd-notice').count(), 0, 'ответа сверки ещё нет')
       await toDs(page)
-      await page.waitForFunction(() => /ID\s+6/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
+      await page.waitForFunction(() => /ID\s+5\.6\.26/.test(document.querySelector('.cd-header .cd-chip-id')?.textContent || ''))
       await page.evaluate(() => window.__signal.release())
       await page.waitForTimeout(500)
       assert.equal(await page.locator('.srd-notice').count(), 0, 'ответ договора на карточку ДС не лёг')
-      assert.equal(await idChip(page), 'ID 6')
+      assert.equal(await idChip(page), 'ID 5.6.26')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

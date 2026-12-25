@@ -59,7 +59,7 @@ describe('Карточка договора: «Информация»', { skip: 
     return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth
   })
 
-  it('ID — плашкой в шапке и строкой «ID портала»; у ДС свой ID', async () => {
+  it('ID — плашкой в шапке и строкой «ID портала»; у ДС — ID договора и № ДС', async () => {
     const { page, errors, close } = await open()
     try {
       assert.equal((await page.locator('.cd-header .cd-chip-id').innerText()).replace(/\s+/g, ' '), 'ID 5')
@@ -67,7 +67,7 @@ describe('Карточка договора: «Информация»', { skip: 
       assert.equal(await page.locator('.cd-header .cd-chip-id').getAttribute('title'), 'Постоянный ID документа в портале')
       const ds = await open('ctr-6')
       try {
-        assert.equal((await ds.page.locator('.cd-header .cd-chip-id').innerText()).replace(/\s+/g, ' '), 'ID 6')
+        assert.equal((await ds.page.locator('.cd-header .cd-chip-id').innerText()).replace(/\s+/g, ' '), 'ID 5.6.26')
         assert.deepEqual(ds.errors, [])
       } finally { await ds.close() }
       assert.deepEqual(errors, [])

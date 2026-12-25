@@ -10,8 +10,8 @@ import { chromium } from 'playwright'
 import {
   RESPONSIBLE_PICKERS, effectiveCandidates, isMissingResponsibleSchema, pickerSetting,
 } from '../../src/utils/responsiblePickers.js'
-import { NO_RESPONSIBLE, dcResponsibleOf, hasResponsibleUserColumns } from '../../src/utils/dcRequestOptions.js'
-import { filterDcRequests } from '../../src/utils/dcRequestStats.js'
+import { NO_RESPONSIBLE, dcResponsibleOf, dcResponsibleResolver, hasResponsibleUserColumns } from '../../src/utils/dcRequestOptions.js'
+import { computeDcStats, filterDcRequests } from '../../src/utils/dcRequestStats.js'
 import { DC_VIEW_KEY } from '../../src/utils/dcRequestView.js'
 import { startStand, browserLaunchOptions, REPO as ROOT } from './lib/stand.mjs'
 
@@ -75,6 +75,31 @@ describe('Ответственные: расчёт списка и ответс�
     assert.deepEqual(filterDcRequests(reqs, { respId: 'u1' }).map(r => r.id), [1])
     assert.deepEqual(filterDcRequests(reqs, { respId: dcResponsibleOf(reqs[1]).key }).map(r => r.id), [2])
     assert.deepEqual(filterDcRequests(reqs, { respId: NO_RESPONSIBLE }).map(r => r.id), [3])
+  })
+
+  it('пользователь «Имя Отчество Фамилия» и прежний контакт «Фамилия Имя Отчество» — один человек в фильтре; тёзки — нет', () => {
+    const reqs = [
+      { id: 1, responsible_user_id: 'u1', responsible_name: 'Пётр Ильич Семёнов' },
+      { id: 2, responsible_user_id: null, responsible_contact_id: 'c1', responsible: { full_name: 'Семенов Петр  Ильич' } },
+      { id: 3, responsible_user_id: null, responsible_contact_id: 'c2', responsible: { full_name: 'Семенов Иван Ильич' } },
+      { id: 4 },
+    ]
+    const of = dcResponsibleResolver(reqs)
+    assert.deepEqual(reqs.slice(0, 2).map(r => [of(r).key, of(r).name]), [['u1', 'Семенов Петр Ильич'], ['u1', 'Семенов Петр Ильич']])
+    assert.equal(of(reqs[2]).key, dcResponsibleOf(reqs[2]).key)
+    assert.equal(of(reqs[3]).key, NO_RESPONSIBLE)
+    assert.deepEqual(filterDcRequests(reqs, { respId: 'u1' }).map(r => r.id), [1, 2])
+    // Два пользователя с одним ФИО: чей прежний контакт — неизвестно, остаётся отдельно.
+    const twins = [...reqs, { id: 5, responsible_user_id: 'u2', responsible_name: 'Семёнов Пётр Ильич' }]
+    assert.equal(dcResponsibleResolver(twins)(twins[1]).key, dcResponsibleOf(twins[1]).key)
+    // Заявок на пользователе ещё нет — связывает список выбора.
+    assert.equal(dcResponsibleResolver([reqs[1]], [{ user_id: 'u1', display_name: 'Пётр Ильич Семёнов' }])(reqs[1]).key, 'u1')
+    // Без ФИО («Сотрудник») — не объединяем.
+    const blank = [{ responsible_user_id: 'u9', responsible_name: null }, { responsible_contact_id: 'c9', responsible: { full_name: ' ' } }]
+    assert.notEqual(dcResponsibleResolver(blank)(blank[1]).key, 'u9')
+    // Отчёт по части заявок: ключ и имя группы — те же, что в фильтре.
+    const part = computeDcStats([reqs[1]], new Map(), new Date(), of).byResponsible
+    assert.deepEqual(part.map(g => [g.id, g.name, g.total]), [['u1', 'Семенов Петр Ильич', 1]])
   })
 })
 
@@ -229,18 +254,25 @@ describe('Ответственные на стенде: /admin и /dc-requests',
   const visibleIds = (page) => page.locator('.dcr-table tbody tr').evaluateAll(rows => rows
     .map(r => (r.textContent.match(/ДС-(d\d)/) || [])[1]).filter(Boolean))
   // Колонки 20270313 у заявок: d1 — пользователь, d2, d4, d5 — прежний контакт, d3 — никого; страница монтируется заново.
-  async function withResponsibleColumns(page, { sto = false } = {}) {
+  async function withResponsibleColumns(page, { sto = false, swapped = false } = {}) {
     await page.locator('.dcr-table td.ui-rownum').first().waitFor({ timeout: 120000 })
-    await page.evaluate((withSto) => {
+    await page.evaluate(([withSto, swappedName]) => {
       for (const r of window.__fakeDb.dc_requests) {
         Object.assign(r, { responsible_user_id: null, responsible_name: null })
         if (withSto) Object.assign(r, { sto_status: 'not_started', sto_user_id: null, sto_name: null })
       }
       Object.assign(window.__fakeDb.dc_requests.find(r => r.id === 'd1'), {
         responsible_user_id: 'u-eng', responsible_name: 'Инженерова Ирина Игоревна', responsible_contact_id: null, responsible: null })
+      // swapped: d1 — на учётной записи «Имя Отчество Фамилия», d2, d4, d5 — на контакте того же человека с фамилии.
+      if (swappedName) {
+        for (const r of window.__fakeDb.dc_requests) {
+          if (r.id === 'd1') Object.assign(r, { responsible_user_id: 'u-otiz', responsible_name: 'Олег Олегович Отизов' })
+          else if (r.responsible_contact_id) r.responsible = { ...r.responsible, full_name: 'Отизов Олег Олегович' }
+        }
+      }
       window.__fakeTouch('dc_requests')
       window.__navigate('/stand/none')
-    }, sto)
+    }, [sto, swapped])
     await page.evaluate(() => window.__navigate('/dc-requests'))
     await page.locator('.dcr-table td.ui-rownum').first().waitFor({ timeout: 60000 })
   }
@@ -297,6 +329,25 @@ describe('Ответственные на стенде: /admin и /dc-requests',
       await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Инженерова' }).click()
       await page.keyboard.press('Escape')
       assert.deepEqual(await visibleIds(page), ['d1'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('/dc-requests: порядок слов в ФИО учётной записи другой — человек один раз и в фильтре, и в выборе строки', async () => {
+    const lists = { ...LISTS, dc_request_responsible: [LISTS.dc_request_responsible[0],
+      { ...LISTS.dc_request_responsible[1], display_name: 'Олег Олегович Отизов' }] }
+    const { page, errors, close } = await open('route=/dc-requests&dcStats=1&shell=1', { lists })
+    try {
+      await withResponsibleColumns(page, { swapped: true })
+      await rowOf(page, 'd2').locator('.dcr-req-resp-fdrop .fdrop-trigger').click()
+      assert.deepEqual(await pickerOptions(page), ['Не назначен', 'Инженерова Ирина Игоревна', 'Олег Олегович Отизов'])
+      await page.keyboard.press('Escape')
+      for (const id of ['d1', 'd2']) assert.match(await rowOf(page, id).locator('.dcr-resp-line').innerText(), /Отизов О\.\s*О\./)
+      await page.locator('.dcr-table thead th', { hasText: 'Объект' }).locator('.fdrop-trigger').click()
+      assert.deepEqual(await pickerOptions(page), ['Не назначен (1)', 'Отизов Олег Олегович (4)'])
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Отизов' }).click()
+      await page.keyboard.press('Escape')
+      assert.deepEqual((await visibleIds(page)).sort(), ['d1', 'd2', 'd4', 'd5'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

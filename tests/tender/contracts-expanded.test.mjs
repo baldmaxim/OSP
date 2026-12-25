@@ -182,10 +182,10 @@ describe('Договоры и ДС: раскрытый договор — спи
         await row(page, 'ctr-2').locator('.ds-toggle').click()
         const lines = page.locator('.contracts-table tbody tr.contract-expanded-row .ce2-ds-line')
         await lines.nth(2).waitFor()
-        // Изменяемый ДС — ctr-3 (ID 3); у ДС к нему (ctr-x2, «№ 2») пометка — по номеру, дате или «без номера».
+        // Изменяемый ДС — ctr-3 (ID 2.б/н: номера нет); у ДС к нему (ctr-x2, «№ 2») пометка — по номеру, дате или «без номера».
         const note = page.locator('.ce2-ds', { hasText: '№ 2' }).locator('.ds-parent-note')
         assert.equal(norm(await note.innerText()), want, name)
-        assert.match(await note.getAttribute('title'), /Изменяемый документ \(ID 3\)/, `${name}: ID — только в подсказке`)
+        assert.match(await note.getAttribute('title'), /Изменяемый документ \(ID 2\.б\/н\)/, `${name}: ID — только в подсказке`)
         for (const text of await lines.allInnerTexts()) assert.doesNotMatch(text, /ID\s*\d/, `${name}: в строке ДС нет ID`)
         assert.deepEqual(errors, [], name)
       } finally { await close() }
@@ -376,7 +376,7 @@ describe('Договоры и ДС: раскрытый договор — спи
     const live = await open('&contractsDivision=1', { route: idRoute(901), viewport: { width: 1600, height: 520 }, wait: '.contracts-table .ce2-ds' })
     try {
       const { page } = live
-      assert.equal(await chipText(page), 'ДС ID 901')
+      assert.equal(await chipText(page), 'ДС ID 2.ДР-1')
       assert.equal(await page.locator(ROWS).count(), 1, 'строка — договор этого ДС')
       assert.match(await row(page, 'ctr-2').getAttribute('class'), /\bis-expanded\b/)
       assert.equal(await page.locator('.ce2-ds').count(), 3, 'виден весь список ДС договора')
@@ -397,7 +397,7 @@ describe('Договоры и ДС: раскрытый договор — спи
     }, idRoute(901), { wait: '.contracts-table .ce2-ds' })
     try {
       const { page } = deleted
-      assert.equal(await chipText(page), 'ДС ID 901')
+      assert.equal(await chipText(page), 'ДС ID 2.ДР-1')
       assert.equal(await page.locator('.cr-status-chip[data-tab="deleted"]').getAttribute('aria-pressed'), 'true')
       assert.match(await row(page, 'ctr-2').getAttribute('class'), /\bis-expanded\b/)
       const hit = page.locator('.ce2-ds.is-hit.is-deleted')

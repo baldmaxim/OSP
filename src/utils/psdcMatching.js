@@ -1,12 +1,15 @@
 // Массовая загрузка ПСДЦ: сопоставление имени файла с документом.
 //
 // Документ назначается автоматически ТОЛЬКО при одном однозначном совпадении:
-//   • явный глобальный ID в имени: «ID 123», «ИД_123», «id-123»;
+//   • явный ID в имени: «ID 123», «ИД_123», «id-123»; у ДС — и вид «ID 131.1» (ID договора и № ДС);
 //   • номер договора целиком, как отдельный фрагмент имени (не короче 3
 //     символов или с буквами — «1», «12» слишком легко совпадают случайно);
 //   • номер ДС («ДС 3», «доп. соглашение № 3») внутри дерева найденного договора.
 // Название контрагента или похожее название работ основанием не являются.
 // Если кандидатов несколько — это «неоднозначно», документ не назначается.
+
+import { buildDocIndex } from './contractAmendments.js'
+import { docByLabel, docIdLabel } from './contractDocId.js'
 
 const EXT_RE = /\.(xlsx|xlsm|xls)$/i
 
@@ -43,6 +46,7 @@ const strongNumber = (n) => n.length >= 3 || /\p{L}/u.test(n)
 export function buildDocumentMatcher(docs) {
   const live = (docs || []).filter((d) => !d.deleted_at)
   const byDisplayId = new Map(live.map((d) => [String(d.display_id), d]))
+  const index = buildDocIndex(live)
   const contracts = []
   const amendmentsByRoot = new Map()
   for (const d of live) {
@@ -55,7 +59,7 @@ export function buildDocumentMatcher(docs) {
       amendmentsByRoot.get(root).push({ doc: d, number })
     }
   }
-  return { byDisplayId, contracts, amendmentsByRoot }
+  return { byDisplayId, index, contracts, amendmentsByRoot }
 }
 
 export function matchFileName(fileName, matcher) {
@@ -65,13 +69,18 @@ export function matchFileName(fileName, matcher) {
   const candidates = new Map()
   const reasons = []
 
-  for (const m of lower.matchAll(/(?:^|[^\p{L}\p{N}])(?:id|ид)[\s_№#:.-]*(\d{1,15})(?!\d)/gu)) {
-    const doc = matcher.byDisplayId.get(m[1])
+  for (const m of lower.matchAll(/(?:^|[^\p{L}\p{N}])(?:id|ид)[\s_№#:.-]*(\d{1,15})(?!\d)(\.[\p{L}\p{N}][\p{L}\p{N}./-]*)?/gu)) {
+    // «131.7» — это ДС, а не договор 131: такого ДС нет — документ не назначаем, а не берём договор.
+    const label = m[2] ? `${m[1]}${m[2].replace(/[./-]+$/, '')}` : ''
+    const byLabel = label ? docByLabel(label, matcher.index) : null
+    const isLabel = !!byLabel || /^\.\d/.test(m[2] || '')
+    const doc = isLabel ? byLabel : matcher.byDisplayId.get(m[1])
+    const shown = isLabel ? label : m[1]
     if (doc) {
       candidates.set(doc.id, doc)
-      reasons.push(`ID ${m[1]}`)
+      reasons.push(`ID ${shown}`)
     } else {
-      reasons.push(`ID ${m[1]} не найден`)
+      reasons.push(`ID ${shown} не найден`)
     }
   }
 
@@ -105,7 +114,7 @@ export function matchFileName(fileName, matcher) {
       status: 'ambiguous',
       doc: null,
       candidates: list,
-      reason: `Несколько подходящих документов: ${list.map((d) => `ID ${d.display_id}`).join(', ')}`,
+      reason: `Несколько подходящих документов: ${list.map((d) => `ID ${docIdLabel(d, matcher.index)}`).join(', ')}`,
     }
   }
   return { status: 'none', doc: null, candidates: [], reason: reasons.length ? reasons.join('; ') : 'В имени файла нет ID или номера документа' }

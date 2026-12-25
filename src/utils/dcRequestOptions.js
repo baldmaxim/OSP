@@ -115,6 +115,39 @@ export function dcResponsibleOf(req) {
   return { key: NO_RESPONSIBLE, name: '', userId: null, legacy: false }
 }
 
+// Ключ человека без учёта порядка слов, регистра и «ё»: «Иван Петрович Сидоров» = «Сидоров Иван Петрович».
+const personWordsKey = (name) => cleanPersonName(name).toLowerCase().replace(/ё/g, 'е').split(' ').sort().join(' ')
+
+// Ответственный для фильтров и отчёта: один человек — один пункт. Перенос 20270313 сверял ФИО с порядком слов, и если в
+// учётной записи имя стоит перед фамилией, часть заявок осталась на прежнем контакте — человек стоял в фильтре дважды
+// (25.12.2026). Прежний контакт получает ключ пользователя с тем же ФИО, если такой среди заявок один (тёзок не
+// объединяем); имя — как в «Сотрудниках», с фамилии. staff — кого можно выбрать ({ user_id, display_name }): связывает и
+// пользователя, на которого заявок ещё нет, иначе в выборе строки он стоял бы рядом со своим прежним контактом.
+export function dcResponsibleResolver(requests, staff = []) {
+  const usersByWords = new Map()
+  const legacyNames = new Map()
+  const addUser = (words, userId) => { if (words) usersByWords.set(words, (usersByWords.get(words) || new Set()).add(userId)) }
+  for (const e of staff || []) addUser(personWordsKey(e.display_name), e.user_id)
+  for (const r of requests || []) {
+    const resp = dcResponsibleOf(r)
+    if (resp.key === NO_RESPONSIBLE) continue
+    // Само ФИО, а не подпись «Сотрудник» вместо пустого: безымянных не объединяем.
+    const words = personWordsKey(resp.legacy ? r.responsible?.full_name : r.responsible_name)
+    if (resp.legacy) {
+      if (words && !legacyNames.has(words)) legacyNames.set(words, resp.name)
+    } else addUser(words, resp.userId)
+  }
+  return (req) => {
+    const resp = dcResponsibleOf(req)
+    if (resp.key === NO_RESPONSIBLE) return resp
+    const words = personWordsKey(resp.name)
+    const users = usersByWords.get(words)
+    if (users?.size !== 1 || !legacyNames.has(words)) return resp
+    const userId = [...users][0]
+    return { key: userId, name: legacyNames.get(words), userId, legacy: false }
+  }
+}
+
 // Ответственный заявки — контакт справочника contacts. Один человек там бывает несколько раз (строка на объект), а ФИО —
 // с лишними пробелами: на копии 02.11 имя с пробелом в начале стояло в списке выше «А». В выборе — по строке на ФИО,
 // чистое имя, по алфавиту; одно ФИО представляет первая его строка справочника.

@@ -183,10 +183,11 @@ describe('Договоры и ДС: вид реестра переживает �
       const idxBefore = await historyIdx(page)
       const dsLink = () => page.locator('.contracts-table tbody tr.contract-expanded-row a.ce2-ds-open').first()
       const dsPath = await dsLink().getAttribute('href')
-      // Карточка загружена: ID в шапке — тот, что в адресе (на стенде ctr-N → ID N).
+      // Карточка загружена: ID в шапке — документа из адреса (на стенде ctr-N → ID N; каждый третий — ДС к ctr-(N-1), № N/26 → N-1.N.26).
+      const idOf = (path) => { const n = Number(path.split('-').pop()); return n % 3 === 0 ? `${n - 1}.${n}.26` : String(n) }
       const onCard = (path) => page.waitForFunction(
         (id) => (document.querySelector('.cd-header .cd-chip-id')?.textContent || '').replace(/\s+/g, ' ').trim() === `ID ${id}`,
-        path.split('-').pop(), { timeout: 60000 })
+        idOf(path), { timeout: 60000 })
       const rootLink = page.locator('.info-row', { hasText: 'Основной договор' }).locator('a')
       // Из дерева ДС — ссылка на этот ДС в «Информации» договора.
       const treeDs = () => page.locator(`.cd-ds-item[href="${dsPath}"]`)
@@ -340,12 +341,12 @@ describe('Договоры и ДС: вид реестра переживает �
     try {
       await arrange(page)
       assert.equal((await saved(page)).searchText, 'Подрядчик')
-      // Из карточки — по ссылке «Открыть в реестре» из заявки: реестр монтируется с ?id=; ДС ctr-6 (ID 6) — под договором ctr-5.
+      // Из карточки — по ссылке «Открыть в реестре» из заявки: реестр монтируется с ?id=; ДС ctr-6 (ID 5.6.26) — под договором ctr-5.
       await go(page, '/contracts/ctr-5')
       await waitCard(page)
       await go(page, '/contracts/registry?id=6')
       await page.locator('.cr-focus-chip').waitFor({ timeout: 60000 })
-      assert.equal((await page.locator('.cr-focus-chip').innerText()).replace('×', '').trim(), 'ДС ID 6')
+      assert.equal((await page.locator('.cr-focus-chip').innerText()).replace('×', '').trim(), 'ДС ID 5.6.26')
       const view = await snapshot(page)
       assert.equal(view.search, '', 'поиск сохранённого вида не применён')
       assert.deepEqual(view.status, [])
@@ -356,13 +357,13 @@ describe('Договоры и ДС: вид реестра переживает �
       assert.deepEqual(view.expanded, ['ctr-5'])
       assert.equal(await page.locator('.ce2-ds.is-hit .ce2-ds-num').innerText(), '№ 6/26')
 
-      // «Открыть» у ДС → карточка → «←»: тот же один документ и плашка «ДС ID 6 ×».
+      // «Открыть» у ДС → карточка → «←»: тот же один документ и плашка «ДС ID 5.6.26 ×».
       await page.locator('.ce2-ds.is-hit a.ce2-ds-open').click()
       await waitCard(page)
       await page.locator('.cd-back').click()
       await waitRegistry(page)
       const again = await snapshot(page)
-      assert.equal(again.focus, 'ДС ID 6', 'плашка отбора на месте')
+      assert.equal(again.focus, 'ДС ID 5.6.26', 'плашка отбора на месте')
       assert.deepEqual(again.rows, ['ctr-5'])
       assert.deepEqual(again.expanded, ['ctr-5'])
       assert.equal(await page.locator('.ce2-ds.is-hit .ce2-ds-num').innerText(), '№ 6/26')

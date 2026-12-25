@@ -21,12 +21,13 @@ import './ContractLawyerTab.css'
 //   canEdit       — право правки раздела «Договоры» и документ не удалён; без него — всё только чтением;
 //   hideNotes     — примечание юриста и примечания приложений скрыты (руководитель строительства);
 //   actorName     — ФИО автора для «Истории»;
+//   labelIds(текст) — ID документов в сообщениях базы → ID для человека (131.1);
 //   onPatch(id, поля) — запись в contracts прошла: карточка обновляет шапку и показанные значения сразу (id — документ записи);
 //   onWritten()   — запись прошла вместе с «Историей»: карточка перечитывает «Историю» и дерево ДС.
 // Запись и «История» — services/contractFields (одна реализация с реестром). Сбой — сообщением (alert), как в реестре.
 // Разметка — два блока подряд; страница оборачивает их сеткой вкладок (.contract-detail-grid.cl-tab).
 
-export default function ContractLawyerTab({ contract, employees, canEdit = false, hideNotes = false, actorName = null, onPatch, onWritten }) {
+export default function ContractLawyerTab({ contract, employees, canEdit = false, hideNotes = false, actorName = null, labelIds = (text) => text, onPatch, onWritten }) {
   const [noteSaving, setNoteSaving] = useState(false)
   const deleted = !!contract.deleted_at
   const ro = !canEdit || deleted
@@ -46,7 +47,7 @@ export default function ContractLawyerTab({ contract, employees, canEdit = false
       onSaved: (saved) => onPatch?.(contract.id, { [field]: saved }),
     })
     if (!res.ok) {
-      alert(res.message)
+      alert(labelIds(res.message))
       return false
     }
     if (res.changed) await onWritten?.()
@@ -56,7 +57,7 @@ export default function ContractLawyerTab({ contract, employees, canEdit = false
   const saveStatus = async (status) => {
     const res = await saveContractStatus({ contractId: contract.id, status, oldStatus: contract.status, actorName })
     if (!res.ok) {
-      alert(res.message)
+      alert(labelIds(res.message))
       return
     }
     onPatch?.(contract.id, { status })

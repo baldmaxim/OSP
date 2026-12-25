@@ -1199,6 +1199,14 @@
 .contract-object-picker { display: flex; width: 100%; }
 .contract-object-picker .fdrop-trigger { width: 100%; max-width: none; height: 40px; }
 
+/* Выбор изменяемого документа в форме ДС: ID, № и вид; ниже — контрагент и объект; причина, если к документу создать нельзя. */
+.contract-parent-picker { min-width: 0; }
+.contract-parent-picker .fdrop-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.parent-option { display: flex; flex-direction: column; gap: 0.125rem; flex: 1; min-width: 0; text-align: left; }
+.parent-option-main { font-weight: 500; overflow-wrap: anywhere; }
+.parent-option-about { font-size: 0.75rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.parent-option-note { font-size: 0.75rem; color: var(--warning-color, #b45309); }
+
 .contracts-table-compact .cell-responsible .resp-name {
   font-weight: 500;
   font-size: 0.8125rem;

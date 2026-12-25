@@ -10,6 +10,7 @@ import {
   effectiveValues,
   planAmendment,
 } from './contractAmendments'
+import { docIdLabel, labelDocIds, resolveDocId } from './contractDocId'
 import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from './contractLarix'
 import { LAWYER_FIELD, matchLawyerByName } from './contractLawyer.js'
 import { normMatchName } from './matchName'
@@ -354,21 +355,21 @@ export function validateRow(raw, ctx) {
     if (!parentRaw) {
       errors.push({ key: 'parent_display_id', message: 'Для ДС укажите ID изменяемого документа' })
     } else {
-      const parentId = Number(parentRaw.replace(/[^\d]/g, ''))
-      parentDoc = Number.isFinite(parentId) ? ctx.docIndex?.byDisplayId.get(parentId) : null
+      const parentRes = ctx.docIndex ? resolveDocId(raw.parent_display_id, ctx.docIndex) : { doc: null, reason: `Документ ID ${parentRaw} не найден` }
+      parentDoc = parentRes.doc
       if (!parentDoc) {
-        errors.push({ key: 'parent_display_id', message: `Документ ID ${parentRaw} не найден` })
+        errors.push({ key: 'parent_display_id', message: parentRes.reason })
       } else if (parentDoc.deleted_at) {
         errors.push({ key: 'parent_display_id', message: `Документ ID ${parentRaw} удалён` })
       } else {
         // Правила иерархии — те же, что в форме и в триггере БД.
         const plan = planAmendment(recordType, parentDoc, ctx.docIndex)
         if (!plan.ok) {
-          errors.push({ key: 'parent_display_id', message: plan.reason })
+          errors.push({ key: 'parent_display_id', message: labelDocIds(plan.reason, ctx.docIndex) })
         } else if (plan.parent.id !== parentDoc.id) {
           errors.push({
             key: 'parent_display_id',
-            message: `Ветка уже изменена: указывайте актуальный документ ID ${plan.parent.display_id}`,
+            message: `Ветка уже изменена: указывайте актуальный документ ID ${docIdLabel(plan.parent, ctx.docIndex)}`,
           })
         }
       }

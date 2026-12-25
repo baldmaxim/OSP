@@ -18,6 +18,7 @@ import {
   isAmendment,
   planAmendment,
 } from '../utils/contractAmendments'
+import { docIdLabel, labelDocIds } from '../utils/contractDocId'
 import S3DocumentList from '../components/S3DocumentList'
 import ContractClausesTab from '../components/ContractClausesTab'
 import AccessDenied from '../components/AccessDenied'
@@ -124,6 +125,8 @@ function ContractDetailView({ contractId }) {
   const [conceptDocs, setConceptDocs] = useState([])
   // Всё дерево документа: сам договор и его ДС. Нужно и для сумм, и для навигации.
   const [family, setFamily] = useState([])
+  // Дерево прочитано (или недоступно): до этого ID ДС не показываем — мелькнул бы прежний сквозной.
+  const [familyReady, setFamilyReady] = useState(false)
   // Юрист — учётка действующего юриста ОСП (utils/contractLawyer.js, 20270226): ФИО — из list_osp_lawyers.
   const [employees, setEmployees] = useState(() => new Map())
   useEffect(() => {
@@ -205,6 +208,8 @@ function ContractDetailView({ contractId }) {
     } catch (err) {
       console.warn('Дерево документа недоступно:', err.message)
       setFamily([])
+    } finally {
+      setFamilyReady(true)
     }
   }, [rootId])
 
@@ -305,6 +310,8 @@ function ContractDetailView({ contractId }) {
   const parentDoc = contract?.parent_contract_id ? docIndex.byId.get(contract.parent_contract_id) : null
   // Тендер документа; у ДС без своего — тендер договора.
   const tender = contract ? docTender(contract, docIndex.byId) : null
+  // ID для показа: у договора — свой, у ДС — ID договора и № ДС (131.1).
+  const idOf = (doc) => docIdLabel(doc, docIndex)
   // Плоское дерево от корня: договор → его ДС → их изменения.
   const familyTree = useMemo(
     () => (rootDoc ? flattenTree(rootDoc, docIndex) : []),
@@ -354,8 +361,8 @@ function ContractDetailView({ contractId }) {
     return (
       <>
         {value || '—'}
-        <Link to={`/contracts/${src.id}`} state={cardLinkState} className="cd-term-src" title={`Условие изменено дополнительным соглашением ID ${src.display_id}`}>
-          изм. ДС ID {src.display_id}
+        <Link to={`/contracts/${src.id}`} state={cardLinkState} className="cd-term-src" title={`Условие изменено дополнительным соглашением ID ${idOf(src)}`}>
+          изм. ДС ID {idOf(src)}
         </Link>
       </>
     )
@@ -511,9 +518,9 @@ function ContractDetailView({ contractId }) {
             <span className="cd-chip">
               {contract.contract_date ? `от ${formatDate(contract.contract_date)}` : <span className="cds-missing">дата не указана</span>}
             </span>
-            {contract.display_id != null && (
-              <span className="cd-chip cd-chip-id" title="Постоянный ID документа в портале">
-                <span className="cd-chip-l">ID</span> {contract.display_id}
+            {contract.display_id != null && (familyReady || !isAmendment(contract)) && (
+              <span className="cd-chip cd-chip-id" title={isAmendment(contract) ? `ID договора и № ДС; сквозной ID — ${contract.display_id}` : 'Постоянный ID документа в портале'}>
+                <span className="cd-chip-l">ID</span> {idOf(contract)}
               </span>
             )}
             {contract.objects?.name && <span className="cd-chip"><span className="cd-chip-l">Объект</span> {contract.objects.name}</span>}
@@ -566,7 +573,7 @@ function ContractDetailView({ contractId }) {
           <div className="contract-section">
             <h3>Основная информация</h3>
             <div className="info-rows">
-              <InfoRow label="ID портала" value={contract.display_id} mono />
+              <InfoRow label="ID портала" value={familyReady || !isAmendment(contract) ? idOf(contract) : null} mono />
               <InfoRow label="Тип" value={DOC_TYPE_LABEL[contract.record_type] || 'Договор'} />
               {isAmendment(contract) && rootDoc && rootDoc.id !== contract.id && (
                 <InfoRow
@@ -580,7 +587,7 @@ function ContractDetailView({ contractId }) {
                 <InfoRow
                   label="Изменяемый документ"
                   value={<Link to={`/contracts/${parentDoc.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>
-                    ID {parentDoc.display_id} · {DOC_TYPE_SHORT[parentDoc.record_type] || 'Договор'}
+                    ID {idOf(parentDoc)} · {DOC_TYPE_SHORT[parentDoc.record_type] || 'Договор'}
                   </Link>}
                 />
               )}
@@ -598,7 +605,7 @@ function ContractDetailView({ contractId }) {
                     {terms.applied.map((d, i) => (
                       <span key={d.id}>
                         {i > 0 && ', '}
-                        <Link to={`/contracts/${d.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>ID {d.display_id}</Link>
+                        <Link to={`/contracts/${d.id}`} state={cardLinkState} style={{ color: 'var(--primary-color)' }}>ID {idOf(d)}</Link>
                       </span>
                     ))}
                   </span>}
@@ -696,7 +703,7 @@ function ContractDetailView({ contractId }) {
                         type="button"
                         className="btn-secondary"
                         disabled={!plan.ok}
-                        title={plan.ok ? DOC_TYPE_LABEL[type] : plan.reason}
+                        title={plan.ok ? DOC_TYPE_LABEL[type] : labelDocIds(plan.reason, docIndex)}
                         onClick={() => navigate(`${CONTRACTS_REGISTRY_PATH}?ds=${contract.display_id}&ds_type=${type}`)}
                       >+ {DOC_TYPE_LABEL[type]}</button>
                     )
@@ -716,7 +723,7 @@ function ContractDetailView({ contractId }) {
                     className={`cd-ds-item${doc.id === contract.id ? ' is-current' : ''}`}
                     style={{ marginLeft: `${depth * 1.25}rem` }}
                   >
-                    <span className="cd-ds-id">ID {doc.display_id}</span>
+                    <span className="cd-ds-id">ID {idOf(doc)}</span>
                     <span className={`ds-type-badge is-${doc.record_type}`}>{DOC_TYPE_SHORT[doc.record_type]}</span>
                     <span className="cd-ds-num">{doc.contract_number ? `№ ${doc.contract_number}` : 'без номера'}</span>
                     <span className="cd-ds-date">{doc.contract_date ? formatDate(doc.contract_date) : '—'}</span>
@@ -809,6 +816,7 @@ function ContractDetailView({ contractId }) {
             canEdit={canEditContracts && !isDeleted}
             hideNotes={hideNotes}
             actorName={userProfile?.full_name}
+            labelIds={(text) => labelDocIds(text, docIndex)}
             onPatch={patchContract}
             onWritten={afterWrite}
           />
@@ -820,6 +828,8 @@ function ContractDetailView({ contractId }) {
         <PsdcPanel
           documentId={contractId}
           displayId={contract.display_id}
+          idLabel={idOf(contract)}
+          labelIds={(text) => labelDocIds(text, docIndex)}
           onChanged={() => { fetchContract(); fetchFamily() }}
         />
       )}
@@ -925,7 +935,7 @@ function ContractDetailView({ contractId }) {
                     <span className="audit-type">{EVENT_LABEL[ev.event_type] || ev.event_type}</span>
                     <span className="audit-date">{formatDateTime(ev.changed_at)}</span>
                   </div>
-                  <div className="audit-desc">{ev.description || '—'}</div>
+                  <div className="audit-desc">{labelDocIds(ev.description, docIndex) || '—'}</div>
                   {(ev.changed_by_name || ev.changed_by_role) && (
                     <div className="audit-who">
                       {ev.changed_by_name || 'без имени'}

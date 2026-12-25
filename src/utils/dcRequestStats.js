@@ -14,7 +14,7 @@
 //
 // Периоды — как в статистике КП: «сегодня» с полуночи, «неделя» с понедельника, «месяц» с 1-го числа,
 // по местному времени браузера; у столбцов графика те же границы.
-import { DS_TYPE_LABEL, DS_TYPE_OPTIONS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_OPTIONS, dcResponsibleOf } from './dcRequestOptions.js'
+import { DS_TYPE_LABEL, DS_TYPE_OPTIONS, MATERIAL_LABEL, MATERIAL_OPTIONS, STATUS_OPTIONS, dcResponsibleResolver } from './dcRequestOptions.js'
 import { KP_PERIODS, bucketStart, makeBuckets, median, periodStarts } from './kpStats.js'
 import { requestTotals } from './dcRequestAmounts.js'
 
@@ -52,11 +52,12 @@ export function completionTimes(statusEvents) {
 
 /** Отбор по фильтрам отчёта: отдел (статус объекта), объект, ответственный, тип ДС. */
 export function filterDcRequests(rows, { dept = 'all', objectId = 'all', respId = 'all', dsType = 'all' } = {}) {
+  const responsibleOf = dcResponsibleResolver(rows)
   return (rows || []).filter(r => {
     if (dept !== 'all' && r.objects?.status !== dept) return false
     if (objectId !== 'all' && r.object_id !== objectId) return false
-    // Ответственный — пользователь портала или прежний контакт (dcResponsibleOf, миграция 20270313).
-    if (respId !== 'all' && dcResponsibleOf(r).key !== respId) return false
+    // Ответственный — пользователь портала или прежний контакт (dcResponsibleResolver, миграция 20270313).
+    if (respId !== 'all' && responsibleOf(r).key !== respId) return false
     if (dsType !== 'all' && (r.ds_type || '_none') !== dsType) return false
     return true
   })
@@ -82,8 +83,9 @@ const byTotal = (a, b) => (b.total - a.total) || a.name.localeCompare(b.name, 'r
  * Статистика по заявкам (уже отобранным фильтрами).
  * @param rows заявки, в т.ч. удалённые (их только считаем)
  * @param completed Map<id, мс> из completionTimes
+ * @param responsibleOf dcResponsibleResolver по всем заявкам отчёта: по отобранным тот же человек получил бы другой ключ
  */
-export function computeDcStats(rows, completed = new Map(), now = new Date()) {
+export function computeDcStats(rows, completed = new Map(), now = new Date(), responsibleOf = dcResponsibleResolver(rows)) {
   const nowT = now.getTime()
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const starts = periodStarts(now)
@@ -136,7 +138,7 @@ export function computeDcStats(rows, completed = new Map(), now = new Date()) {
           object: r.objects?.name || '—',
           counterparty: r.counterparties?.name || '—',
           dsNumber: r.ds_number || '',
-          responsible: dcResponsibleOf(r).name || 'Не назначен',
+          responsible: responsibleOf(r).name || 'Не назначен',
           status,
           due: r.expected_approval_date,
           days: Math.round((today - due) / DAY_MS),
@@ -156,7 +158,7 @@ export function computeDcStats(rows, completed = new Map(), now = new Date()) {
       addToGroup(map.get(id), row, overdue)
     }
     group(objects, r.object_id || '_none', r.objects?.name || 'Без объекта')
-    const resp = dcResponsibleOf(r)
+    const resp = responsibleOf(r)
     group(people, resp.key, resp.name || 'Не назначен')
     group(counterparties, r.counterparty_id || '_none', r.counterparties?.name || 'Не указан')
     group(dsTypes, r.ds_type || '_none', r.ds_type ? (DS_TYPE_LABEL[r.ds_type] || r.ds_type) : 'Не указан')
