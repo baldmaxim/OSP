@@ -77,9 +77,9 @@ export default function FocusTable({ label, columns, rows, defaultSort, note = n
         containerClassName="cpf-table-wrap"
         rows={all ? sorted : sorted.slice(0, LIMIT)}
         rowKey={(item) => item.key}
-        // Нажатие на строку раскрывает её; ссылки и кнопки в ячейках делают своё.
+        // Нажатие на строку раскрывает её; ссылки и кнопки в ячейках делают своё, выделенный мышью текст — не нажатие.
         rowProps={(item) => (canOpen(item)
-          ? { className: 'is-openable', onClick: (event) => { if (!event.target.closest('a, button')) toggle(item) } }
+          ? { className: 'is-openable', onClick: (event) => { if (!event.target.closest('a, button') && !window.getSelection()?.toString()) toggle(item) } }
           : undefined)}
         sort={by ? sort : null}
         onSort={(key, firstDir) => setSort((now) => nextSort(now, key, firstDir))}

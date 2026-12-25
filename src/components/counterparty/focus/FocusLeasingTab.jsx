@@ -10,7 +10,8 @@ const day = (key, label) => ({ key, label, value: (row) => row[key], render: (ro
 
 const COLUMNS = [
   text('number', 'Номер'),
-  text('subject', 'Предмет', { width: 'cpf-w-main' }),
+  // Переносы строк — как в файле.
+  text('subject', 'Предмет', { width: 'cpf-w-main', render: (row) => (row.subject ? <span className="cpf-lines">{row.subject}</span> : '—') }),
   text('lessor', 'Лизингодатель'),
   day('startDate', 'Начало'),
   day('plannedEndDate', 'Окончание'),

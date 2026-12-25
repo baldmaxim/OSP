@@ -14,6 +14,8 @@
 .cpf .cpf-table.cpf-grid tr.cpf-detail-row > td { padding: 0.25rem 0.875rem 0.625rem 2.375rem; }
 .cpf .cpf-toggle-gap { display: inline-block; width: 1.5rem; }
 
+.cpf .cpf-lines { white-space: pre-line; }
+
 .cpf .cpf-pill {
   display: inline-block;
   padding: 0 0.5rem;

@@ -1140,6 +1140,44 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  it('«Лизинг»: переносы строк предмета — как в файле, и в карточке на 320; выделение текста мышью строку не раскрывает', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const subject = 'Кран башенный\nКомплект секций'
+      await pushDetails(page, { leasing: [lease({ number: 'Л-1', subject, lessee: 'Вымышленный получатель' })] })
+      await subTab(page, 'Лизинг').click()
+      const value = records(page).locator('td[data-label="Предмет"] .cpf-lines')
+      await value.waitFor()
+      assert.equal(await value.innerText(), subject)
+
+      const toggle = records(page).locator('button[aria-expanded]')
+      const box = await value.boundingBox()
+      await page.mouse.move(box.x + 1, box.y + box.height / 4)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 1, box.y + (box.height * 3) / 4, { steps: 8 })
+      await page.mouse.up()
+      assert.notEqual(await page.evaluate(() => window.getSelection().toString()), '', 'текст выделен')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      // Обычное нажатие по строке (выделение снято) раскрывает её.
+      await records(page).locator('td[data-label="Номер"]').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+
+      await page.setViewportSize({ width: 320, height: 800 })
+      await page.locator('.cpf .cpf-sortbar').waitFor()
+      assert.equal(await value.innerText(), subject)
+      const fit = await value.evaluate((el) => {
+        const cell = el.closest('td').getBoundingClientRect()
+        const own = el.getBoundingClientRect()
+        return { inside: own.left >= cell.left && own.right <= cell.right + 0.5, page: document.documentElement.scrollWidth - window.innerWidth }
+      })
+      assert.deepEqual(fit, { inside: true, page: 0 })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('таблица раздела: одинаковые записи раскрываются по отдельности; 25 строк и «Показать все»; пустой столбец скрыт, без столбца сортировки — порядок файла', async () => {
     const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
     try {
