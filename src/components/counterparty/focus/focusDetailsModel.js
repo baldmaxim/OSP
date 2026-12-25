@@ -1,6 +1,6 @@
 // Модель подвкладок отчёта «Контур.Фокус» — без React: какие подвкладки показать и что под ними написать об источнике, форматы чисел и дат
 // таблиц, подписи о сокращённых при загрузке списках. Сами сведения нормализует normalizeDetails (focusModel.js).
-import { NO_DATA, sourceKind, sourceLabel } from './focusModel.js'
+import { NO_DATA, hasValue, sourceKind, sourceLabel } from './focusModel.js'
 
 const MINUS = '\u2212'
 const NBSP = '\u00a0'
@@ -142,8 +142,8 @@ export const KEPT_SECTIONS = {
 // Какие из разделов показаны на подвкладке.
 const TAB_KEPT_SECTIONS = { summary: ['status', 'checks', 'finance', 'arbitration', 'enforcement', 'otherInfo'], requisites: ['requisites'] }
 
-// Происхождение поля из ответа сервера: { date, kind } или null.
-function keptOrigin(report, path) {
+/** Происхождение поля стандартного блока, перенесённого из выгрузки с другой датой (report.keptFields): { date, kind } или null. */
+export function keptOrigin(report, path) {
   const raw = report.keptFields?.[path]
   if (!raw || (raw.kind !== 'registry' && raw.kind !== 'company') || formatDay(raw.date) === DASH) return null
   return { date: raw.date, kind: raw.kind }
@@ -178,17 +178,27 @@ export function keptNote(report, fields) {
   return [...groups].map(([label, titles]) => `${label}: ${[...titles].join(', ')}.`).join(' ')
 }
 
+/** Источники без повторов в порядке показа: сначала карточка компании, внутри вида — по дате. */
+export function sortSources(list) {
+  const found = new Map(list.map(({ kind, date }) => [`${kind} ${date ?? ''}`, { kind, date: date ?? null }]))
+  return [...found.values()].sort((a, b) => a.kind.localeCompare(b.kind) || String(a.date).localeCompare(String(b.date)))
+}
+
 /**
  * Из каких выгрузок и на какую дату данные подвкладки: [{ kind: 'company' | 'registry', date }] без повторов, сначала карточка компании.
+ * У вкладок разделов «Другой информации» источники свои — sectionTabs (focusSectionsModel.js).
  * @param {string} tabId
- * @param {import('./focusModel.js').FocusReport} report
+ * @param {import('./focusModel.js').FocusReport} report отчёт с теми строками «Другой информации», что остались в «Сводке»
  * @param {import('./focusModel.js').FocusDetails | null} details
  */
 export function tabSources(tabId, report, details) {
-  const found = new Map()
-  const add = (kind, date) => found.set(`${kind} ${date ?? ''}`, { kind, date: date ?? null })
+  const found = []
+  const add = (kind, date) => found.push({ kind, date })
+  // Все строки «Другой информации» ушли на свои вкладки (или их нет) — её даты у «Сводки» не называются.
+  const noOtherInfo = !hasValue(report.company?.otherInfo)
   if (STANDARD_TABS.has(tabId)) add(sourceKind(report.source), report.reportDate)
   for (const section of TAB_KEPT_SECTIONS[tabId] ?? []) {
+    if (noOtherInfo && section === 'otherInfo') continue
     for (const [path] of KEPT_SECTIONS[section]) {
       const origin = keptOrigin(report, path)
       if (origin) add(origin.kind, origin.date)
@@ -197,10 +207,11 @@ export function tabSources(tabId, report, details) {
   if (details) {
     const prefixes = TAB_SOURCE_KEYS[tabId] ?? []
     for (const [key, kind] of Object.entries(details.sources)) {
+      if (noOtherInfo && key === 'otherInfo') continue
       if (prefixes.some((p) => key === p || key.startsWith(`${p}.`))) add(kind, kind === 'registry' ? registryDateOf(details, key) : details.reportDate)
     }
   }
-  return [...found.values()].sort((a, b) => a.kind.localeCompare(b.kind) || String(a.date).localeCompare(String(b.date)))
+  return sortSources(found)
 }
 
 // ── Форматы ─────────────────────────────────────────────────────────────────────────────────────────────

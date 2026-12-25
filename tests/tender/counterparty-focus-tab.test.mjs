@@ -5,6 +5,7 @@
 //   • 403, 404, сбой и «Повторить», пауза простоя, сбой сверки при показанном отчёте;
 //   • событие «импорт применён» — одна новая сверка вместо начатой;
 //   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста;
+//   • разделы «Другой информации» («Раздел [число]») — свои вкладки с числом и ссылкой в Фокус; ряд вкладок: стрелки для мыши, прокрутка к выбранной;
 //   • подвкладки по темам: пустые не показываются, стрелки, таблицы, дела раскрываются, «Показать все», под подвкладкой — из какой выгрузки данные;
 //   • тексты судов тяжёлого отчёта — один запрос при первом раскрытии дела, загрузка и сбой с «Повторить»;
 //   • каждое поле отчёта, собранного настоящим focusReport из обеих выгрузок (в том числе из настоящих книг через базу), видно хотя бы в одной подвкладке;
@@ -20,6 +21,7 @@ import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { focusReport } from '../../server/osp-api/src/lib/counterpartiesData.js'
 import { formatExactMoney, formatImportedAt, formatStaffCount } from '../../src/components/counterparty/focus/focusModel.js'
+import { FOCUS_COMPANY_URL } from '../../src/components/counterparty/focus/focusSectionsModel.js'
 
 const launch = browserLaunchOptions()
 const POLL_MS = 20_000
@@ -38,6 +40,19 @@ const TEXT = {
 // ИНН юридического лица (10 знаков) с верной контрольной цифрой — для вымышленных реквизитов теста.
 const inn10 = (base9) => base9 + String(base9.split('').reduce((sum, d, i) => sum + Number(d) * [2, 4, 10, 3, 5, 9, 4, 6, 8][i], 0) % 11 % 10)
 const NEW_INN = inn10('500100732')
+
+// Разделы «Другой информации»: названия — как в выгрузке; второе значение — id вкладки раздела, если она у него уже есть.
+const SECTION_NAMES = [
+  'Проверки', 'Лизингополучатель', 'Лицензии', 'Товарные знаки', 'Сертификаты и декларации', 'Сайты', 'Смена региона', 'Учрежденные юрлица', 'Залогодатель',
+]
+const SECTION_TABS = { Проверки: 'checks', 'Товарные знаки': 'marks', 'Сертификаты и декларации': 'certs', 'Смена региона': 'region', Залогодатель: 'pledges' }
+// Пять разделов только с количеством: [id вкладки, подпись, заголовок карточки, число].
+const COUNT_SECTIONS = [
+  ['checks', 'Проверки', 'Проверки', 3], ['marks', 'Товарные знаки', 'Товарные знаки', 1], ['certs', 'Сертификаты', 'Сертификаты и декларации', 12],
+  ['region', 'Смена региона', 'Смена региона', 1], ['pledges', 'Залоги', 'Залоги', 4],
+]
+const COUNT_LINES = ['Проверки [3]', 'Товарные знаки [1]', 'Сертификаты и декларации [12]', 'Смена региона [1]', 'Залогодатель [4]']
+const COUNT_NOTICE = 'В выгрузке реестра только количество. Записи смотрите в Фокусе.'
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const CARD_INN = '123456789012' // ИНН всех карточек стенда (tests/tender/ui/seed.js)
@@ -119,6 +134,29 @@ describe('Карточка контрагента: вкладка «Контур
   const sourceLines = (page) => page.locator('.cpf-source .cpf-source-date').allInnerTexts().then((lines) => lines.map((l) => l.trim()))
   const fieldOf = (page, label) => panel(page).locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('xpath=following-sibling::dd[1]')
   const ALL_SUBTABS = ['Сводка', 'Связи', 'Финансы', 'Налоги', 'Суды', 'Лицензии и СРО', 'Реквизиты']
+  const tabCounts = (page) => page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => Object.fromEntries(nodes.map((n) => [n.dataset.tab, n.querySelector('.cpf-tab-count')?.textContent ?? null])))
+  // Отчёт из обеих выгрузок с заданной «Другой информацией» реестра — вместо показанного.
+  const pushSections = (page, otherInfo, patch = {}, id = 'cp-1') => page.evaluate((args) => {
+    window.__focusFake.setReport(args.id, window.__focusFake.sectionsReport(args.id, args.otherInfo, args.patch))
+    window.__focusFake.importApplied()
+  }, { id, otherInfo, patch })
+  const otherCard = (page) => panel(page).locator('.cpf-card', { has: page.locator('.cpf-heading', { hasText: 'Другая информация' }) })
+  // Контраст текста элементов с их фоном (слои фона предков складываются на холсте: color-mix и прозрачность считает браузер).
+  const contrasts = (page, selector) => page.evaluate((query) => {
+    const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
+    const paint = (colors) => {
+      for (const color of ['#fff', ...colors]) { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1) }
+      return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
+    }
+    const light = (rgb) => rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+    return [...document.querySelectorAll(query)].map((el) => {
+      const layers = []
+      for (let node = el; node; node = node.parentElement) layers.unshift(getComputedStyle(node).backgroundColor)
+      const [hi, lo] = [light(paint([...layers, getComputedStyle(el).color])), light(paint(layers))].sort((a, b) => b - a)
+      return { text: el.textContent.trim().slice(0, 30), ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100 }
+    })
+  }, selector)
+  const noTransitions = (page) => page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' })
 
   it('до открытия вкладки запросов отчёта нет, при открытии — один; закрытие вкладки и карточки останавливает сверку', async () => {
     const { page, errors, close } = await openPage(q(), { clock: true })
@@ -766,6 +804,177 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  // ── Разделы «Другой информации» на своих вкладках ─────────────────────────────────────────────────────────
+  it('пять разделов «Другой информации» — свои вкладки с числом и датой реестра, ссылка в Фокус; в «Сводке» остаются только прочие строки', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushSections(page, ['Член ТПП РФ', 'Лизингополучатель [2]', ...COUNT_LINES].join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      assert.deepEqual(await subTitles(page), [...ALL_SUBTABS, ...COUNT_SECTIONS.map(([, title]) => title)])
+      const counts = await tabCounts(page)
+      for (const [id, , , count] of COUNT_SECTIONS) assert.equal(counts[id], String(count), id)
+
+      // Раздел без своей вкладки остаётся строкой «Сводки»; под ней по-прежнему обе даты.
+      assert.equal(await otherCard(page).locator('.cpf-prewrap').innerText(), 'Член ТПП РФ\nЛизингополучатель [2]')
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 23.12.2026'])
+
+      for (const [id, title, heading, count] of COUNT_SECTIONS) {
+        await subTab(page, title).click()
+        assert.equal(await panel(page).getAttribute('data-tab'), id)
+        assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), heading)
+        assert.equal(await panel(page).locator('.cpf-big').innerText(), String(count))
+        assert.equal((await panel(page).locator('.sh-notice').innerText()).trim(), COUNT_NOTICE)
+        const link = panel(page).locator('a', { hasText: 'Открыть в Фокусе' })
+        assert.deepEqual(await link.evaluate((a) => [a.getAttribute('href'), a.target, a.rel]), [`${FOCUS_COMPANY_URL}${CARD_INN}`, '_blank', 'noopener noreferrer'])
+        assert.deepEqual(await sourceLines(page), ['Реестр от 23.12.2026'])
+        assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'registry')
+      }
+
+      // Отчёт обновился, выбранный раздел пропал — открывается «Сводка»; без прочих строк карточки «Другая информация» нет, а даты реестра
+      // под «Сводкой» не называется.
+      await pushSections(page, COUNT_LINES.slice(0, -1).join('\n'))
+      await subTab(page, 'Залоги').waitFor({ state: 'detached' })
+      assert.equal(await selectedSub(page), 'Сводка')
+      assert.equal(await otherCard(page).count(), 0)
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('разделы без сведений (только реестр) и без права правки: вкладки с числами и датой отчёта; ссылка — по ИНН из 10 или 12 цифр', async () => {
+    const { page, errors, close } = await openPage(q('canEdit=0'), { clock: true })
+    try {
+      await openCard(page, 'Подрядчик 02')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await page.evaluate((otherInfo) => {
+        window.__focusFake.setReport('cp-2', window.__focusFake.report('cp-2', { company: { otherInfo } }))
+        window.__focusFake.importApplied()
+      }, COUNT_LINES.join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      assert.deepEqual(await subTitles(page), ['Сводка', 'Реквизиты', ...COUNT_SECTIONS.map(([, title]) => title)])
+      assert.equal(await page.locator('[data-action="company-update"]').count(), 0)
+      assert.equal(await otherCard(page).count(), 0)
+      await subTab(page, 'Проверки').click()
+      assert.deepEqual(await sourceLines(page), ['Реестр от 18.12.2026'])
+      const link = panel(page).locator('a', { hasText: 'Открыть в Фокусе' })
+      assert.equal(await link.getAttribute('href'), `${FOCUS_COMPANY_URL}${CARD_INN}`)
+
+      // ИНН на сервере сменился: 10 цифр — ссылка по нему; другое число знаков — ссылки нет, число и пояснение остаются.
+      for (const [inn, expected] of [[NEW_INN, `${FOCUS_COMPANY_URL}${NEW_INN}`], ['12345', null]]) {
+        await page.evaluate((value) => { window.__fakeDb.counterparties.find((c) => c.id === 'cp-2').inn = value; window.__focusFake.bump('cp-2') }, inn)
+        await page.clock.fastForward(POLL_MS)
+        if (expected) await panel(page).locator(`a[href="${expected}"]`).waitFor()
+        else await link.waitFor({ state: 'detached' })
+        assert.equal(await panel(page).locator('.cpf-big').innerText(), '3')
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('ряд вкладок шире окна: стрелки для мыши, выбранная вкладка на виду; прокручивается только ряд, при «меньше движения» — без анимации', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width: 900, height: 700 } })
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushSections(page, COUNT_LINES.join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      const row = page.locator('.cpf-tabs')
+      const left = page.locator('.cpf-tabs-move.is-left')
+      const right = page.locator('.cpf-tabs-move.is-right')
+      const scrollLeft = () => row.evaluate((el) => el.scrollLeft)
+      assert.equal(await row.evaluate((el) => el.scrollWidth > el.clientWidth), true, 'ряд шире окна')
+      await right.waitFor()
+      assert.equal(await left.count(), 0, 'в начале ряда левой стрелки нет')
+      assert.deepEqual(await right.evaluate((b) => [b.getAttribute('aria-hidden'), b.tabIndex]), ['true', -1], 'клавиатуре и диктору стрелка не нужна')
+
+      // Клавиатура: End — последняя вкладка целиком на виду и не под стрелкой; страница и карточка не сдвинулись.
+      const shifts = () => page.evaluate(() => [window.scrollX, window.scrollY, document.querySelector('.cp-detail-body').scrollLeft])
+      const before = await shifts()
+      await subTab(page, 'Сводка').focus()
+      await page.keyboard.press('End')
+      assert.equal(await selectedSub(page), 'Залоги')
+      const visible = () => page.evaluate(() => {
+        const box = document.querySelector('.cpf-tabs').getBoundingClientRect()
+        const tab = document.querySelector('.cpf-tabs [aria-selected="true"]').getBoundingClientRect()
+        const arrows = [...document.querySelectorAll('.cpf-tabs-move')].map((b) => b.getBoundingClientRect())
+        return tab.left >= box.left - 1 && tab.right <= box.right + 1 && arrows.every((a) => a.right <= tab.left + 1 || a.left >= tab.right - 1)
+      })
+      await left.waitFor()
+      await right.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => { const el = document.querySelector('.cpf-tabs'); return el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 })
+      assert.equal(await visible(), true)
+      assert.deepEqual(await shifts(), before)
+
+      // Выбранная вкладка посередине ряда — целиком между стрелками.
+      for (let i = 0; i < 6; i += 1) {
+        await page.keyboard.press('ArrowLeft')
+        await page.waitForTimeout(400)
+        assert.equal(await visible(), true, await selectedSub(page))
+      }
+      await page.keyboard.press('Home')
+      await left.waitFor({ state: 'detached' })
+
+      // Мышь: стрелка прокручивает ряд, фокус и выбор остаются на вкладке.
+      await right.click()
+      await page.waitForFunction(() => document.querySelector('.cpf-tabs').scrollLeft > 100)
+      assert.equal(await selectedSub(page), 'Сводка')
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'tab', 'фокус не ушёл на стрелку')
+      await left.click()
+      await page.waitForFunction(() => document.querySelector('.cpf-tabs').scrollLeft === 0)
+
+      // «Меньше движения»: прокрутка мгновенная — сдвиг виден сразу после нажатия.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const moved = await right.evaluate((button) => { button.click(); return document.querySelector('.cpf-tabs').scrollLeft })
+      assert.ok(moved > 100, `сдвиг сразу: ${moved}`)
+      assert.equal(await scrollLeft(), moved)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const width of [320, 360, 390]) {
+    it(`телефон ${width}: вкладки разделов — страница не шире экрана, цели касания от 44 px; контраст в обеих темах`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        await pushSections(page, COUNT_LINES.join('\n'))
+        await subTab(page, 'Залоги').waitFor()
+        const overflow = () => page.evaluate(() => {
+          const modal = document.querySelector('.cp-detail-modal')
+          const box = modal.getBoundingClientRect()
+          const wide = [...document.querySelectorAll('.cp-detail-body .cpf, .cp-detail-body .cpf *')]
+            .filter((el) => !el.closest('.cpf-tabs') || el.classList.contains('cpf-tabs'))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) })
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 60))
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, modal: modal.scrollWidth - modal.clientWidth, wide }
+        })
+        // Края ряда пальцу не мешают: касание достаётся вкладке под ними.
+        assert.equal(await page.locator('.cpf-tabs-move.is-right').evaluate((el) => getComputedStyle(el).pointerEvents), 'none')
+        for (const [, title] of COUNT_SECTIONS) {
+          await subTab(page, title).tap()
+          assert.ok((await subTab(page, title).boundingBox()).height >= 44, `вкладка «${title}»`)
+          const link = await panel(page).locator('a.cpf-focus-link').boundingBox()
+          assert.ok(link.height >= 44, `ссылка ${Math.round(link.height)} px`)
+          for (const mode of ['light', 'dark']) {
+            await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+            assert.deepEqual(await overflow(), { doc: 0, modal: 0, wide: [] }, `«${title}», ${mode}`)
+            const measured = await contrasts(page, '.cpf-only-count .cpf-big, .cpf-only-count .sh-notice__text, .cpf-only-count .cpf-focus-link, .cpf-tab[aria-selected="true"], .cpf-tab[aria-selected="true"] .cpf-tab-count')
+            assert.equal(measured.length, 5)
+            assert.deepEqual(measured.filter((m) => m.ratio < 4.5), [], `контраст «${title}», ${mode}`)
+          }
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
   it('перенесённые из прежней выгрузки реестра поля подписаны своей датой; КПП по выгрузке, сноски финансов, примечания и повторные значения видны', async () => {
     const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
     try {
@@ -970,7 +1179,9 @@ describe('Карточка контрагента: вкладка «Контур
         formerFounders: many(link), shares: many(link), foundedCompanies: many(link), predecessors: many(link), successors: many(link),
         ...Object.fromEntries(['okpo', 'sfr', 'pfr', 'fss', 'foms', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs'].map((k) => [k, m()])),
         ...Object.fromEntries(['supplierContracts', 'supplierPurchases', 'customerContracts', 'customerPurchases'].map((k) => [k, { amountRub: n(), count: n() }])),
-        taxOffice: m(), notes: `${m()}\n${m()}`, enforcement: { count: n(), amount: money() }, otherInfo: `${m()}\n${m()}`, warnings: [m()],
+        taxOffice: m(), notes: `${m()}\n${m()}`, enforcement: { count: n(), amount: money() },
+        // Свободные строки и по строке «Раздел [число]» на каждый раздел.
+        otherInfo: [m(), ...SECTION_NAMES.map((name) => `${name} [${n()}]`), m()].join('\n'), warnings: [m()],
       },
     }
     return {
@@ -1025,7 +1236,19 @@ describe('Карточка контрагента: вкладка «Контур
       texts.push(await panel(page).innerText())
       links.push(...await panel(page).locator('a[href]').evaluateAll((nodes) => nodes.map((a) => a.getAttribute('href'))))
     }
-    return { text: squash(texts.join('\n')), links }
+    return { text: squash(texts.join('\n')), links, counts: await tabCounts(page) }
+  }
+
+  // Значения, которых нет на экране. «Другая информация» сверяется построчно: строка раздела со своей вкладкой показана, когда на этой
+  // вкладке стоит её число; остальные строки — текстом.
+  function notShown({ path, value }, { text, links, counts }) {
+    if (path === 'details.ekg.sourceUrl') return links.includes(value) ? [] : [value]
+    if (path !== 'company.otherInfo') return text.includes(squash(shownAs(path, value))) ? [] : [value]
+    return value.split('\n').filter((line) => {
+      const section = /^(.+) \[(\d+)\]$/.exec(line)
+      const tab = section && SECTION_TABS[section[1]]
+      return tab ? squash(counts[tab] ?? '') !== squash(new Intl.NumberFormat('ru-RU').format(Number(section[2]))) : !text.includes(squash(line))
+    })
   }
 
   // Отдаёт ответ вкладке и сверяет: каждое значение видно хотя бы в одной подвкладке.
@@ -1038,10 +1261,8 @@ describe('Карточка контрагента: вкладка «Контур
       await waitState(page, 'ready')
       await page.evaluate((r) => { window.__focusFake.setReport('cp-1', r); window.__focusFake.importApplied() }, report)
       await subTab(page, 'Госзакупки').waitFor()
-      const { text, links } = await collect(page)
-      const missing = expected
-        .filter(({ path, value }) => (path === 'details.ekg.sourceUrl' ? !links.includes(value) : !text.includes(squash(shownAs(path, value)))))
-        .map(({ path, value }) => `${path} = ${value}`)
+      const screen = await collect(page)
+      const missing = expected.flatMap((leaf) => notShown(leaf, screen).map((value) => `${leaf.path} = ${value}`))
       assert.deepEqual(missing, [])
       assert.deepEqual(errors, [])
     } finally { await close() }

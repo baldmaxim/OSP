@@ -17,6 +17,8 @@
 //   setReport(id, report | null) — положить/убрать отчёт карточки (version меняется); report(id, patch) — вымышленный отчёт;
 //   details(patch)               — вымышленные расширенные сведения (все разделы карточки компании; sources — по непустым полям, если не
 //                                   переданы в patch), patch поверх; companyReport(id, patch) — отчёт вида «карточка компании»;
+//   sectionsReport(id, otherInfo, patch) — карточка компании вместе с реестром, «Другая информация» — из реестра (sources.otherInfo);
+//                                   patch — поверх расширенных сведений (registryDate по умолчанию — 23.12);
 //   bump(id)                     — только новая version (карточка «изменилась» без правки отчёта);
 //   fail(id, { status, code } | { network: true } | { idle: true } | null) — ответ-сбой на запросы карточки (null — снять);
 //   hold(id, { ignoreAbort }) / release(id) — удержать ответы по карточке / отдать все удержанные; held(id) — сколько удержано.
@@ -224,6 +226,12 @@ function makeCompanyReport(id, patch = {}) {
   })
 }
 
+// Обе выгрузки: отчёт по карточке компании, «Другая информация» (строки «Раздел [число]») — из реестра «Мои контрагенты».
+function makeSectionsReport(id, otherInfo, patch = {}) {
+  const details = makeDetails({ registryDate: '2026-12-23', ...patch })
+  return makeCompanyReport(id, { company: { otherInfo }, details: { ...details, sources: { ...details.sources, otherInfo: 'registry' } } })
+}
+
 // Имя файла детальной выгрузки: «<название>-<ОГРН 13 или 15 цифр>-ГГГГ-ММ-ДД.xlsx».
 const isCompanyFileName = (name) => /^.+-(?:\d{13}|\d{15})-\d{4}-\d{2}-\d{2}\.xlsx$/.test(String(name ?? ''))
 
@@ -360,6 +368,7 @@ window.__focusFake = {
   report: makeReport,
   details: makeDetails,
   companyReport: makeCompanyReport,
+  sectionsReport: makeSectionsReport,
   bump(id) { cardOf(id).version = nextVersion() },
   fail(id, error) { cardOf(id).error = error },
   hold(id, options = {}) { cardOf(id).hold = { ignoreAbort: options.ignoreAbort === true } },

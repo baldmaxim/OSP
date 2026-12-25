@@ -63,6 +63,14 @@ describe('Подвкладки отчёта: что показывается', (
     assert.deepEqual(tabSources('summary', { reportDate: '2026-12-20', source: {} }, null), [registry], 'без сведений — отчёт карточки')
   })
 
+  it('«Другая информация» без строк (разделы ушли на свои вкладки): её дата и перенесённое значение у «Сводки» не называются', () => {
+    const details = normalizeDetails({ registryDate: '2026-12-20', sources: { otherInfo: 'registry' } })
+    const report = (otherInfo) => ({ reportDate: '2026-12-10', source: { kind: 'company' }, company: { otherInfo }, keptFields: { 'company.otherInfo': { date: '2026-12-01', kind: 'registry' } } })
+    const company = { kind: 'company', date: '2026-12-10' }
+    assert.deepEqual(tabSources('summary', report('Свободная строка'), details), [company, { kind: 'registry', date: '2026-12-01' }, { kind: 'registry', date: '2026-12-20' }])
+    assert.deepEqual(tabSources('summary', report(null), details), [company])
+  })
+
   it('Поле реестра из прежней выгрузки — со своей датой: в источнике подвкладки и в подписи', () => {
     const details = normalizeDetails({
       registryDate: '2026-12-20',

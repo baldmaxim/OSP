@@ -233,8 +233,15 @@
 .cpf .cpf-actions > button.btn-secondary > svg { flex: none; }
 
 /* ── Подвкладки ──────────────────────────────────────────────────────────── */
-/* Ряд не переносится: не помещается (телефон) — прокручивается по горизонтали внутри себя. */
+/* Ряд не переносится: не помещается — прокручивается по горизонтали внутри себя; полосу прокрутки заменяют края со стрелками. */
+.cpf .cpf-tabrow {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 .cpf .cpf-tabs {
+  scrollbar-width: none;
   display: flex;
   flex-shrink: 0;
   gap: 0.125rem;
@@ -242,6 +249,33 @@
   overflow-x: auto;
   border-bottom: 1px solid var(--border-color);
   -webkit-overflow-scrolling: touch;
+}
+
+.cpf .cpf-tabs::-webkit-scrollbar { display: none; }
+
+.cpf .cpf-tabs-move {
+  position: absolute;
+  top: 0;
+  bottom: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(to right, transparent, var(--bg-secondary) 45%);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.cpf .cpf-tabs-move.is-right { right: 0; }
+/* Левая — та же стрелка и тот же переход к фону, отражённые. */
+.cpf .cpf-tabs-move.is-left { left: 0; transform: scaleX(-1); }
+
+.cpf .cpf-tabs-move > svg {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
 }
 
 .cpf .cpf-tab {
@@ -298,6 +332,43 @@
 
 .cpf .cpf-link { color: var(--ui-link, #0e7490); }
 [data-theme='dark'] .cpf .cpf-link { color: var(--primary-color); }
+
+/* ── Раздел только с количеством ─────────────────────────────────────────── */
+.cpf .cpf-only-count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.cpf .cpf-only-count > .sh-notice { align-self: stretch; }
+
+.cpf .cpf-big {
+  font-size: 2.25rem;
+  line-height: 2.5rem;
+  font-weight: var(--ui-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.cpf .cpf-focus-link.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  padding: 0.375rem 0.75rem;
+  border-color: var(--border-color);
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  text-decoration: none;
+}
+
+.cpf .cpf-focus-link > svg {
+  flex: none;
+  width: 0.875rem;
+  height: 0.875rem;
+}
 
 /* ── Записи карточками (лицензии, СРО) ───────────────────────────────────── */
 .cpf .cpf-records {
@@ -491,10 +562,12 @@
   .cpf .cpf-state > button.btn-secondary:hover,
   .cpf .cpf-actions > button.btn-secondary:hover,
   .cpf .cpf-more:hover,
+  .cpf .cpf-focus-link.btn-secondary:hover,
   .cpf button.cpf-case-head:hover {
     background-color: var(--hover-bg);
   }
-  .cpf .cpf-tab:hover { color: var(--text-primary); }
+  .cpf .cpf-tab:hover,
+  .cpf .cpf-tabs-move:hover { color: var(--text-primary); }
 }
 
 @media (pointer: coarse) {
@@ -502,6 +575,11 @@
   .cpf .cpf-tab,
   .cpf button.cpf-case-head {
     min-height: 2.75rem;
+  }
+  /* Пальцем ряд прокручивается сам: края только показывают, что вкладки есть дальше. */
+  .cpf .cpf-tabs-move {
+    width: 2rem;
+    pointer-events: none;
   }
 }
 
