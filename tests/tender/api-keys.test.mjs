@@ -1,7 +1,7 @@
 // «Администрирование» → «Доступ к API»: помощники и адаптер (без браузера) и вкладка в Chromium (стенд
 // tests/tender/ui, route=/stand/api-keys — «сервер» ключей в памяти). Сервер и база — tests/osp-api/api-keys.test.mjs.
 //   • список: права, срок, статус, использование, ключи из настроек сервера;
-//   • пять типов ключа — расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры», «Контрагенты» (три права внутри семейства): у каждого свой адрес
+//   • шесть типов ключа — расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры», «Заявки на ДС», «Контрагенты» (три права внутри семейства): у каждого свой адрес
 //     проверки, пример запроса и пределы, права не смешиваются и тип после выпуска не меняется; подписи вызовов выгрузки и
 //     «Контрагентов» в журнале; список показывает тип ключа;
 //   • выпуск: проверка формы, ключ — в окне один раз, закрывается только кнопкой, в запросе ключа нет;
@@ -16,11 +16,11 @@ import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   accessEditable, callReasonText, callResourceText, checkUrl, curlExample, exampleUrl, formatDate, keyFormError, keyLimits, keyPatch, keyResource,
-  kindLabel, resourceLabel, scopeChoiceAllowed, scopeKind, usageText, COUNTERPARTIES_SCOPES,
+  kindLabel, resourceLabel, scopeChoiceAllowed, scopeKind, usageText, COUNTERPARTIES_SCOPES, SERVICE_SCOPES,
 } from '../../src/utils/apiKeys.js'
 import { createApiKeysClient } from '../../src/api/apiKeysClient.js'
 // Список ресурсов — настоящий, с сервера: адреса проверки и примера у каждой записи.
-import { API_RESOURCES, COUNTERPARTIES_SCOPES as SERVER_COUNTERPARTIES_SCOPES } from '../../server/osp-api/src/lib/apiKeys.js'
+import { API_RESOURCES, COUNTERPARTIES_SCOPES as SERVER_COUNTERPARTIES_SCOPES, SERVICE_SCOPES as SERVER_SERVICE_SCOPES } from '../../server/osp-api/src/lib/apiKeys.js'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 
 const ORIGIN = 'https://portal.example.invalid'
@@ -150,6 +150,30 @@ describe('Доступ к API: помощники и адаптер', () => {
     assert.equal(callResourceText(API_RESOURCES, 'health'), 'проверка ключа')
     assert.equal(callResourceText(API_RESOURCES, 'other'), 'другой адрес')
     assert.equal(callResourceText(API_RESOURCES, 'kp'), resourceLabel(API_RESOURCES, 'kp'))
+  })
+
+  it('служебные ключи «Тендеры» и «Заявки на ДС»: отдельные типы, адреса, пример без ключа, пределы как на сервере, подписи вызовов', () => {
+    assert.deepEqual(SERVICE_SCOPES, [...SERVER_SERVICE_SCOPES], 'служебные разделы — те же, что на сервере')
+    const form = { name: 'Робот ДС', scopes: ['dc_requests'], expiresOn: '', note: '' }
+    assert.equal(keyFormError(form, '2026-12-25'), '')
+    for (const other of ['kp', 'estimat', 'doc_review', 'tenders', 'counterparties_read']) {
+      assert.match(keyFormError({ ...form, scopes: ['dc_requests', other] }, '2026-12-25'), /отдельные типы/, other)
+      assert.equal(scopeChoiceAllowed(['dc_requests'], other), false, other)
+      assert.equal(scopeChoiceAllowed([other], 'dc_requests'), false, other)
+    }
+    assert.equal(scopeChoiceAllowed([], 'dc_requests'), true)
+    assert.match(keyFormError(form, '2026-12-25', { originalScopes: ['tenders'] }), /Тип ключа/)
+    assert.deepEqual([kindLabel(['tenders']), kindLabel(['dc_requests'])], ['Тендеры', 'Заявки на ДС'])
+    const dc = resourceOf('dc_requests')
+    assert.equal(checkUrl(ORIGIN, dc), `${ORIGIN}/api/dc-requests-api/v1/me`)
+    assert.match(curlExample(ORIGIN, dc, 'synthetic'), /^curl -H "X-API-Key: <ключ>" "https:\/\/portal\.example\.invalid\/api\/db\/dc_requests\?/)
+    assert.doesNotMatch(curlExample(ORIGIN, dc, 'synthetic'), /synthetic|\?key=/)
+    assert.equal(DEFAULT_LIMITS.serviceApiPerKey.windowMs, 60_000)
+    for (const scope of SERVICE_SCOPES) {
+      assert.equal(keyLimits([scope]), `до ${DEFAULT_LIMITS.serviceApiPerKey.max} запросов в минуту, до ${DEFAULT_LIMITS.serviceApiConcurrentPerKey} запросов одновременно`, scope)
+    }
+    assert.deepEqual(['tenders:tenders', 'tenders:files:list', 'dc_requests:me', 'dc_requests:dc_requests', 'dc_requests:files:upload'].map((r) => callResourceText(API_RESOURCES, r)),
+      ['Тендеры: tenders', 'Тендеры: файлы — list', 'Заявки на ДС: проверка ключа', 'Заявки на ДС: dc_requests', 'Заявки на ДС: файлы — upload'])
   })
 
   it('«Контрагенты»: тип ключа, выбор прав внутри семейства без смешения, адреса, пример без ключа и пределы как на сервере', () => {
@@ -342,6 +366,7 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       assert.equal(await old.getByRole('button', { name: /Отозвать/ }).count(), 0, 'отозванный не отзывается снова')
       assert.match(await page.locator('.ak-subtitle').innerText(), /Доступ к расценкам, API «Контрагенты» и отдельные ключи интеграций\. Действующих: 4 из 5/)
       const help = await page.locator('.ak-help').innerText()
+      assert.ok(help.includes('/api/dc-requests-api/v1/files'), 'адрес файлов заявок на ДС — в справке раздела')
       assert.match(help, /X-API-Key[\s\S]*\/api\/rates\/kp[\s\S]*один раз/)
       // Расценки — свой адрес проверки и пределы, выгрузка заявок — свои.
       assert.match(help, /проверка ключа — \S*\/api\/rates\/health\. Пределы на ключ: не чаще 60 запросов в минуту, до 2 запросов одновременно/)
@@ -508,6 +533,38 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       await rowOf(page, 'Тендерный отдел').first().getByRole('button', { name: /Изменить: Тендерный отдел$/ }).click()
       const old = page.getByRole('dialog', { name: 'Изменить ключ' })
       assert.equal(await old.getByLabel(/Заявки на проверку ДП\/ДС: выгрузка/).isDisabled(), true)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('выпуск ключа «Заявки на ДС»: пояснение, адреса в окне ключа, тип в списке; с другими правами не сочетается', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Выпустить ключ/ }).click()
+      const drawer = page.getByRole('dialog', { name: 'Выпустить ключ доступа' })
+      const dc = drawer.getByLabel(/Заявки на ДС: полный доступ/)
+      await dc.check()
+      for (const label of [/Расценки от подрядчиков/, /Интеграция EstiMat/, /Заявки на проверку ДП\/ДС: выгрузка/, /Контрагенты — чтение/]) {
+        assert.equal(await drawer.getByLabel(label).isDisabled(), true, String(label))
+      }
+      const about = await drawer.locator('.ak-scopes').innerText()
+      assert.match(about, /заявки на ДС всех объектов/)
+      assert.match(about, /«Статус ОКС»/)
+      await drawer.getByLabel(/Название/).fill('Робот ДС')
+      await drawer.getByRole('button', { name: 'Выпустить ключ' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Ключ выпущен' })
+      await dialog.waitFor()
+      const text = await dialog.innerText()
+      const origin = new URL(stand.url).origin
+      for (const url of ['/api/db/…', '/api/dc-requests-api/v1/files', '/api/dc-requests-api/v1/me']) assert.ok(text.includes(`${origin}${url}`), url)
+      assert.match(text, /до 600 запросов в минуту, до 8 запросов одновременно/)
+      const issue = (await requests(page)).find((r) => r.method === 'POST' && r.path === '/api/admin/api-keys')
+      assert.deepEqual(issue.body.scopes, ['dc_requests'])
+      await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.deepEqual(await rowOf(page, 'Робот ДС').locator('.ak-chip').allInnerTexts(), ['Заявки на ДС: полный доступ (служебный ключ)'])
       assert.deepEqual(errors, [])
     } finally {
       await close()

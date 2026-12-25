@@ -550,6 +550,40 @@
     "body": null
   },
   {
+    "method": "POST",
+    "url": "/api/dc-requests-api/v1/files",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС»: файлы заявок на ДС — ссылки на загрузку и скачивание, список, описание, переименование, удаление; служебный ключ API портала с разделом dc_requests в заголовке X-API-Key (решение владельца 25.12.2026)",
+    "body": [
+      "action",
+      "category",
+      "document_id",
+      "download",
+      "file_name",
+      "folder_date",
+      "mime_type",
+      "notes",
+      "offset",
+      "only_if",
+      "operation_id",
+      "owner_id",
+      "owner_type",
+      "s3_key",
+      "sha256",
+      "size_bytes",
+      "version_of"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/dc-requests-api/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС»: проверка ключа, без данных; служебный ключ API портала с разделом dc_requests в заголовке X-API-Key (решение владельца 25.12.2026)",
+    "body": null
+  },
+  {
     "method": "DELETE",
     "url": "/api/doc-check-md/files/:sourceId",
     "kind": "user",

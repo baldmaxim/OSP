@@ -296,7 +296,7 @@ export function evaluateRule(rule, rights) {
   return limited ? { columns: limited } : null
 }
 
-// Служебный ключ API (rights.apiKey, src/lib/tendersApi.js): засчитываются только варианты any с разделами ключа (rights.can);
+// Служебный ключ API (rights.apiKey, src/lib/serviceProfile.js): засчитываются только варианты any с разделами ключа (rights.can);
 // варианты по роли и правило "admin" — нет; "employee" — только чтение таблицы из короткого списка ключа (rights.referenceTables).
 // action — действие с таблицей ('select' и т. д.) или 'call' у функции; table — имя таблицы или функции.
 export function evaluateKeyRule(rule, rights, { action, table }) {

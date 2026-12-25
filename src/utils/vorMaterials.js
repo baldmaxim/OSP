@@ -1,6 +1,6 @@
 // Материалы ВОР: сложение строк ВОР по наименованию и единице (подвкладки «Материалы» / «Работы» карточки
 // тендера и их выгрузка) и позиции для расценки снабжением на сайте (страница расценки, миграция 20261020).
-import { normName, supplyKey } from './supplyRateHelpers.js'
+import { normName } from './supplyRateHelpers.js'
 import { isCurrentEstimateRow, estimateDocName } from './tenderEstimateVersions.js'
 
 // task 260: КОД «Р» / «Р-…» → работа, «мат.» и прочее → материал (как в «Анализе КП» и БСМ).
@@ -25,10 +25,8 @@ export function isSupplyMaterial({ code, unit, volume }) {
 
 // Только текущие строки ВОР (прежние версии нужны сравнению КП, не потребности).
 // task 260 / 398: строки одного вида (materials | works), сложенные по наименованию + ед. изм. без регистра.
-// ratesMap (supplyKey → цена за единицу) — для материалов добавляет «стоимость от снабжения» (Σ объём × цена).
 // Разделы и разделители документов (_isDocDivider) не участвуют.
-export function aggregateEstimate(items, type, ratesMap = null) {
-  const withSupply = type === 'materials' && !!ratesMap
+export function aggregateEstimate(items, type) {
   const map = new Map()
   for (const it of items) {
     if (!isCurrentEstimateRow(it) || it.is_section || it._isDocDivider) continue
@@ -40,13 +38,9 @@ export function aggregateEstimate(items, type, ratesMap = null) {
     const unit = (it.unit || '').trim()
     const key = `${name.toLowerCase()}∣${unit.toLowerCase()}`
     const vol = type === 'works' ? it.work_volume : it.material_consumption
-    const cur = map.get(key) || { name, unit, total: 0, count: 0, supplyCost: 0 }
+    const cur = map.get(key) || { name, unit, total: 0, count: 0 }
     cur.total += Number(vol) || 0
     cur.count += 1
-    if (withSupply) {
-      const price = ratesMap.get(supplyKey(it.estimate_name, name))
-      if (price != null) cur.supplyCost += (Number(it.material_consumption) || 0) * Number(price)
-    }
     map.set(key, cur)
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'ru'))

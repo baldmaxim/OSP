@@ -648,7 +648,8 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.ok(c2.book.rows('Работы').slice(1, -1).every((r) => /^Работа 1-/.test(r[1])), 'работы только «Корпуса 2»')
       // Лист «Работы» — объёмы без цен работ (решение владельца): пять столбцов, как раньше.
       assert.deepEqual(c2.book.rows('Работы')[0], ['№', 'Наименование', 'Ед. изм.', 'Объём (сумма)', 'Кол-во позиций'])
-      assert.deepEqual(c2.book.rows('Исходный ВОР')[0].slice(0, 9), ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объём работ', 'Объём материалов', 'Стоимость материалов от снабжения', 'Цена материалов, ₽', 'Цена работ, ₽'])
+      // Стоимости материалов от снабжения (внутренняя цена) в файле нет: он уходит подрядчику (решение владельца 25.12.2026).
+      assert.deepEqual(c2.book.rows('Исходный ВОР')[0], ['№ п/п', 'КОД', 'Наименование затрат', 'Ед. изм.', 'Объём работ', 'Объём материалов', 'Цена материалов, ₽', 'Цена работ, ₽', 'ID (не изменять)'])
 
       // Паркинг — не выбранный в таблице ВОР: значок выгружает именно его, а не «Объединённый».
       assert.equal(await page.locator('.doc-tree-tab.active .doc-tree-label').innerText(), 'Объединённый ВОР')
@@ -669,22 +670,24 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('xlsx: цены снабжения подгружаются при выгрузке, как раньше; в «Работах» цен работ нет', async () => {
+  it('xlsx: цена снабжения в файл не попадает и при выгрузке не запрашивается; в «Работах» цен работ нет', async () => {
     const { page, errors, close } = await open()
     try {
       await page.locator('.vor-table').waitFor()
+      // Расход 7 × цена 123,45 = 864,15: ни цены, ни стоимости в книге быть не должно.
       await page.evaluate(() => {
-        window.__fakeDb.tender_vor_supply_rates.push({ id: 'rate-x', tender_id: 'tender-1', estimate_name: 'Корпус 2', material_name: 'Материал 1-2', unit: 'шт', supply_price: 100 })
+        window.__fakeDb.tender_vor_supply_rates.push({ id: 'rate-x', tender_id: 'tender-1', estimate_name: 'Корпус 2', material_name: 'Материал 1-2', unit: 'шт', supply_price: 123.45 })
       })
-      assert.equal((await selects(page, 'tender_vor_supply_rates')).length, 0, 'до выгрузки цен снабжения не грузим')
       const c2 = await downloadOf(page, () => page.getByRole('button', { name: 'Скачать ВОР «Корпус 2», xlsx' }).click())
-      assert.equal((await selects(page, 'tender_vor_supply_rates')).length >= 1, true, 'выгрузка подгрузила цены')
+      assert.equal((await selects(page, 'tender_vor_supply_rates')).length, 0, 'цены снабжения для файла не нужны')
       const source = c2.book.rows('Исходный ВОР')
       const row = source.find((r) => r[2] === 'Материал 1-2')
-      assert.equal(row[6], 700, 'расход 7 × цена 100 — в столбце «Стоимость материалов от снабжения»')
+      assert.equal(row[5], 7, 'объём материала на месте')
+      assert.deepEqual([row[6], row[7]].map((v) => v ?? ''), ['', ''], 'цены заполняет подрядчик')
       const mats = c2.book.rows('Материалы')
-      assert.deepEqual(mats[0], ['№', 'Наименование', 'Ед. изм.', 'Объём (сумма)', 'Кол-во позиций', 'Стоимость от снабжения'])
-      assert.equal(mats.find((r) => r[1] === 'Материал 1-2')[5], 700)
+      assert.deepEqual(mats[0], ['№', 'Наименование', 'Ед. изм.', 'Объём (сумма)', 'Кол-во позиций'])
+      const cells = c2.book.sheets.flatMap((name) => c2.book.rows(name).flat()).map(String)
+      assert.ok(!cells.some((v) => /снабжени/i.test(v) || v === '123.45' || v === '864.15'), 'внутренней цены нет ни на одном листе')
       assert.equal(c2.book.rows('Работы')[0].length, 5, 'у работ нет столбца цен')
       assert.deepEqual(errors, [])
     } finally {

@@ -66,10 +66,7 @@ import { access } from '../lib/access.js'
 import { isFinalLoad, createdAfterLoad } from '../lib/loadStatus.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { cleanupUploadIntents, createUploadIntents } from '../lib/uploadIntents.js'
-import {
-  FILE_OWNER_TABLES, TENDERS_API_SECTIONS, TENDERS_API_ME_URL, TENDERS_API_FILES_URL, TENDERS_API_ME_REASON, TENDERS_API_FILES_REASON,
-  TENDERS_API_ROLE, TENDERS_API_ACTOR, TEXT as TENDERS_TEXT, hasKeyHeader,
-} from '../lib/tendersApi.js'
+import { SERVICE_PROFILES, TEXT as SERVICE_TEXT, hasKeyHeader } from '../lib/serviceApi.js'
 
 // owner_type → каталог в бакете. Расширять вместе с OWNER_TABLES и WRITE_RULES.
 export const FOLDER_BY_OWNER = {
@@ -393,12 +390,12 @@ export const PRESIGN_BODY = z.object({
 })
 
 const WRITE_ACTIONS = new Set(['upload', 'confirm', 'delete', 'rename', 'describe', 'supply-notes', 'version', 'move'])
-// API «Тендеры» (src/lib/tendersApi.js): те же поля и ещё offset для действия list (список файлов владельца, по 500).
-export const TENDERS_FILES_BODY = PRESIGN_BODY.extend({ offset: any })
+// Служебные ключи (src/lib/serviceApi.js): те же поля и ещё offset для действия list (список файлов владельца, по 500).
+export const SERVICE_FILES_BODY = PRESIGN_BODY.extend({ offset: any })
 const LIST_PAGE = 500
 const DOC_NOTE_MAX = 500
 
-export function registerS3Presign(app, { config, getS3, gatewayOn = false, isReadOnly = () => false, loadStatus = null, db = null, getServiceClient = null, security = null, tendersApi = null }) {
+export function registerS3Presign(app, { config, getS3, gatewayOn = false, isReadOnly = () => false, loadStatus = null, db = null, getServiceClient = null, security = null, serviceApi = null }) {
   const limits = {
     uploadMaxBytes: security?.uploadMaxBytes ?? 100 * 1024 * 1024,
     uploadMaxBytesRd: security?.uploadMaxBytesRd ?? 300 * 1024 * 1024,
@@ -438,11 +435,12 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     return true
   }
 
-  // Обработчик — общий у /api/fn/s3-presign (вошедший) и /api/tenders-api/v1/files (служебный ключ API «Тендеры»: request.auth.apiKey).
-  // Ключу видны только владельцы из FILE_OWNER_TABLES; право раздела — разделы ключа (правил базы по строкам у ключа нет).
+  // Обработчик — общий у /api/fn/s3-presign (вошедший) и маршрутов /files служебных ключей (request.auth.apiKey и apiProfile — «Тендеры»,
+  // «Заявки на ДС»). Ключу видны только владельцы из fileOwnerTables его профиля; право раздела — разделы профиля (правил базы по строкам
+  // у ключа нет).
   const presign = async (request, reply) => {
-    const { supabase, user, roleRow, apiKey = null } = request.auth
-    const ownerTablesOf = (ownerType) => (apiKey ? FILE_OWNER_TABLES[ownerType] || [] : OWNER_TABLES[ownerType])
+    const { supabase, user, roleRow, apiKey = null, apiProfile = null } = request.auth
+    const ownerTablesOf = (ownerType) => (apiKey ? apiProfile.fileOwnerTables[ownerType] || [] : OWNER_TABLES[ownerType])
     // Подрядчик — по организации или по роли: учётка с ролью подрядчика без организации не получает
     // действий сотрудника (раньше её останавливала только проверка права раздела в базе).
     const isContractor = !!roleRow.counterparty_id || roleRow.role === 'contractor'
@@ -476,7 +474,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     }
     // Право раздела: достаточно любого правила; пустой список — права раздела не нужно.
     const allowed = async (rules) => {
-      if (apiKey) return rules.some(([section]) => TENDERS_API_SECTIONS.includes(section))
+      if (apiKey) return rules.some(([section]) => apiProfile.sections.includes(section))
       if (!rules.length) return true
       const results = await Promise.all(rules.map(([section, kind]) =>
         supabase.rpc('osp_can', { p_section: section, p_kind: kind })))
@@ -493,7 +491,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     const DENY = null
     const rulesForDoc = async (doc) => {
       if (!Object.hasOwn(OWNER_TABLES, doc.owner_type)) return UNKNOWN_OWNER_RULES
-      if (apiKey && !Object.hasOwn(FILE_OWNER_TABLES, doc.owner_type)) return UNKNOWN_OWNER_RULES
+      if (apiKey && !Object.hasOwn(apiProfile.fileOwnerTables, doc.owner_type)) return UNKNOWN_OWNER_RULES
       if (!keyInOwnerFolder(doc)) return UNKNOWN_OWNER_RULES
       const table = await ownerTable(doc.owner_type, doc.owner_id)
       if (table) return { table, rules: changeRulesFor(table, doc.doc_category) }
@@ -603,12 +601,12 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     try {
       switch (body.action) {
         case 'list': {
-          // Только ключ API «Тендеры»: вошедший читает список файлов шлюзом (s3_documents под правилами базы).
+          // Только служебный ключ: вошедший читает список файлов шлюзом (s3_documents под правилами базы).
           if (!apiKey) return reply.code(400).send({ error: `Unknown action: ${body.action}` })
           const ownerType = String(body.owner_type || '')
           const ownerId = String(body.owner_id || '').toLowerCase()
-          if (!Object.hasOwn(FILE_OWNER_TABLES, ownerType) || !UUID_RE.test(ownerId)) {
-            return reply.code(400).send({ error: 'Нужны owner_type (tender | general) и owner_id (uuid)' })
+          if (!Object.hasOwn(apiProfile.fileOwnerTables, ownerType) || !UUID_RE.test(ownerId)) {
+            return reply.code(400).send({ error: `Нужны owner_type (${Object.keys(apiProfile.fileOwnerTables).join(' | ')}) и owner_id (uuid)` })
           }
           const table = await ownerTable(ownerType, ownerId)
           if (!table) return reply.code(404).send({ error: 'Владелец файла не найден' })
@@ -620,7 +618,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
             .range(offset, offset + LIST_PAGE - 1)
           if (error) throw error
           const files = (data || []).map(({ notes, ...rest }) => ({ ...rest, has_notes: notes != null && notes !== '' }))
-          request.tendersCall && (request.tendersCall.rows = files.length)
+          request.serviceCall && (request.serviceCall.rows = files.length)
           return { files, offset, next_offset: files.length === LIST_PAGE ? offset + LIST_PAGE : null }
         }
 
@@ -986,62 +984,70 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
     body: PRESIGN_BODY,
   }, handler: presign })
 
-  // ── API «Тендеры»: служебный ключ (src/lib/tendersApi.js) ────────────────────────────────────────────
-  // Проверка ключа: при успехе request.tendersCall = { key, resource, release }; отказ — ответ { error, code }.
-  const keyCheck = (resource) => async (request, reply) => {
-    request.tendersCall = { key: null, resource, reason: null, rows: null, release: null }
+  // ── Служебные ключи: «Тендеры», «Заявки на ДС» (src/lib/serviceApi.js) ────────────────────────────────
+  // Проверка ключа: при успехе request.serviceCall = { key, profile, resource, release }; отказ — ответ { error, code }.
+  const keyCheck = (profile, resource) => async (request, reply) => {
+    request.serviceCall = { key: null, profile, resource, reason: null, rows: null, release: null }
     const fail = (status, code, error, retryAfter = null) => {
       if (retryAfter) reply.header('retry-after', String(retryAfter))
       reply.code(status).header('cache-control', 'no-store').send({ error, code })
       return false
     }
-    if (!hasKeyHeader(request)) return fail(401, 'OSP_API_KEY_MISSING', TENDERS_TEXT.query)
-    if (request.headers.authorization) return fail(400, 'OSP_API_KEY_AUTH', TENDERS_TEXT.both)
-    if (!tendersApi || !gatewayOn) return fail(503, 'OSP_UNAVAILABLE', TENDERS_TEXT.off, 60)
-    const r = await tendersApi.admit(request)
-    request.tendersCall.key = r.key || null
+    if (!hasKeyHeader(request)) return fail(401, 'OSP_API_KEY_MISSING', SERVICE_TEXT.query)
+    if (request.headers.authorization) return fail(400, 'OSP_API_KEY_AUTH', SERVICE_TEXT.both)
+    if (!serviceApi || !gatewayOn) return fail(503, 'OSP_UNAVAILABLE', SERVICE_TEXT.off, 60)
+    const r = await serviceApi.admit(request, profile.scope)
+    request.serviceCall.key = r.key || null
     if (!r.ok) {
-      request.tendersCall.reason = r.reason || null
+      request.serviceCall.reason = r.reason || null
       return fail(r.status, r.code, r.message, r.retryAfter || null)
     }
-    request.tendersCall.release = r.release
+    request.serviceCall.release = r.release
     reply.raw.once('close', r.release)
+    // Клиент мог уйти, пока проверялся ключ: «close» уже был, второго не будет — место одновременного запроса осталось бы занятым.
+    if (reply.raw.destroyed) {
+      r.release()
+      return fail(499, 'OSP_CLIENT_CLOSED', 'Клиент закрыл соединение до ответа')
+    }
     return true
   }
   const keyDone = async (request, reply) => {
-    const call = request.tendersCall
+    const call = request.serviceCall
     if (!call) return
     call.release?.()
-    tendersApi?.log(request, reply, { key: call.key, resource: call.resource, reason: call.reason })
+    serviceApi?.log(request, reply, call)
   }
-  if (!app.hasRequestDecorator('tendersCall')) app.decorateRequest('tendersCall', null)
+  if (!app.hasRequestDecorator('serviceCall')) app.decorateRequest('serviceCall', null)
 
-  app.route({ method: 'GET', url: TENDERS_API_ME_URL, exposeHeadRoute: false, config: {
-    access: access.apiKey({ reason: TENDERS_API_ME_REASON, check: keyCheck('me') }),
-  }, onResponse: keyDone, handler: async (request, reply) => {
-    const { key } = request.tendersCall
-    reply.header('cache-control', 'no-store')
-    return {
-      key: { name: key.name || '', prefix: key.prefix || null, expiresOn: key.expiresOn || null },
-      sections: TENDERS_API_SECTIONS,
-      data: '/api/db/<таблица> и /api/db/rpc/<функция> — язык запросов PostgREST, заголовок X-API-Key',
-      files: TENDERS_API_FILES_URL,
-    }
-  } })
+  for (const profile of SERVICE_PROFILES) {
+    app.route({ method: 'GET', url: profile.meUrl, exposeHeadRoute: false, config: {
+      access: access.apiKey({ reason: profile.meReason, check: keyCheck(profile, 'me') }),
+    }, onResponse: keyDone, handler: async (request, reply) => {
+      const { key } = request.serviceCall
+      reply.header('cache-control', 'no-store')
+      return {
+        key: { name: key.name || '', prefix: key.prefix || null, expiresOn: key.expiresOn || null },
+        sections: profile.sections,
+        data: '/api/db/<таблица> и /api/db/rpc/<функция> — язык запросов PostgREST, заголовок X-API-Key',
+        files: profile.filesUrl,
+      }
+    } })
 
-  app.route({ method: 'POST', url: TENDERS_API_FILES_URL, config: {
-    access: access.apiKey({ reason: TENDERS_API_FILES_REASON, check: keyCheck('files') }),
-    body: TENDERS_FILES_BODY,
-  }, onResponse: keyDone, handler: async (request, reply) => {
-    const key = request.tendersCall.key
-    request.tendersCall.resource = `files:${String(request.body?.action || '').slice(0, 20)}`
-    // Служебный клиент: у ключа нет учётки, правила базы по строкам не действуют — границу держат проверки обработчика.
-    request.auth = {
-      supabase: getServiceClient(),
-      user: { id: null, email: '' },
-      roleRow: { role: TENDERS_API_ROLE, counterparty_id: null, is_approved: true, is_blocked: false, full_name: TENDERS_API_ACTOR(key) },
-      apiKey: key,
-    }
-    return presign(request, reply)
-  } })
+    app.route({ method: 'POST', url: profile.filesUrl, config: {
+      access: access.apiKey({ reason: profile.filesReason, check: keyCheck(profile, 'files') }),
+      body: SERVICE_FILES_BODY,
+    }, onResponse: keyDone, handler: async (request, reply) => {
+      const key = request.serviceCall.key
+      request.serviceCall.resource = `files:${String(request.body?.action || '').slice(0, 20)}`
+      // Служебный клиент: у ключа нет учётки, правила базы по строкам не действуют — границу держат проверки обработчика.
+      request.auth = {
+        supabase: getServiceClient(),
+        user: { id: null, email: '' },
+        roleRow: { role: profile.role, counterparty_id: null, is_approved: true, is_blocked: false, full_name: profile.actor(key) },
+        apiKey: key,
+        apiProfile: profile,
+      }
+      return presign(request, reply)
+    } })
+  }
 }

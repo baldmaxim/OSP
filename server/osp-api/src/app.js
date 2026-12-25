@@ -38,7 +38,7 @@ import { createRateLimit, createConcurrency, createByteBudget, createKeyedByteBu
 import { access, installAccess } from './lib/access.js'
 import { OPEN_ROUTES } from './open-routes.js'
 import { registerS3Presign } from './routes/s3Presign.js'
-import { createTendersApi } from './lib/tendersApi.js'
+import { createServiceApi } from './lib/serviceApi.js'
 import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
@@ -792,9 +792,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Выгрузка заявок ДП/ДС: запросы на ключ и (для GET /files/:id) одновременные скачивания на ключ.
     docReviewRate: createRateLimit(limits.docReviewPerKey || DEFAULT_LIMITS.docReviewPerKey),
     docReviewDownloads: createConcurrency(limits.docReviewDownloadsPerKey || DEFAULT_LIMITS.docReviewDownloadsPerKey),
-    // API «Тендеры»: запросы на ключ в минуту и одновременно (шлюз /api/db и файлы).
-    tendersApiRate: createRateLimit(limits.tendersApiPerKey || DEFAULT_LIMITS.tendersApiPerKey),
-    tendersApiConcurrent: createConcurrency(limits.tendersApiConcurrentPerKey || DEFAULT_LIMITS.tendersApiConcurrentPerKey),
+    // Служебные ключи («Тендеры», «Заявки на ДС»): запросы на ключ в минуту и одновременно (шлюз /api/db и файлы).
+    serviceApiRate: createRateLimit(limits.serviceApiPerKey || DEFAULT_LIMITS.serviceApiPerKey),
+    serviceApiConcurrent: createConcurrency(limits.serviceApiConcurrentPerKey || DEFAULT_LIMITS.serviceApiConcurrentPerKey),
     // Сверка с Signal: сверка по снимку — 60 в минуту на пользователя, решения и правки администратора — 30, ручной обход — 1.
     signalMatch: createRateLimit(limits.signalMatchPerUser || { max: 60, windowMs: 60_000 }),
     signalWrite: createRateLimit(limits.signalWritePerUser || { max: 30, windowMs: 60_000 }),
@@ -1040,13 +1040,13 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   }
   if (mailOutbox) app.decorate('mailOutbox', mailOutbox)
 
-  // Внешний API «Тендеры» — служебный ключ в шлюзе и маршруте файлов (src/lib/tendersApi.js); только своя база.
-  const tendersApi = gatewayOn ? createTendersApi({ apiKeys, limiters }) : null
+  // Внешние API «Тендеры» и «Заявки на ДС» — служебный ключ в шлюзе и маршрутах файлов (src/lib/serviceApi.js); только своя база.
+  const serviceApi = gatewayOn ? createServiceApi({ apiKeys, limiters }) : null
   const ctx = { signup, signupAdmin, pow, config, getS3, getAnthropic, getServiceClient, limiters, db,
     verifyUserToken, allow: deps.allow || ALLOW, mint, beforeGateway, gatewayOn, isReadOnly, loadStatus,
     principal, authService, sessions, isSuperadmin, apiKeys, coverThumbs: deps.coverThumbs, coverThumbWaitMs: deps.coverThumbWaitMs,
     oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow, protectedColumns: deps.protectedColumns,
-    signal: signalCtx, estimat: estimatCtx, tendersApi }
+    signal: signalCtx, estimat: estimatCtx, serviceApi }
   registerAuth(app, ctx)
   registerOidc(app, ctx)
   registerIdentityAdmin(app, ctx)

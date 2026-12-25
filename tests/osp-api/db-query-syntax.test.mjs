@@ -75,8 +75,8 @@ describe('строгий разбор не отказывает порталу �
     assert.ok(most >= 5 && most * 5 <= MAX_SELECT_RELATIONS, `связей в самом большом select — ${most}`)
   })
 
-  it('примеры docs/TENDERS_API*.md и запросы интерфейса из проверки колонок проходят разбор адреса', { skip }, () => {
-    for (const file of ['TENDERS_API.md', 'TENDERS_API_AGENT.md']) {
+  it('примеры docs/TENDERS_API*.md, docs/DC_REQUESTS_API.md и запросы интерфейса из проверки колонок проходят разбор адреса', { skip }, () => {
+    for (const file of ['TENDERS_API.md', 'TENDERS_API_AGENT.md', 'DC_REQUESTS_API.md']) {
       const text = fs.readFileSync(path.join(ROOT, 'docs', file), 'utf8')
       const selects = docSelects(text)
       assert.ok(selects.length >= 3, `${file}: ${selects.length}`)
