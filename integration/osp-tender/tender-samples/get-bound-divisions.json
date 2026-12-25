@@ -1,0 +1,129 @@
+{
+  "about": "Список после миграции 20270417: справочник divisions и division у тендера.",
+  "request": {
+    "method": "GET",
+    "url": "/api/integration/v1/tenders?estimatProjectId=000026b8-0000-4000-8000-0000000003d6&active=true",
+    "headers": {
+      "Authorization": "Bearer <синтетический ключ>",
+      "X-Actor-Kc-Sub": "000026b8-0000-4000-8000-0000000003d9",
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033",
+      "Idempotency-Key": "000026b8-0000-4000-8000-0000000003e1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "X-Correlation-Id": "000026b8-0000-4000-8000-000000000033"
+    },
+    "body": {
+      "binding": {
+        "state": "bound",
+        "objectId": "000026b8-0000-4000-8000-0000000003d4",
+        "objectName": "Синтетический объект"
+      },
+      "divisions": [
+        {
+          "code": "monolith",
+          "label": "Монолит"
+        },
+        {
+          "code": "nvf_spk",
+          "label": "НВФ/СПК"
+        },
+        {
+          "code": "general",
+          "label": "Общестроительные работы"
+        },
+        {
+          "code": "hvac_water",
+          "label": "ОВиВК"
+        },
+        {
+          "code": "electrical",
+          "label": "ЭОМ/СС"
+        },
+        {
+          "code": "finishing",
+          "label": "Отделка"
+        }
+      ],
+      "items": [
+        {
+          "tenderId": "000026b8-0000-4000-8000-0000000003db",
+          "number": "999",
+          "name": "Синтетический тендер",
+          "status": {
+            "code": "procedure",
+            "label": "Идёт тендерная процедура"
+          },
+          "type": "main",
+          "division": "monolith",
+          "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003db",
+          "canAttach": true,
+          "canCreateVor": true,
+          "vors": [
+            {
+              "targetVorId": "a5f934a2-98bf-4c4f-8f26-6dc5f3a9a930",
+              "name": "Новый слот",
+              "kind": "linked",
+              "canAttach": true,
+              "targetVersion": "3",
+              "link": {
+                "linkId": "835a92eb-860b-41e0-ad8c-1e3721c6e262",
+                "linkedAt": "2026-12-24T14:05:13.663502+00:00",
+                "sourceVorId": "000026b8-0000-4000-8000-0000000000b5",
+                "sourceVorNo": 82,
+                "linkedByName": "Сотрудник теста",
+                "lastSeenToken": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+                "releasedToken": null,
+                "sourceProjectId": "000026b8-0000-4000-8000-0000000003d6",
+                "sourceEstimateId": "90000000-0000-4000-8000-000000000001"
+              },
+              "actuality": "not_released"
+            },
+            {
+              "targetVorId": "000026b8-0000-4000-8000-0000000003de",
+              "name": "Ручная ВОР",
+              "kind": "manual",
+              "canAttach": true,
+              "targetVersion": "0",
+              "link": null,
+              "actuality": null
+            }
+          ]
+        },
+        {
+          "tenderId": "000026b8-0000-4000-8000-0000000003fc",
+          "number": "998",
+          "name": "Отделочные работы",
+          "status": {
+            "code": "vor_prep",
+            "label": "Подготовка ВОР"
+          },
+          "type": "main",
+          "division": "finishing",
+          "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003fc",
+          "canAttach": true,
+          "canCreateVor": true,
+          "vors": []
+        },
+        {
+          "tenderId": "000026b8-0000-4000-8000-0000000003fd",
+          "number": "997",
+          "name": "Без подразделения",
+          "status": {
+            "code": "summary",
+            "label": "Подведение итогов"
+          },
+          "type": "main",
+          "division": null,
+          "url": "https://tender.example.invalid/tenders/000026b8-0000-4000-8000-0000000003fd",
+          "canAttach": true,
+          "canCreateVor": true,
+          "vors": []
+        }
+      ],
+      "nextCursor": null
+    }
+  }
+}

@@ -1,5 +1,5 @@
-// Подвкладка «Реквизиты»: наименования, коды, ОКВЭД, адреса (и бывшие), телефоны, почты, сайты, банки, численность и зарплата, статистика,
-// даты внесения сведений, источник отчёта и замечания разбора.
+// Подвкладка «Реквизиты»: наименования, коды, ОКВЭД, адреса (и бывшие), банки, численность и зарплата, статистика, даты внесения сведений,
+// источник отчёта и замечания разбора. Телефоны, почта и сайты — здесь, только пока сайтов нет: вместе с сайтами они на вкладке «Сайты».
 import { FieldList } from '../../../shared/ui/field-list'
 import FocusDataTable from './FocusDataTable'
 import { Fields, FocusCard, dated, joined, present } from './FocusFields'
@@ -174,7 +174,8 @@ function Warnings({ details }) {
   )
 }
 
-export default function FocusRequisitesTab({ report, details }) {
+// details — без контактов, ушедших на вкладку «Сайты»; parsed — сведения как разобраны: по ним замечания разбора.
+export default function FocusRequisitesTab({ report, details, parsed }) {
   const { source } = report
   const sourceFields = [
     { label: 'Вид выгрузки', value: sourceKind(source) === 'company' ? 'Карточка компании' : 'Реестр «Мои контрагенты»' },
@@ -197,7 +198,7 @@ export default function FocusRequisitesTab({ report, details }) {
       <FocusCard title="Источник отчёта">
         <FieldList fields={sourceFields} emptyText={NO_DATA} />
       </FocusCard>
-      {details && <Warnings details={details} />}
+      {parsed && <Warnings details={parsed} />}
     </>
   )
 }

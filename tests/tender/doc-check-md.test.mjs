@@ -70,9 +70,9 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
       // У понятийного соглашения .md уже есть (загрузил бот), у договора — нет.
       assert.equal(await uploadBtn(modal, CONCEPT).count(), 0)
       assert.match(await hasBtn(modal, CONCEPT).getAttribute('title'), /Понятийное соглашение СУ2\.pdf\.md — ключ API: Бот распознавания · \d{2}\.\d{2}\.\d{4}/)
-      // Порядок кнопок строки: .md, скачать, удалить.
+      // Порядок кнопок строки: перенести (с мышью скрыта), .md, скачать, удалить.
       assert.deepEqual(await row(modal, DP).locator('.dc-file-actions > button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label').split(' ')[0])),
-        ['Загрузить', 'Скачать', 'Удалить'])
+        ['Перенести', 'Загрузить', 'Скачать', 'Удалить'])
 
       const chooser = page.waitForEvent('filechooser')
       await uploadBtn(modal, DP).click()

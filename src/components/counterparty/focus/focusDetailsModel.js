@@ -1,6 +1,6 @@
 // Модель подвкладок отчёта «Контур.Фокус» — без React: какие подвкладки показать и что под ними написать об источнике, форматы чисел и дат
 // таблиц, подписи о сокращённых при загрузке списках. Сами сведения нормализует normalizeDetails (focusModel.js).
-import { NO_DATA, sourceKind, sourceLabel } from './focusModel.js'
+import { NO_DATA, hasValue, sourceKind, sourceLabel } from './focusModel.js'
 
 const MINUS = '\u2212'
 const NBSP = '\u00a0'
@@ -15,7 +15,7 @@ export const FOCUS_TABS = [
   { id: 'taxes', title: 'Налоги' },
   { id: 'courts', title: 'Суды' },
   { id: 'procurement', title: 'Госзакупки' },
-  { id: 'licenses', title: 'Лицензии и СРО' },
+  { id: 'licenses', title: 'СРО' },
   { id: 'requisites', title: 'Реквизиты' },
 ]
 
@@ -27,7 +27,6 @@ export const LINK_LISTS = [
   ['shareholders', 'Акционеры'],
   ['formerFounders', 'Бывшие акционеры и бывшие учредители'],
   ['owners', 'Конечные владельцы'],
-  ['foundedCompanies', 'Учрежденные юрлица'],
   ['shares', 'Доля акций в организациях'],
   ['predecessors', 'Предшественники'],
   ['successors', 'Преемники'],
@@ -57,14 +56,14 @@ const PRESENCE = {
     const count = LINK_LISTS.reduce((sum, [key]) => sum + d[key].length, 0)
     return { has: count > 0, count }
   },
-  finance: (d) => ({ has: d.finance.rows.length > 0 || d.finance.notes.length > 0 || anyValue(d.fns) || d.leasing.length > 0, count: null }),
+  finance: (d) => ({ has: d.finance.rows.length > 0 || d.finance.notes.length > 0 || anyValue(d.fns), count: null }),
   taxes: (d) => ({ has: hasTaxes(d.taxesPaid) || hasTaxes(d.taxDebts) || d.taxBurden.rows.length > 0, count: null }),
   courts: (d) => {
     const count = d.arbitration.plaintiff.length + d.arbitration.defendant.length
     return { has: count > 0, count }
   },
   procurement: (d) => ({ has: procurementRows(d).length > 0, count: null }),
-  licenses: (d) => ({ has: d.licenses.length > 0 || d.sro.length > 0 || anyValue(d.ekg), count: d.licenses.length + d.sro.length || null }),
+  licenses: (d) => ({ has: d.sro.length > 0 || anyValue(d.ekg), count: d.sro.length || null }),
   requisites: () => ({ has: true, count: null }),
 }
 
@@ -85,11 +84,11 @@ export function visibleTabs(details) {
 const TAB_SOURCE_KEYS = {
   summary: ['procurement', 'lists', 'notes', 'enforcement', 'otherInfo'],
   links: LINK_LISTS.map(([key]) => key),
-  finance: ['finance', 'fns', 'leasing'],
+  finance: ['finance', 'fns'],
   taxes: ['taxesPaid', 'taxDebts', 'taxBurden'],
   courts: ['arbitration'],
   procurement: ['procurement'],
-  licenses: ['licenses', 'sro', 'ekg'],
+  licenses: ['sro', 'ekg'],
   requisites: [
     'names', 'kpp', 'registration', 'contacts', 'formerAddresses', 'codes', 'taxOffice', 'okvedExtra', 'bankAccounts', 'staff', 'statistics', 'recordDates',
   ],
@@ -142,8 +141,8 @@ export const KEPT_SECTIONS = {
 // Какие из разделов показаны на подвкладке.
 const TAB_KEPT_SECTIONS = { summary: ['status', 'checks', 'finance', 'arbitration', 'enforcement', 'otherInfo'], requisites: ['requisites'] }
 
-// Происхождение поля из ответа сервера: { date, kind } или null.
-function keptOrigin(report, path) {
+/** Происхождение поля стандартного блока, перенесённого из выгрузки с другой датой (report.keptFields): { date, kind } или null. */
+export function keptOrigin(report, path) {
   const raw = report.keptFields?.[path]
   if (!raw || (raw.kind !== 'registry' && raw.kind !== 'company') || formatDay(raw.date) === DASH) return null
   return { date: raw.date, kind: raw.kind }
@@ -178,17 +177,27 @@ export function keptNote(report, fields) {
   return [...groups].map(([label, titles]) => `${label}: ${[...titles].join(', ')}.`).join(' ')
 }
 
+/** Источники без повторов в порядке показа: сначала карточка компании, внутри вида — по дате. */
+export function sortSources(list) {
+  const found = new Map(list.map(({ kind, date }) => [`${kind} ${date ?? ''}`, { kind, date: date ?? null }]))
+  return [...found.values()].sort((a, b) => a.kind.localeCompare(b.kind) || String(a.date).localeCompare(String(b.date)))
+}
+
 /**
  * Из каких выгрузок и на какую дату данные подвкладки: [{ kind: 'company' | 'registry', date }] без повторов, сначала карточка компании.
+ * У вкладок разделов «Другой информации» источники свои — sectionTabs (focusSectionsModel.js).
  * @param {string} tabId
- * @param {import('./focusModel.js').FocusReport} report
+ * @param {import('./focusModel.js').FocusReport} report отчёт с теми строками «Другой информации», что остались в «Сводке»
  * @param {import('./focusModel.js').FocusDetails | null} details
  */
 export function tabSources(tabId, report, details) {
-  const found = new Map()
-  const add = (kind, date) => found.set(`${kind} ${date ?? ''}`, { kind, date: date ?? null })
+  const found = []
+  const add = (kind, date) => found.push({ kind, date })
+  // Все строки «Другой информации» ушли на свои вкладки (или их нет) — её даты у «Сводки» не называются.
+  const noOtherInfo = !hasValue(report.company?.otherInfo)
   if (STANDARD_TABS.has(tabId)) add(sourceKind(report.source), report.reportDate)
   for (const section of TAB_KEPT_SECTIONS[tabId] ?? []) {
+    if (noOtherInfo && section === 'otherInfo') continue
     for (const [path] of KEPT_SECTIONS[section]) {
       const origin = keptOrigin(report, path)
       if (origin) add(origin.kind, origin.date)
@@ -197,10 +206,11 @@ export function tabSources(tabId, report, details) {
   if (details) {
     const prefixes = TAB_SOURCE_KEYS[tabId] ?? []
     for (const [key, kind] of Object.entries(details.sources)) {
+      if (noOtherInfo && key === 'otherInfo') continue
       if (prefixes.some((p) => key === p || key.startsWith(`${p}.`))) add(kind, kind === 'registry' ? registryDateOf(details, key) : details.reportDate)
     }
   }
-  return [...found.values()].sort((a, b) => a.kind.localeCompare(b.kind) || String(a.date).localeCompare(String(b.date)))
+  return sortSources(found)
 }
 
 // ── Форматы ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -263,12 +273,16 @@ export function hasCaseDetails(item) {
  * @param {import('./focusModel.js').FocusDetails} details
  * @param {string[]} keys возможные ключи details.truncated для этого списка
  * @param {number} shown сколько записей в списке
+ * @param {string | null} [title] название списка — когда под одной таблицей их несколько
  * @returns {string | null}
  */
-export function truncationNote(details, keys, shown) {
+export function truncationNote(details, keys, shown, title = null) {
   for (const key of keys) {
     const total = details.truncated[key]
-    if (Number.isSafeInteger(total) && total > shown) return `Показано ${AMOUNT_FORMAT.format(shown)} из ${AMOUNT_FORMAT.format(total)} — остальное в выгрузке не сохранено.`
+    if (Number.isSafeInteger(total) && total > shown) {
+      const head = title ? `${title}: показано` : 'Показано'
+      return `${head} ${AMOUNT_FORMAT.format(shown)} из ${AMOUNT_FORMAT.format(total)} — остальное в выгрузке не сохранено.`
+    }
   }
   return null
 }
@@ -327,12 +341,15 @@ const SHARED_LISTS = { 'contacts.phones': 'phones', 'contacts.sites': 'sites', h
 // Списки, которые есть только в реестре.
 const REGISTRY_LISTS = ['formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'predecessors', 'successors', 'formerAddresses']
 
-/** Подпись о сокращённом списке по ключу сведений (heads, contacts.phones, formerHeads…): ключ берётся той части, из которой список. */
-export function listNote(details, key, shown) {
-  if (REGISTRY_LISTS.includes(key)) return truncationNote(details, [`registry.${key}`], shown)
-  if (SHARED_LISTS[key] && details.sources[key] === 'registry') return truncationNote(details, [`registry.${SHARED_LISTS[key]}`], shown)
-  return truncationNote(details, [key], shown)
+/** Ключ details.truncated списка по ключу сведений: у списков реестра и у общих полей, взятых из реестра, — с префиксом «registry.». */
+export function truncationKey(details, key) {
+  if (REGISTRY_LISTS.includes(key)) return `registry.${key}`
+  if (SHARED_LISTS[key] && details.sources[key] === 'registry') return `registry.${SHARED_LISTS[key]}`
+  return key
 }
+
+/** Подпись о сокращённом списке по ключу сведений (heads, contacts.phones, formerHeads…): ключ берётся той части, из которой список. */
+export const listNote = (details, key, shown, title = null) => truncationNote(details, [truncationKey(details, key)], shown, title)
 
 // Ключи сокращений, у которых есть своя подпись рядом с таблицей; остальные — строками в «Замечаниях разбора».
 const NOTED_KEYS = new Set([

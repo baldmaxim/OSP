@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
-import { deleteDocument, fetchDocuments, uploadFile } from '../../services/s3'
+import { deleteDocument, fetchDocuments, moveDocument, uploadFile } from '../../services/s3'
 import { takePrefetched } from '../../services/docCheckCard'
 import { fetchDocCheckMd, isPdfDoc, mdAuthor, mdNameOf, openDocCheckMd, removeDocCheckMd, saveDocCheckMd } from '../../services/docCheckMd'
 import { downloadS3File, downloadServedFile } from '../FileDownload'
@@ -35,6 +35,11 @@ import { DOC_CHECK_CHAT_CATEGORY, DOC_CHECK_CONCEPT_CATEGORY, fmtDocDateTime, fo
 // скачать, серой кнопки нет. Список .md читается вместе с файлами отдельным запросом: не прочитался (сервер без функции,
 // сбой) — кнопок «.md» нет, остальное работает как раньше.
 
+// Перенос между частями 1 и 2 (24.12.2026, решение пользователя: «как карточку в таск-трекере»): строку файла перетаскивают в
+// соседнюю часть; меняется только doc_category — файл, имя и «.md» те же, в истории заявки — «Файл перенесён». Право — то же,
+// что на удаление; файлы из обсуждения не переносятся. На сенсорном экране перетаскивания нет — у строки кнопка «Перенести»
+// (с клавиатуры она же показывается при фокусе).
+
 const SignalUploadDialog = lazy(() => import('../signal/SignalUploadDialog'))
 
 const OWNER = 'doc_check_request'
@@ -49,6 +54,10 @@ const NO_POSTED = new Set()
 const NO_BUSY = new Set()
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
+// Своя метка переноса строки: чужое перетаскивание (текст, ссылка) части не принимают.
+const MOVE_TYPE = 'application/x-osp-doc-check-file'
+const carriesRow = (e) => [...(e.dataTransfer?.types || [])].includes(MOVE_TYPE)
+const otherPart = (part) => DOC_CHECK_FILE_PARTS.find(p => !p.readOnly && p.key !== part.key)
 
 export default function DocCheckFiles({
   requestId, canEdit, note = null, onChange, postedChatIds = NO_POSTED, canViewContracts = false, signalUpload = null, onSignalUploaded,
@@ -58,6 +67,8 @@ export default function DocCheckFiles({
   const [state, setState] = useState('loading') // loading | ready | error
   const [uploading, setUploading] = useState(null) // ключ части, куда грузим
   const [over, setOver] = useState(null)
+  const [dragging, setDragging] = useState(null) // строка, которую тащат в другую часть
+  const [moving, setMoving] = useState(NO_BUSY)
   const [preview, setPreview] = useState(null)
   const inputs = useRef({})
   const signalCtx = signalUpload?.contract?.id ? signalUpload : null
@@ -140,6 +151,26 @@ export default function DocCheckFiles({
     }
   }
 
+  // Строка сразу встаёт в новую часть; отказ сервера — сообщением, список перечитывается.
+  const move = async (doc, part) => {
+    if (moving.has(doc.id) || partOf(doc) === part.key) return
+    setMoving(prev => new Set(prev).add(doc.id))
+    // У «Загружаемых документов» своей категории нет — это значение колонки по умолчанию (пустой она не бывает).
+    const category = part.category || 'general'
+    setDocs(prev => prev.map(d => (d.id === doc.id ? { ...d, doc_category: category } : d)))
+    try {
+      await moveDocument(doc, category)
+      onChange?.()
+    } catch (err) {
+      setDocs(prev => prev.map(d => (d.id === doc.id ? { ...d, doc_category: doc.doc_category } : d)))
+      alert(`Не удалось перенести файл: ${err.message || err}`)
+      load()
+    } finally {
+      setMoving(prev => { const next = new Set(prev); next.delete(doc.id); return next })
+    }
+  }
+  const dragEnd = () => { setDragging(null); setOver(null) }
+
   const download = async (doc) => {
     try {
       await downloadS3File(doc.s3_key, doc.file_name)
@@ -190,10 +221,20 @@ export default function DocCheckFiles({
   }
   const mdNote = (item) => (item ? [mdAuthor(item), fmtDocDateTime(item.uploadedAt)].filter(Boolean).join(' · ') : null)
 
+  // Часть принимает файлы с компьютера и строку из соседней части.
+  const accepts = (e, part) => (carriesRow(e) ? !!dragging && partOf(dragging) !== part.key : carriesFiles(e))
   const dropProps = (part) => (canEdit ? {
-    onDragOver: (e) => { if (carriesFiles(e)) { e.preventDefault(); setOver(part.key) } },
+    onDragOver: (e) => { if (accepts(e, part)) { e.preventDefault(); setOver(part.key) } },
     onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(null) },
-    onDrop: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); setOver(null); upload(part, e.dataTransfer.files) },
+    onDrop: (e) => {
+      if (!accepts(e, part)) return
+      e.preventDefault()
+      setOver(null)
+      if (!carriesRow(e)) { upload(part, e.dataTransfer.files); return }
+      const doc = dragging
+      dragEnd()
+      move(doc, part)
+    },
   } : {})
 
   return (
@@ -249,8 +290,20 @@ export default function DocCheckFiles({
                 {list.map(doc => {
                   const item = md?.get(doc.id) || null
                   const hasMd = !!md && isPdfDoc(doc) && (!!item || canEdit)
+                  const movable = editable && !moving.has(doc.id)
+                  const target = editable ? otherPart(part) : null
                   return (
-                    <li key={doc.id} className={`dc-file${hasMd ? ' has-md' : ''}`}>
+                    <li
+                      key={doc.id}
+                      className={`dc-file${hasMd ? ' has-md' : ''}${movable ? ' is-movable' : ''}${dragging?.id === doc.id ? ' is-dragging' : ''}`}
+                      draggable={movable || undefined}
+                      onDragStart={movable ? (e) => {
+                        e.dataTransfer.effectAllowed = 'move'
+                        e.dataTransfer.setData(MOVE_TYPE, doc.id)
+                        setDragging(doc)
+                      } : undefined}
+                      onDragEnd={movable ? dragEnd : undefined}
+                    >
                       <span className="dc-file-icon" aria-hidden="true"><PaperclipIcon size={14} /></span>
                       <div className="dc-file-main">
                         <button type="button" className="dc-file-name" title={`Открыть: ${doc.file_name}`} onClick={() => setPreview(doc)}>
@@ -261,6 +314,16 @@ export default function DocCheckFiles({
                         </span>
                       </div>
                       <div className="dc-file-actions">
+                        {target && (
+                          <button
+                            type="button"
+                            className="dc-icon-btn dc-file-btn dc-file-move"
+                            aria-label={`Перенести в «${target.title}»: ${doc.file_name}`}
+                            title={`Перенести в «${target.title}»`}
+                            disabled={moving.has(doc.id)}
+                            onClick={() => move(doc, target)}
+                          >{part.key === 'concept' ? '↓' : '↑'}</button>
+                        )}
                         {hasMd && (
                           <MdFileButton
                             title={doc.file_name}

@@ -13,7 +13,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const SHARED_FILES = [
   'vorMaterialsSheet.js', 'vorMaterials.js', 'tenderEstimateVersions.js', 'estimatLiveDiff.js', 'estimatVorBook.js', 'estimatBookCheck.js', 'tenderStatuses.js', 'supplyAutoImport.js', 'supplyRateHelpers.js',
   'vorFiles.js', 'fileRename.js', 'bidVor.js', 'bidPrice.js', 'xlsxXml.js', 'supplySimilarity.js', 'docVersions.js',
-  'contractorSignupRules.js', 'phoneFormat.js', 'sheetFormulas.js', 'contractNumbering.js', 'matchName.js',
+  'contractorSignupRules.js', 'phoneFormat.js', 'sheetFormulas.js', 'contractNumbering.js', 'matchName.js', 'vorDivisions.js',
 ]
 export const SRC_DIR = path.join(ROOT, 'src', 'utils')
 export const DEST_DIR = path.join(ROOT, 'server', 'osp-api', 'src', 'shared')

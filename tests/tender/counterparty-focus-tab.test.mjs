@@ -5,6 +5,8 @@
 //   • 403, 404, сбой и «Повторить», пауза простоя, сбой сверки при показанном отчёте;
 //   • событие «импорт применён» — одна новая сверка вместо начатой;
 //   • телефон 320/390 и обе темы — без переполнения; замеры запросов и байтов (план §5 п. 4) — в выводе теста;
+//   • разделы «Другой информации» («Раздел [число]») — свои вкладки с числом и ссылкой в Фокус; ряд вкладок: стрелки для мыши, прокрутка к выбранной;
+//   • «Лизинг» и «Лицензии» таблицами: сортировка, раскрытие, «Показать все», статусы лицензий, линии столбцов, карточки телефона;
 //   • подвкладки по темам: пустые не показываются, стрелки, таблицы, дела раскрываются, «Показать все», под подвкладкой — из какой выгрузки данные;
 //   • тексты судов тяжёлого отчёта — один запрос при первом раскрытии дела, загрузка и сбой с «Повторить»;
 //   • каждое поле отчёта, собранного настоящим focusReport из обеих выгрузок (в том числе из настоящих книг через базу), видно хотя бы в одной подвкладке;
@@ -20,6 +22,7 @@ import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { focusReport } from '../../server/osp-api/src/lib/counterpartiesData.js'
 import { formatExactMoney, formatImportedAt, formatStaffCount } from '../../src/components/counterparty/focus/focusModel.js'
+import { FOCUS_COMPANY_URL } from '../../src/components/counterparty/focus/focusSectionsModel.js'
 
 const launch = browserLaunchOptions()
 const POLL_MS = 20_000
@@ -38,6 +41,22 @@ const TEXT = {
 // ИНН юридического лица (10 знаков) с верной контрольной цифрой — для вымышленных реквизитов теста.
 const inn10 = (base9) => base9 + String(base9.split('').reduce((sum, d, i) => sum + Number(d) * [2, 4, 10, 3, 5, 9, 4, 6, 8][i], 0) % 11 % 10)
 const NEW_INN = inn10('500100732')
+
+// Разделы «Другой информации»: названия — как в выгрузке; второе значение — id вкладки раздела.
+const SECTION_NAMES = [
+  'Проверки', 'Лизингополучатель', 'Лицензии', 'Товарные знаки', 'Сертификаты и декларации', 'Сайты', 'Смена региона', 'Учрежденные юрлица', 'Залогодатель',
+]
+const SECTION_TABS = {
+  Проверки: 'checks', Лизингополучатель: 'leasing', Лицензии: 'permits', 'Товарные знаки': 'marks', 'Сертификаты и декларации': 'certs',
+  Сайты: 'sites', 'Смена региона': 'region', 'Учрежденные юрлица': 'founded', Залогодатель: 'pledges',
+}
+// Пять разделов только с количеством: [id вкладки, подпись, заголовок карточки, число].
+const COUNT_SECTIONS = [
+  ['checks', 'Проверки', 'Проверки', 3], ['marks', 'Товарные знаки', 'Товарные знаки', 1], ['certs', 'Сертификаты', 'Сертификаты и декларации', 12],
+  ['region', 'Смена региона', 'Смена региона', 1], ['pledges', 'Залоги', 'Залоги', 4],
+]
+const COUNT_LINES = ['Проверки [3]', 'Товарные знаки [1]', 'Сертификаты и декларации [12]', 'Смена региона [1]', 'Залогодатель [4]']
+const COUNT_NOTICE = 'В выгрузке реестра только количество. Записи смотрите в Фокусе.'
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const CARD_INN = '123456789012' // ИНН всех карточек стенда (tests/tender/ui/seed.js)
@@ -118,7 +137,32 @@ describe('Карточка контрагента: вкладка «Контур
   const selectedSub = (page) => page.locator('.cpf-tabs [role="tab"][aria-selected="true"]').evaluate((n) => n.firstChild.textContent.trim())
   const sourceLines = (page) => page.locator('.cpf-source .cpf-source-date').allInnerTexts().then((lines) => lines.map((l) => l.trim()))
   const fieldOf = (page, label) => panel(page).locator('dt', { hasText: new RegExp(`^${label}$`) }).locator('xpath=following-sibling::dd[1]')
-  const ALL_SUBTABS = ['Сводка', 'Связи', 'Финансы', 'Налоги', 'Суды', 'Лицензии и СРО', 'Реквизиты']
+  const MAIN_SUBTABS = ['Сводка', 'Связи', 'Финансы', 'Налоги', 'Суды', 'СРО', 'Реквизиты']
+  // Отчёт по карточке компании без строк разделов: лизинг, лицензии и сайты — по спискам.
+  const ALL_SUBTABS = [...MAIN_SUBTABS, 'Лизинг', 'Лицензии', 'Сайты']
+  const tabCounts = (page) => page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => Object.fromEntries(nodes.map((n) => [n.dataset.tab, n.querySelector('.cpf-tab-count')?.textContent ?? null])))
+  // Отчёт из обеих выгрузок с заданной «Другой информацией» реестра — вместо показанного.
+  const pushSections = (page, otherInfo, patch = {}, id = 'cp-1') => page.evaluate((args) => {
+    window.__focusFake.setReport(args.id, window.__focusFake.sectionsReport(args.id, args.otherInfo, args.patch))
+    window.__focusFake.importApplied()
+  }, { id, otherInfo, patch })
+  const otherCard = (page) => panel(page).locator('.cpf-card', { has: page.locator('.cpf-heading', { hasText: 'Другая информация' }) })
+  // Контраст текста элементов с их фоном (слои фона предков складываются на холсте: color-mix и прозрачность считает браузер).
+  const contrasts = (page, selector) => page.evaluate((query) => {
+    const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
+    const paint = (colors) => {
+      for (const color of ['#fff', ...colors]) { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1) }
+      return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
+    }
+    const light = (rgb) => rgb.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+    return [...document.querySelectorAll(query)].map((el) => {
+      const layers = []
+      for (let node = el; node; node = node.parentElement) layers.unshift(getComputedStyle(node).backgroundColor)
+      const [hi, lo] = [light(paint([...layers, getComputedStyle(el).color])), light(paint(layers))].sort((a, b) => b - a)
+      return { text: el.textContent.trim().slice(0, 30), ratio: Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100 }
+    })
+  }, selector)
+  const noTransitions = (page) => page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' })
 
   it('до открытия вкладки запросов отчёта нет, при открытии — один; закрытие вкладки и карточки останавливает сверку', async () => {
     const { page, errors, close } = await openPage(q(), { clock: true })
@@ -602,9 +646,9 @@ describe('Карточка контрагента: вкладка «Контур
       await openCard(page, 'Подрядчик 01')
       await openTab(page)
       await waitState(page, 'ready')
-      // «Госзакупок» нет: в карточке компании их не бывает. Счётчики: связи 1+2+1, суды 30+1, лицензии и СРО 1+1.
+      // «Госзакупок» нет: в карточке компании их не бывает. Счётчики: связи 1+2+1, суды 30+1, СРО, лизинг, лицензии и сайты — по одной.
       assert.deepEqual(await subTitles(page), ALL_SUBTABS)
-      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.querySelector('.cpf-tab-count')?.textContent ?? null)), [null, '4', null, null, '31', '2', null])
+      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.querySelector('.cpf-tab-count')?.textContent ?? null)), [null, '4', null, null, '31', '1', null, '1', '1', '1'])
       assert.equal(await selectedSub(page), 'Сводка')
       assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026'])
       assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'company')
@@ -612,9 +656,9 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(await panel(page).innerText(), /Входит в списки[\s\S]*Список поставщиков \(вымышленный\)/)
 
       // Ряд вкладок: в порядке Tab — только выбранная; стрелки, Home и End переключают и переносят фокус; панель подписана вкладкой.
-      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.tabIndex)), [0, -1, -1, -1, -1, -1, -1])
+      assert.deepEqual(await page.locator('.cpf-tabs [role="tab"]').evaluateAll((nodes) => nodes.map((n) => n.tabIndex)), [0, -1, -1, -1, -1, -1, -1, -1, -1, -1])
       await subTab(page, 'Сводка').focus()
-      for (const [key, title] of [['ArrowRight', 'Связи'], ['End', 'Реквизиты'], ['ArrowRight', 'Сводка'], ['ArrowLeft', 'Реквизиты'], ['Home', 'Сводка']]) {
+      for (const [key, title] of [['ArrowRight', 'Связи'], ['End', 'Сайты'], ['ArrowRight', 'Сводка'], ['ArrowLeft', 'Сайты'], ['Home', 'Сводка']]) {
         await page.keyboard.press(key)
         assert.equal(await selectedSub(page), title, key)
         assert.equal(await page.evaluate(() => document.activeElement?.firstChild?.textContent.trim()), title, `фокус после ${key}`)
@@ -632,7 +676,7 @@ describe('Карточка контрагента: вкладка «Контур
 
       // Финансы: формы с группами, по умолчанию — конец года; «Начало и конец» добавляет столбцы.
       await subTab(page, 'Финансы').click()
-      assert.deepEqual(await panel(page).locator('.cpf-subheading').allInnerTexts(), ['Форма 1 — бухгалтерский баланс', 'Форма 2 — отчёт о финансовых результатах', 'Договоры лизинга'])
+      assert.deepEqual(await panel(page).locator('.cpf-subheading').allInnerTexts(), ['Форма 1 — бухгалтерский баланс', 'Форма 2 — отчёт о финансовых результатах'])
       const form1 = panel(page).locator('.cpf-table').first()
       assert.deepEqual(await form1.locator('thead th').allTextContents(), ['Код', 'Показатель', '2022', '2023', '2024', '2025'])
       assert.deepEqual(await form1.locator('.cpf-group-row th').allTextContents(), ['Актив', 'Пассив'])
@@ -679,8 +723,9 @@ describe('Карточка контрагента: вкладка «Контур
       await head.click()
       assert.equal(await panel(page).locator('.cpf-case-body').count(), 0)
 
-      // Лицензии и СРО, ЭКГ: ссылка на первоисточник — обычная внешняя.
-      await subTab(page, 'Лицензии и СРО').click()
+      // СРО и ЭКГ (лицензий здесь нет — у них своя вкладка): ссылка на первоисточник — обычная внешняя.
+      await subTab(page, 'СРО').click()
+      assert.deepEqual(await panel(page).locator('.cpf-heading').allInnerTexts(), ['СРО', 'ЭКГ-рейтинг'])
       assert.equal(await fieldOf(page, 'Право в отношении объектов капитального строительства').innerText(), 'Да')
       const link = panel(page).locator('a', { hasText: 'Ссылка на первоисточник' })
       assert.deepEqual(await link.evaluate((a) => [a.getAttribute('href'), a.target, a.rel]), ['https://ekg.example.invalid/company', '_blank', 'noopener noreferrer'])
@@ -710,10 +755,11 @@ describe('Карточка контрагента: вкладка «Контур
       const notes = async (title) => { await subTab(page, title).click(); return panel(page).locator('.cpf-note').allInnerTexts() }
       const requisites = await notes('Реквизиты')
       for (const expected of [
-        'Показано 2 из 80 — остальное в выгрузке не сохранено.', 'Показано 40 из 400 — остальное в выгрузке не сохранено.',
-        'Показано 1 из 90 — остальное в выгрузке не сохранено.',
+        'Показано 40 из 400 — остальное в выгрузке не сохранено.', 'Показано 1 из 90 — остальное в выгрузке не сохранено.',
       ]) assert.ok(requisites.includes(expected), `${expected}: ${requisites.join(' | ')}`)
+      assert.ok(!requisites.join(' ').includes('из 80'), `телефоны ушли на «Сайты»: ${requisites.join(' | ')}`)
       assert.match(await panel(page).innerText(), /Длинные значения сокращены при загрузке: 2\./)
+      assert.deepEqual(await notes('Сайты'), ['Телефоны: показано 2 из 80 — остальное в выгрузке не сохранено.'])
       assert.ok((await notes('Финансы')).includes('Показаны последние 4 из 25 лет — более ранние в выгрузке не сохранены.'))
       assert.ok((await notes('Налоги')).includes('Показаны последние 2 из 80 периодов — более ранние в выгрузке не сохранены.'))
       const courts = await notes('Суды')
@@ -766,6 +812,825 @@ describe('Карточка контрагента: вкладка «Контур
     } finally { await close() }
   })
 
+  // ── Разделы «Другой информации» на своих вкладках ─────────────────────────────────────────────────────────
+  it('пять разделов «Другой информации» — свои вкладки с числом и датой реестра, ссылка в Фокус; в «Сводке» остаются только прочие строки', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushSections(page, ['Член ТПП РФ', 'Неизвестный раздел [2]', 'Лизингополучатель [2]', ...COUNT_LINES].join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      const [checks, ...others] = COUNT_SECTIONS.map(([, title]) => title)
+      const [marks, certs, region, pledges] = others
+      assert.deepEqual(await subTitles(page), [...MAIN_SUBTABS, checks, 'Лизинг', 'Лицензии', marks, certs, 'Сайты', region, pledges])
+      const counts = await tabCounts(page)
+      for (const [id, , , count] of COUNT_SECTIONS) assert.equal(counts[id], String(count), id)
+
+      // Незнакомый раздел остаётся строкой «Сводки»; под ней по-прежнему обе даты.
+      assert.equal(await otherCard(page).locator('.cpf-prewrap').innerText(), 'Член ТПП РФ\nНеизвестный раздел [2]')
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 23.12.2026'])
+
+      for (const [id, title, heading, count] of COUNT_SECTIONS) {
+        await subTab(page, title).click()
+        assert.equal(await panel(page).getAttribute('data-tab'), id)
+        assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), heading)
+        assert.equal(await panel(page).locator('.cpf-big').innerText(), String(count))
+        assert.equal((await panel(page).locator('.sh-notice').innerText()).trim(), COUNT_NOTICE)
+        const link = panel(page).locator('a', { hasText: 'Открыть в Фокусе' })
+        assert.deepEqual(await link.evaluate((a) => [a.getAttribute('href'), a.target, a.rel]), [`${FOCUS_COMPANY_URL}${CARD_INN}`, '_blank', 'noopener noreferrer'])
+        assert.deepEqual(await sourceLines(page), ['Реестр от 23.12.2026'])
+        assert.equal(await page.locator('.cpf-source').getAttribute('data-source-kind'), 'registry')
+      }
+
+      // Лизинг: карточка компании (22.12) старше реестра — на вкладке число реестра, расхождение подписано, под вкладкой обе даты.
+      assert.equal((await tabCounts(page)).leasing, '2')
+      await subTab(page, 'Лизинг').click()
+      assert.equal(await panel(page).locator('tbody tr').count(), 1)
+      assert.ok((await panel(page).locator('.cpf-note').allInnerTexts()).includes('По реестру от 23.12.2026 — 2, в списке — 1.'))
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 23.12.2026'])
+      await subTab(page, 'Залоги').click()
+
+      // Отчёт обновился, выбранный раздел пропал — открывается «Сводка»; без прочих строк карточки «Другая информация» нет, а даты реестра
+      // под «Сводкой» не называется.
+      await pushSections(page, COUNT_LINES.slice(0, -1).join('\n'))
+      await subTab(page, 'Залоги').waitFor({ state: 'detached' })
+      assert.equal(await selectedSub(page), 'Сводка')
+      assert.equal(await otherCard(page).count(), 0)
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('разделы без сведений (только реестр) и без права правки: вкладки с числами и датой отчёта; ссылка — по ИНН из 10 или 12 цифр', async () => {
+    const { page, errors, close } = await openPage(q('canEdit=0'), { clock: true })
+    try {
+      await openCard(page, 'Подрядчик 02')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await page.evaluate((otherInfo) => {
+        window.__focusFake.setReport('cp-2', window.__focusFake.report('cp-2', { company: { otherInfo } }))
+        window.__focusFake.importApplied()
+      }, COUNT_LINES.join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      assert.deepEqual(await subTitles(page), ['Сводка', 'Реквизиты', ...COUNT_SECTIONS.map(([, title]) => title)])
+      assert.equal(await page.locator('[data-action="company-update"]').count(), 0)
+      assert.equal(await otherCard(page).count(), 0)
+      await subTab(page, 'Проверки').click()
+      assert.deepEqual(await sourceLines(page), ['Реестр от 18.12.2026'])
+      const link = panel(page).locator('a', { hasText: 'Открыть в Фокусе' })
+      assert.equal(await link.getAttribute('href'), `${FOCUS_COMPANY_URL}${CARD_INN}`)
+
+      // ИНН на сервере сменился: 10 цифр — ссылка по нему; другое число знаков — ссылки нет, число и пояснение остаются.
+      for (const [inn, expected] of [[NEW_INN, `${FOCUS_COMPANY_URL}${NEW_INN}`], ['12345', null]]) {
+        await page.evaluate((value) => { window.__fakeDb.counterparties.find((c) => c.id === 'cp-2').inn = value; window.__focusFake.bump('cp-2') }, inn)
+        await page.clock.fastForward(POLL_MS)
+        if (expected) await panel(page).locator(`a[href="${expected}"]`).waitFor()
+        else await link.waitFor({ state: 'detached' })
+        assert.equal(await panel(page).locator('.cpf-big').innerText(), '3')
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('ряд вкладок шире окна: стрелки для мыши, выбранная вкладка на виду; прокручивается только ряд, при «меньше движения» — без анимации', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width: 900, height: 700 } })
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushSections(page, COUNT_LINES.join('\n'))
+      await subTab(page, 'Залоги').waitFor()
+      const row = page.locator('.cpf-tabs')
+      const left = page.locator('.cpf-tabs-move.is-left')
+      const right = page.locator('.cpf-tabs-move.is-right')
+      const scrollLeft = () => row.evaluate((el) => el.scrollLeft)
+      assert.equal(await row.evaluate((el) => el.scrollWidth > el.clientWidth), true, 'ряд шире окна')
+      await right.waitFor()
+      assert.equal(await left.count(), 0, 'в начале ряда левой стрелки нет')
+      assert.deepEqual(await right.evaluate((b) => [b.getAttribute('aria-hidden'), b.tabIndex]), ['true', -1], 'клавиатуре и диктору стрелка не нужна')
+
+      // Клавиатура: End — последняя вкладка целиком на виду и не под стрелкой; страница и карточка не сдвинулись.
+      const shifts = () => page.evaluate(() => [window.scrollX, window.scrollY, document.querySelector('.cp-detail-body').scrollLeft])
+      const before = await shifts()
+      await subTab(page, 'Сводка').focus()
+      await page.keyboard.press('End')
+      assert.equal(await selectedSub(page), 'Залоги')
+      const visible = () => page.evaluate(() => {
+        const box = document.querySelector('.cpf-tabs').getBoundingClientRect()
+        const tab = document.querySelector('.cpf-tabs [aria-selected="true"]').getBoundingClientRect()
+        const arrows = [...document.querySelectorAll('.cpf-tabs-move')].map((b) => b.getBoundingClientRect())
+        return tab.left >= box.left - 1 && tab.right <= box.right + 1 && arrows.every((a) => a.right <= tab.left + 1 || a.left >= tab.right - 1)
+      })
+      await left.waitFor()
+      await right.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => { const el = document.querySelector('.cpf-tabs'); return el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 })
+      assert.equal(await visible(), true)
+      assert.deepEqual(await shifts(), before)
+
+      // Выбранная вкладка посередине ряда — целиком между стрелками.
+      for (let i = 0; i < 6; i += 1) {
+        await page.keyboard.press('ArrowLeft')
+        await page.waitForTimeout(400)
+        assert.equal(await visible(), true, await selectedSub(page))
+      }
+      await page.keyboard.press('Home')
+      await left.waitFor({ state: 'detached' })
+
+      // Мышь: стрелка прокручивает ряд, фокус и выбор остаются на вкладке.
+      await right.click()
+      await page.waitForFunction(() => document.querySelector('.cpf-tabs').scrollLeft > 100)
+      assert.equal(await selectedSub(page), 'Сводка')
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'tab', 'фокус не ушёл на стрелку')
+      await left.click()
+      await page.waitForFunction(() => document.querySelector('.cpf-tabs').scrollLeft === 0)
+
+      // «Меньше движения»: прокрутка мгновенная — сдвиг виден сразу после нажатия.
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const moved = await right.evaluate((button) => { button.click(); return document.querySelector('.cpf-tabs').scrollLeft })
+      assert.ok(moved > 100, `сдвиг сразу: ${moved}`)
+      assert.equal(await scrollLeft(), moved)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const width of [1440, 390]) {
+    it(`ширина ${width}: отчёт добавил вкладки перед выбранной — она остаётся на виду; отчёт с тем же набором вкладок ряд не двигает`, async () => {
+      const phone = width < 640
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 900 }, phone })
+      try {
+        await openCard(page, 'Подрядчик 01', phone)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        const visible = () => {
+          const box = document.querySelector('.cpf-tabs').getBoundingClientRect()
+          const tab = document.querySelector('.cpf-tabs [aria-selected="true"]').getBoundingClientRect()
+          return tab.left >= box.left - 1 && tab.right <= box.right + 1
+        }
+        await pushSections(page, 'Залогодатель [4]')
+        await subTab(page, 'Залоги').click()
+        await page.waitForFunction(visible)
+
+        await pushSections(page, COUNT_LINES.join('\n'))
+        await subTab(page, 'Смена региона').waitFor()
+        assert.equal(await selectedSub(page), 'Залоги')
+        await page.waitForFunction(visible, null, { timeout: 10000 })
+
+        // Ряд прокручен рукой: плановая сверка («не изменилось») и новый отчёт с теми же вкладками его не двигают.
+        const row = page.locator('.cpf-tabs')
+        await row.evaluate((el) => el.scrollTo({ left: 0, behavior: 'instant' }))
+        const requests = await page.evaluate(() => window.__focusStats.card('cp-1').length)
+        await page.evaluate(() => window.__focusFake.importApplied())
+        await page.waitForFunction((n) => window.__focusStats.card('cp-1').length > n, requests)
+        await page.waitForTimeout(500)
+        assert.equal(await row.evaluate((el) => el.scrollLeft), 0, 'сверка без изменений')
+
+        await pushSections(page, COUNT_LINES.join('\n'), { registryDate: '2026-12-24' })
+        await page.locator('.cpf-source-date', { hasText: '24.12.2026' }).waitFor()
+        await page.waitForTimeout(500)
+        assert.equal(await row.evaluate((el) => el.scrollLeft), 0, 'те же вкладки')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  for (const width of [320, 360, 390]) {
+    it(`телефон ${width}: вкладки разделов — страница не шире экрана, цели касания от 44 px; контраст в обеих темах`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        await pushSections(page, COUNT_LINES.join('\n'))
+        await subTab(page, 'Залоги').waitFor()
+        const overflow = () => page.evaluate(() => {
+          const modal = document.querySelector('.cp-detail-modal')
+          const box = modal.getBoundingClientRect()
+          const wide = [...document.querySelectorAll('.cp-detail-body .cpf, .cp-detail-body .cpf *')]
+            .filter((el) => !el.closest('.cpf-tabs') || el.classList.contains('cpf-tabs'))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) })
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 60))
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, modal: modal.scrollWidth - modal.clientWidth, wide }
+        })
+        // Края ряда пальцу не мешают: касание достаётся вкладке под ними.
+        assert.equal(await page.locator('.cpf-tabs-move.is-right').evaluate((el) => getComputedStyle(el).pointerEvents), 'none')
+        for (const [, title] of COUNT_SECTIONS) {
+          await subTab(page, title).tap()
+          assert.ok((await subTab(page, title).boundingBox()).height >= 44, `вкладка «${title}»`)
+          const link = await panel(page).locator('a.cpf-focus-link').boundingBox()
+          assert.ok(link.height >= 44, `ссылка ${Math.round(link.height)} px`)
+          for (const mode of ['light', 'dark']) {
+            await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+            assert.deepEqual(await overflow(), { doc: 0, modal: 0, wide: [] }, `«${title}», ${mode}`)
+            const measured = await contrasts(page, '.cpf-only-count .cpf-big, .cpf-only-count .sh-notice__text, .cpf-only-count .cpf-focus-link, .cpf-tab[aria-selected="true"], .cpf-tab[aria-selected="true"] .cpf-tab-count')
+            assert.equal(measured.length, 5)
+            assert.deepEqual(measured.filter((m) => m.ratio < 4.5), [], `контраст «${title}», ${mode}`)
+          }
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  // ── «Лизинг» и «Лицензии» таблицами ──────────────────────────────────────────────────────────────────────
+  const lease = (patch) => ({
+    number: null, lessor: null, lessee: null, sublease: null, startDate: null, plannedEndDate: null, subject: null, status: null, endDate: null,
+    endReason: null, note: null, ...patch,
+  })
+  const LEASES = [
+    lease({ number: 'Л-2', subject: 'Кран', lessor: 'Бета-лизинг', startDate: '2023-05-01', plannedEndDate: '2027-05-01', status: 'Действует' }),
+    lease({ number: 'Л-10', subject: 'Бульдозер', lessor: 'Альфа-лизинг', startDate: '2022-01-01', plannedEndDate: '2024-01-01', status: 'Завершён', endDate: '2023-12-01', endReason: 'Выкуп', lessee: 'Вымышленный получатель', sublease: 'Нет' }),
+    lease({ number: 'Л-1' }),
+  ]
+  const license = (patch) => ({
+    source: null, number: null, registeredAt: null, startDate: null, endDate: null, status: null, authority: null, activity: null, territory: null,
+    addresses: null, other: null, note: null, ...patch,
+  })
+  const PERMITS = [
+    license({ activity: 'Монтаж', authority: 'Орган Б', endDate: '2027-02-01', status: 'Действует', number: 'ЛО-1' }),
+    license({ activity: 'Охрана', authority: 'Орган А', endDate: '2030-01-01' }),
+    license({ activity: 'Перевозки', note: 'Дата окончания действия: Бессрочно' }),
+    license({ activity: 'Разборка', endDate: '2026-01-01', status: 'Действует' }),
+    license({ activity: 'Связь', status: 'Приостановлена' }),
+    license({ activity: 'Торговля' }),
+  ]
+  const pushDetails = async (page, patch) => {
+    await page.evaluate((details) => {
+      window.__focusFake.setReport('cp-1', window.__focusFake.companyReport('cp-1', { details: window.__focusFake.details(details) }))
+      window.__focusFake.importApplied()
+    }, patch)
+  }
+  // Строки записей (без раскрытых) и значения их ячеек по подписи столбца.
+  const records = (page) => panel(page).locator('.cpf-grid > tbody > tr:not(.cpf-detail-row)')
+  const column = (page, label) => records(page).locator(`td[data-label="${label}"]`).allInnerTexts().then((list) => list.map((text) => text.trim()))
+  const heads = (page) => panel(page).locator('.cpf-grid thead th').allTextContents().then((list) => list.map((text) => text.replace(/\s*[↑↓]$/, '').trim()))
+  const sortBy = (page, label) => panel(page).locator('.cpf-grid thead button', { hasText: label }).click()
+  const sortedAs = (page) => panel(page).locator('.cpf-grid thead th[aria-sort]').evaluateAll((nodes) => nodes.map((n) => [n.textContent.replace(/\s*[↑↓]$/, ''), n.getAttribute('aria-sort')]))
+  // Каждый столбец — в обе стороны; пустые значения в конце при любом направлении.
+  const checkSorting = async (page, keyColumn, cases) => {
+    for (const [label, first, second] of cases) {
+      await sortBy(page, label)
+      assert.deepEqual(await column(page, keyColumn), first, `${label}: первое нажатие`)
+      await sortBy(page, label)
+      assert.deepEqual(await column(page, keyColumn), second, `${label}: второе нажатие`)
+    }
+  }
+
+  it('«Лизинг»: шесть столбцов, сортировка каждого в обе стороны, раскрытие остальных полей кнопкой и нажатием на строку', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushDetails(page, { leasing: LEASES })
+      await subTab(page, 'Лизинг').click()
+      await records(page).nth(2).waitFor()
+      assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), 'Лизинг')
+      assert.equal(await panel(page).locator('table').getAttribute('aria-label'), 'Договоры лизинга')
+      assert.deepEqual(await heads(page), ['Номер', 'Предмет', 'Лизингодатель', 'Начало', 'Окончание', 'Статус'])
+      // По умолчанию — по окончанию, новые сверху.
+      assert.deepEqual(await sortedAs(page), [['Окончание', 'descending']])
+      assert.deepEqual(await column(page, 'Номер'), ['Л-2', 'Л-10', 'Л-1'])
+      assert.deepEqual(await column(page, 'Начало'), ['01.05.2023', '01.01.2022', '—'])
+      await checkSorting(page, 'Номер', [
+        ['Номер', ['Л-1', 'Л-2', 'Л-10'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Предмет', ['Л-10', 'Л-2', 'Л-1'], ['Л-2', 'Л-10', 'Л-1']],
+        ['Лизингодатель', ['Л-10', 'Л-2', 'Л-1'], ['Л-2', 'Л-10', 'Л-1']],
+        ['Начало', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Окончание', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+        ['Статус', ['Л-2', 'Л-10', 'Л-1'], ['Л-10', 'Л-2', 'Л-1']],
+      ])
+
+      // Раскрывать нечего (все прочие поля пусты) — кнопки нет, нажатие на строку ничего не делает.
+      const row = (number) => records(page).filter({ has: page.locator(`td[data-label="Номер"]`, { hasText: new RegExp(`^${number}$`) }) })
+      assert.equal(await row('Л-2').locator('button').count(), 0)
+      await row('Л-2').click()
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 0)
+      // Кнопкой с клавиатуры.
+      const toggle = row('Л-10').locator('button[aria-expanded]')
+      assert.equal(await toggle.getAttribute('aria-label'), 'Подробности договора лизинга Л-10')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await toggle.focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      const controls = await toggle.getAttribute('aria-controls')
+      assert.doesNotMatch(controls, /\s/)
+      const detail = panel(page).locator(`[id="${controls}"]`)
+      assert.equal(await detail.evaluate((el) => el.classList.contains('cpf-detail-row')), true, 'aria-controls находит раскрытую строку')
+      assert.match(await detail.innerText(), /Лизингополучатель\s+Вымышленный получатель\s+Сублизинг\s+Нет\s+Дата завершения\s+01\.12\.2023\s+Причина завершения\s+Выкуп/)
+      assert.doesNotMatch(await detail.innerText(), /Примечание/, 'пустого поля нет')
+      await page.keyboard.press('Space')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      // Нажатием на строку и обратно.
+      await row('Л-10').locator('td[data-label="Предмет"]').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      await row('Л-10').locator('td[data-label="Предмет"]').click()
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 0)
+
+      // Обновление отчёта с новой строкой в начале: раскрытой остаётся та же запись.
+      await toggle.click()
+      await pushDetails(page, { leasing: [lease({ number: 'Л-0', plannedEndDate: '2030-01-01', note: 'Новый договор' }), ...LEASES] })
+      await records(page).nth(3).waitFor()
+      assert.equal(await row('Л-10').locator('button').getAttribute('aria-expanded'), 'true')
+      assert.equal(await row('Л-0').locator('button').getAttribute('aria-expanded'), 'false')
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Лизинг»: переносы строк предмета — как в файле, и в карточке на 320; выделение текста мышью строку не раскрывает', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const subject = 'Кран башенный\nКомплект секций'
+      await pushDetails(page, { leasing: [lease({ number: 'Л-1', subject, lessee: 'Вымышленный получатель' })] })
+      await subTab(page, 'Лизинг').click()
+      const value = records(page).locator('td[data-label="Предмет"] .cpf-lines')
+      await value.waitFor()
+      assert.equal(await value.innerText(), subject)
+
+      const toggle = records(page).locator('button[aria-expanded]')
+      const box = await value.boundingBox()
+      await page.mouse.move(box.x + 1, box.y + box.height / 4)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width - 1, box.y + (box.height * 3) / 4, { steps: 8 })
+      await page.mouse.up()
+      assert.notEqual(await page.evaluate(() => window.getSelection().toString()), '', 'текст выделен')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      // Обычное нажатие по строке (выделение снято) раскрывает её.
+      await records(page).locator('td[data-label="Номер"]').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+
+      await page.setViewportSize({ width: 320, height: 800 })
+      await page.locator('.cpf .cpf-sortbar').waitFor()
+      assert.equal(await value.innerText(), subject)
+      const fit = await value.evaluate((el) => {
+        const cell = el.closest('td').getBoundingClientRect()
+        const own = el.getBoundingClientRect()
+        return { inside: own.left >= cell.left && own.right <= cell.right + 0.5, page: document.documentElement.scrollWidth - window.innerWidth }
+      })
+      assert.deepEqual(fit, { inside: true, page: 0 })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('таблица раздела: одинаковые записи раскрываются по отдельности; 25 строк и «Показать все»; пустой столбец скрыт, без столбца сортировки — порядок файла', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const twin = lease({ number: 'Л-7', note: 'Одинаковая запись' })
+      await pushDetails(page, { leasing: [twin, twin] })
+      await subTab(page, 'Лизинг').click()
+      await records(page).nth(1).waitFor()
+      const toggles = records(page).locator('button[aria-expanded]')
+      await toggles.first().click()
+      assert.deepEqual(await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-expanded'))), ['true', 'false'])
+      await toggles.nth(1).click()
+      const ids = await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-controls')))
+      assert.equal(new Set(ids).size, 2)
+      assert.equal(await panel(page).locator('.cpf-detail-row').count(), 2)
+      for (const id of ids) assert.equal(await panel(page).locator(`[id="${id}"]`).count(), 1)
+      await toggles.first().click()
+      assert.deepEqual(await toggles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('aria-expanded'))), ['false', 'true'])
+
+      // Только номер и предмет: прочие столбцы скрыты, порядок — как в файле.
+      const many = Array.from({ length: 30 }, (_, i) => lease({ number: `Л-${30 - i}`, subject: `Предмет ${i + 1}` }))
+      await pushDetails(page, { leasing: many, truncated: { leasing: 40 } })
+      await records(page).nth(24).waitFor()
+      assert.deepEqual(await heads(page), ['Номер', 'Предмет'])
+      assert.deepEqual(await sortedAs(page), [])
+      assert.equal(await records(page).count(), 25)
+      assert.deepEqual((await column(page, 'Номер')).slice(0, 3), ['Л-30', 'Л-29', 'Л-28'])
+      assert.equal((await tabCounts(page)).leasing, '40', 'на вкладке — длина списка до сокращения')
+      const more = panel(page).locator('.cpf-more')
+      assert.equal((await more.innerText()).trim(), 'Показать все (30)')
+      assert.ok((await panel(page).locator('.cpf-note').allInnerTexts()).includes('Показано 30 из 40 — остальное в выгрузке не сохранено.'))
+      await more.click()
+      assert.equal(await records(page).count(), 30)
+      assert.equal((await more.innerText()).trim(), 'Свернуть')
+      assert.equal(await panel(page).locator('.cpf-grid button[aria-expanded]').count(), 0, 'раскрывать нечего ни у одной строки')
+      await sortBy(page, 'Номер')
+      assert.deepEqual((await column(page, 'Номер')).slice(0, 3), ['Л-1', 'Л-2', 'Л-3'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Лицензии»: статус по слову из файла и дате, «Бессрочно» только со слов файла, сортировка столбцов, все поля — в раскрытии', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushDetails(page, { licenses: PERMITS })
+      await subTab(page, 'Лицензии').click()
+      await records(page).nth(5).waitFor()
+      assert.deepEqual(await heads(page), ['Вид деятельности', 'Орган', 'Окончание', 'Статус'])
+      assert.deepEqual(await sortedAs(page), [['Окончание', 'descending']])
+      assert.deepEqual(await column(page, 'Вид деятельности'), ['Перевозки', 'Охрана', 'Монтаж', 'Разборка', 'Связь', 'Торговля'])
+      assert.deepEqual(await column(page, 'Окончание'), ['Бессрочно', '01.01.2030', '01.02.2027', '01.01.2026', '—', '—'])
+      assert.deepEqual(await column(page, 'Статус'), ['Действует', 'Действует', 'Истекает', 'Срок истёк', 'Приостановлена', '—'])
+      await checkSorting(page, 'Вид деятельности', [
+        ['Вид деятельности', ['Монтаж', 'Охрана', 'Перевозки', 'Разборка', 'Связь', 'Торговля'], ['Торговля', 'Связь', 'Разборка', 'Перевозки', 'Охрана', 'Монтаж']],
+        ['Орган', ['Охрана', 'Монтаж', 'Перевозки', 'Разборка', 'Связь', 'Торговля'], ['Монтаж', 'Охрана', 'Перевозки', 'Разборка', 'Связь', 'Торговля']],
+        ['Окончание', ['Перевозки', 'Охрана', 'Монтаж', 'Разборка', 'Связь', 'Торговля'], ['Разборка', 'Монтаж', 'Охрана', 'Перевозки', 'Связь', 'Торговля']],
+        ['Статус', ['Монтаж', 'Охрана', 'Перевозки', 'Связь', 'Разборка', 'Торговля'], ['Разборка', 'Связь', 'Охрана', 'Перевозки', 'Монтаж', 'Торговля']],
+      ])
+      const mount = records(page).filter({ hasText: 'Монтаж' })
+      await mount.locator('button[aria-expanded]').click()
+      assert.match(await panel(page).locator('.cpf-detail-row').innerText(), /Номер\s+ЛО-1\s+Статус в выгрузке\s+Действует/)
+      assert.equal(await records(page).filter({ hasText: 'Торговля' }).locator('button').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('перенос: в «Финансах» и «СРО» лизинга и лицензий нет; только лизинг и лицензии — ни пустых «Финансов», ни «СРО»', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await subTab(page, 'Финансы').click()
+      assert.doesNotMatch(await panel(page).innerText(), /лизинг/i)
+      await subTab(page, 'СРО').click()
+      assert.doesNotMatch(await panel(page).innerText(), /Лицензи/)
+      await pushDetails(page, {
+        fns: { year: null, incomeThousandRub: null, expensesThousandRub: null }, finance: { years: [], rows: [], notes: [] }, sro: [], ekg: {},
+        leasing: LEASES, licenses: PERMITS,
+      })
+      await subTab(page, 'СРО').waitFor({ state: 'detached' })
+      assert.deepEqual(await subTitles(page), ['Сводка', 'Связи', 'Налоги', 'Суды', 'Реквизиты', 'Лизинг', 'Лицензии', 'Сайты'])
+      const counts = await tabCounts(page)
+      assert.deepEqual([counts.leasing, counts.permits], ['3', '6'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Левая черта ячеек строки: [ширина, цвет].
+  const lines = (row) => row.locator(':scope > :is(th, td)').evaluateAll((cells) => cells.map((cell) => [getComputedStyle(cell).borderLeftWidth, getComputedStyle(cell).borderLeftColor]))
+  const tokenColor = (page, token) => page.evaluate((name) => {
+    const probe = document.body.appendChild(Object.assign(document.createElement('i'), { style: `color: var(${name})` }))
+    const color = getComputedStyle(probe).color
+    probe.remove()
+    return color
+  }, token)
+
+  it('таблицы разделов на компьютере: линии между столбцами цветом --table-divider в обеих темах, плашки читаются (контраст от 4,5:1)', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await noTransitions(page)
+      await pushDetails(page, { licenses: PERMITS })
+      await subTab(page, 'Лицензии').click()
+      await records(page).nth(5).waitFor()
+      await records(page).filter({ hasText: 'Монтаж' }).locator('button[aria-expanded]').click()
+      for (const mode of ['light', 'dark']) {
+        await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+        const divider = await tokenColor(page, '--table-divider')
+        for (const row of [panel(page).locator('.cpf-grid thead tr'), records(page).first()]) {
+          const [first, ...rest] = await lines(row)
+          assert.equal(first[0], '0px', `${mode}: внешней черты нет`)
+          assert.deepEqual(rest, rest.map(() => ['1px', divider]), mode)
+          assert.equal(rest.length, 3)
+        }
+        assert.deepEqual((await lines(panel(page).locator('.cpf-detail-row'))).map(([width]) => width), ['0px'], `${mode}: раскрытая строка`)
+        const pills = await contrasts(page, '.cpf-pill')
+        assert.equal(pills.length, 5)
+        assert.deepEqual(pills.filter((m) => m.ratio < 4.5), [], `контраст плашек, ${mode}`)
+        const texts = await contrasts(page, '.cpf-grid th, .cpf-grid td[data-label="Окончание"], .cpf-detail-row dt, .cpf-detail-row dd')
+        assert.deepEqual(texts.filter((m) => m.ratio < 4.5), [], `контраст текста, ${mode}`)
+      }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const width of [320, 390]) {
+    it(`телефон ${width}: таблицы разделов — карточки с выбором сортировки, цели касания от 44 px, без линий и переполнения; обе темы`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        await page.clock.setFixedTime(new Date('2026-12-25T12:00:00+03:00'))
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        await pushDetails(page, { licenses: PERMITS, leasing: LEASES })
+        const overflow = () => page.evaluate(() => {
+          const modal = document.querySelector('.cp-detail-modal')
+          const box = modal.getBoundingClientRect()
+          const wide = [...document.querySelectorAll('.cp-detail-body .cpf, .cp-detail-body .cpf *')]
+            .filter((el) => !el.closest('.cpf-tabs') || el.classList.contains('cpf-tabs'))
+            .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1) })
+            .map((el) => `${el.tagName.toLowerCase()}.${el.className}`.slice(0, 60))
+          return { doc: document.documentElement.scrollWidth - window.innerWidth, modal: modal.scrollWidth - modal.clientWidth, wide }
+        })
+        const select = panel(page).locator('.cpf-sortbar select')
+        const direction = panel(page).locator('.cpf-sortbar button')
+        for (const [title, key] of [['Лицензии', 'Вид деятельности'], ['Лизинг', 'Номер']]) {
+          await subTab(page, title).tap()
+          await records(page).nth(2).waitFor()
+          assert.equal(await panel(page).locator('.cpf-grid thead').isVisible(), false, 'шапки у карточек нет')
+          for (const target of [select, direction, records(page).locator('button[aria-expanded]').first()]) {
+            const box = await target.boundingBox()
+            assert.ok(box.height >= 44 && box.width >= 44, `${title}: цель ${Math.round(box.width)}×${Math.round(box.height)}`)
+          }
+          assert.deepEqual([...new Set((await lines(records(page).first())).map(([w]) => w))], ['0px'], 'на телефоне линий между полями нет')
+          await records(page).locator('button[aria-expanded]').first().tap()
+          await panel(page).locator('.cpf-detail-row').waitFor()
+          for (const mode of ['light', 'dark']) {
+            await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+            assert.deepEqual(await overflow(), { doc: 0, modal: 0, wide: [] }, `«${title}», ${mode}`)
+            assert.deepEqual((await contrasts(page, '.cpf-pill, .cpf-sortbar label, .cpf-sortbar select')).filter((m) => m.ratio < 4.5), [], `контраст «${title}», ${mode}`)
+          }
+          // Выбор сортировки и направление вместо нажатий по шапке.
+          await select.selectOption({ label: key })
+          const asc = await column(page, key)
+          await direction.tap()
+          assert.equal(await direction.getAttribute('aria-label'), 'По убыванию')
+          const desc = await column(page, key)
+          assert.deepEqual(desc.filter((v) => v !== '—'), asc.filter((v) => v !== '—').reverse(), title)
+        }
+        // Столбец сортировки по умолчанию скрыт — «Как в выгрузке».
+        await pushDetails(page, { leasing: [lease({ number: 'Л-9', subject: 'Кран' }), lease({ number: 'Л-3', subject: 'Пресс' })] })
+        await subTab(page, 'Лизинг').tap()
+        await records(page).nth(1).waitFor()
+        await page.waitForFunction(() => document.querySelectorAll('.cpf-grid > tbody > tr').length === 2)
+        await select.selectOption({ label: 'Как в выгрузке' })
+        assert.deepEqual(await column(page, 'Номер'), ['Л-9', 'Л-3'])
+        assert.equal(await direction.isDisabled(), true)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  // ── «Сайты» и «Юрлица» ──────────────────────────────────────────────────────────────────────────────────
+  const CONTACTS = {
+    address: '123456, г. Тестоград, ул. Вымышленная, д. 1', addressSince: null, addressFirstRecordAt: null,
+    sites: ['example.invalid', 'http://two.invalid/about', 'javascript:alert(1)', 'сайта нет'],
+    emails: ['info@example.invalid', 'не почта'], phones: ['+7 (000) 000-00-01', 'доб. 5'],
+  }
+  const CONTACTS_PATCH = {
+    contacts: CONTACTS, registryDates: { 'contacts.phones': '2026-11-03' }, truncated: { 'registry.phones': 80 },
+    sources: { 'contacts.address': 'company', 'contacts.sites': 'company', 'contacts.emails': 'company', 'contacts.phones': 'registry' },
+  }
+  const links = (page) => panel(page).locator('.cpf-grid a').evaluateAll((nodes) => nodes.map((a) => [a.getAttribute('href'), a.textContent, a.target, a.rel]))
+
+  it('«Сайты»: сайты, почта и телефоны одной таблицей со ссылками; свои даты и сокращения; в «Реквизитах» их больше нет; без сайтов не переезжают', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await pushSections(page, 'Сайты [3]', CONTACTS_PATCH)
+      await subTab(page, 'Сайты').click()
+      await records(page).nth(7).waitFor()
+      // Реестр (23.12) новее карточки компании (22.12): на вкладке число реестра, оно сверяется с одними сайтами.
+      assert.equal((await tabCounts(page)).sites, '3')
+      assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), 'Сайты и контакты')
+      assert.equal(await panel(page).locator('table').getAttribute('aria-label'), 'Сайты и контакты')
+      assert.deepEqual(await heads(page), ['Контакт', 'Вид'])
+      assert.deepEqual(await sortedAs(page), [['Вид', 'ascending']])
+      const values = [...CONTACTS.sites, ...CONTACTS.emails, ...CONTACTS.phones]
+      assert.deepEqual(await column(page, 'Контакт'), values)
+      assert.deepEqual(await column(page, 'Вид'), ['Сайт', 'Сайт', 'Сайт', 'Сайт', 'Почта', 'Почта', 'Телефон', 'Телефон'])
+      const external = ['_blank', 'noopener noreferrer']
+      assert.deepEqual(await links(page), [
+        ['https://example.invalid/', 'example.invalid', ...external], ['http://two.invalid/about', 'http://two.invalid/about', ...external],
+        ['mailto:info@example.invalid', 'info@example.invalid', '', ''], ['tel:+70000000001', '+7 (000) 000-00-01', '', ''],
+      ])
+      assert.deepEqual(await panel(page).locator('.cpf-note').allInnerTexts(), [
+        'Реестр от 03.11.2026: телефоны. Телефоны: показано 2 из 80 — остальное в выгрузке не сохранено. По реестру от 23.12.2026 — 3, в списке — 4.',
+      ])
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026', 'Реестр от 03.11.2026', 'Реестр от 23.12.2026'])
+      await sortBy(page, 'Вид')
+      assert.deepEqual(await column(page, 'Вид'), ['Телефон', 'Телефон', 'Почта', 'Почта', 'Сайт', 'Сайт', 'Сайт', 'Сайт'])
+
+      // «Реквизиты»: переехавшего нет — ни полей, ни дат, ни подписей о сокращении; адрес на месте со своим источником.
+      await subTab(page, 'Реквизиты').click()
+      for (const label of ['Телефоны', 'Электронная почта', 'Сайты']) assert.equal(await fieldOf(page, label).count(), 0, label)
+      assert.match(await fieldOf(page, 'Адрес').innerText(), /Вымышленная, д\. 1/)
+      assert.doesNotMatch(await panel(page).innerText(), /example\.invalid|000-00-01|из 80|телефоны/)
+      assert.deepEqual(await sourceLines(page), ['Карточка компании от 22.12.2026'])
+
+      // Только число: сайтов нет — контакты остаются в «Реквизитах», на вкладке число и ссылка.
+      await pushSections(page, 'Сайты [3]', { ...CONTACTS_PATCH, contacts: { ...CONTACTS, sites: [] } })
+      await subTab(page, 'Сайты').click()
+      await panel(page).locator('.cpf-big').waitFor()
+      assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), 'Сайты')
+      assert.equal(await panel(page).locator('.cpf-big').innerText(), '3')
+      assert.equal(await panel(page).locator('table').count(), 0)
+      assert.equal(await panel(page).locator('a', { hasText: 'Открыть в Фокусе' }).count(), 1)
+      assert.deepEqual(await sourceLines(page), ['Реестр от 23.12.2026'])
+      await subTab(page, 'Реквизиты').click()
+      assert.equal(await fieldOf(page, 'Телефоны').innerText(), CONTACTS.phones.join('\n'))
+      assert.equal(await fieldOf(page, 'Электронная почта').innerText(), CONTACTS.emails.join('\n'))
+      const requisites = await panel(page).locator('.cpf-note').allInnerTexts()
+      assert.ok(requisites.join(' ').includes('Реестр от 03.11.2026: телефоны.') && requisites.join(' ').includes('Показано 2 из 80'), requisites.join(' | '))
+
+      // Ни числа, ни сайтов — вкладки нет, даже с телефонами.
+      await pushSections(page, 'Член ТПП РФ', { ...CONTACTS_PATCH, contacts: { ...CONTACTS, sites: [] } })
+      await subTab(page, 'Сайты').waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  const FOUNDED_LINK = { name: null, inn: null, ogrn: null, sharePercent: null, amountRub: null, since: null, firstRecordAt: null, group: null, note: null }
+  const FOUNDED = [
+    { name: 'Нет такой компании', inn: '7700000123', sharePercent: 10 },
+    { name: 'ООО «Дальняя»' },
+    {
+      name: 'Другое название', inn: CARD_INN, ogrn: '1027739000009', sharePercent: 100, amountRub: 10000, since: '2024-02-01', firstRecordAt: '2024-02-05',
+      group: 'Группа тестовая', note: 'Первая строка\nвторая строка',
+    },
+    { name: 'Удалённая компания' },
+  ].map((item) => ({ ...FOUNDED_LINK, ...item }))
+  const FOUNDED_PATCH = { foundedCompanies: FOUNDED, sources: { foundedCompanies: 'registry' } }
+  const searchHref = (query) => `/general/counterparties?q=${encodeURIComponent(query)}`
+  // 1100 контрагентов сверх стенда: «ООО «Дальняя»» — за первой тысячей строк, «Удалённая компания» — в корзине. Запросы названий
+  // считаются; window.__namesAnswer — чем ответить на них ({ error } или { wait }).
+  const manyCounterparties = (page) => page.evaluate(() => {
+    const list = window.__fakeDb.counterparties
+    for (let i = 1; i <= 1100; i += 1) list.push({ id: `zz-${String(i).padStart(4, '0')}`, name: `Фирма ${i}`, inn: null, deleted_at: null })
+    list.push({ id: 'zz-8000', name: 'ООО «Дальняя»', inn: '7700000099', deleted_at: null })
+    list.push({ id: 'zz-9000', name: 'Удалённая компания', inn: null, deleted_at: '2026-10-01T00:00:00Z' })
+    window.__fakeTouch('counterparties')
+    window.__namesQueries = 0
+    window.__fakeHold = ({ table, cols }) => {
+      if (table !== 'counterparties' || String(cols).replace(/\s/g, '') !== 'id,name,inn') return {}
+      window.__namesQueries += 1
+      return window.__namesAnswer || {}
+    }
+  })
+  const namesQueries = (page) => page.evaluate(() => window.__namesQueries)
+  const portalCells = (page) => records(page).locator('td[data-label="В портале"]').evaluateAll((cells) => cells.map((td) => {
+    const link = td.querySelector('a')
+    return link ? link.getAttribute('href') : td.textContent.trim()
+  }))
+
+  it('«Юрлица»: столбцы и раскрытие; «Найти» или «Нет» по всем контрагентам, и за тысячей строк; названия читаются раз при открытии вкладки', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1&maxRows=1000'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await manyCounterparties(page)
+      await page.evaluate(() => { window.__namesAnswer = { wait: new Promise((resolve) => { window.__releaseNames = resolve }) } })
+      await pushSections(page, 'Учрежденные юрлица [5]', FOUNDED_PATCH)
+      await subTab(page, 'Юрлица').waitFor()
+      // До открытия вкладки контрагенты не читаются; в «Связях» учреждённых юрлиц больше нет.
+      await subTab(page, 'Связи').click()
+      assert.doesNotMatch(await panel(page).innerText(), /Учрежденные|Учреждённые|Дальняя/)
+      assert.equal((await tabCounts(page)).links, '4')
+      assert.equal(await namesQueries(page), 0)
+
+      await subTab(page, 'Юрлица').click()
+      await records(page).nth(3).waitFor()
+      assert.equal((await tabCounts(page)).founded, '5')
+      assert.equal((await panel(page).locator('.cpf-heading').innerText()).trim(), 'Учреждённые юрлица')
+      assert.equal(await panel(page).locator('table').getAttribute('aria-label'), 'Учреждённые юрлица')
+      assert.deepEqual(await heads(page), ['Название', 'ИНН', 'Доля', 'В портале'])
+      assert.deepEqual(await panel(page).locator('.cpf-note').allInnerTexts(), ['В выгрузке реестра названы 4 из 5.'])
+      assert.deepEqual(await sourceLines(page), ['Реестр от 23.12.2026'])
+      const byName = ['Другое название', 'Нет такой компании', 'ООО «Дальняя»', 'Удалённая компания']
+      const names = () => column(page, 'Название')
+      assert.deepEqual(await names(), byName)
+      // Пока названия читаются — «Найти» у всех (по названию), а не «Нет».
+      assert.deepEqual(await portalCells(page), byName.map(searchHref))
+
+      await page.evaluate(() => window.__releaseNames())
+      await records(page).filter({ hasText: 'Нет такой компании' }).locator('td[data-label="В портале"]', { hasText: 'Нет' }).waitFor()
+      // Нашлось по ИНН — в поиск идёт ИНН, по названию — название; удалённая — «Нет».
+      assert.deepEqual(await portalCells(page), [searchHref(CARD_INN), 'Нет', searchHref('ООО «Дальняя»'), 'Нет'])
+      assert.equal(await namesQueries(page), 2, 'две страницы по 1000 строк, один раз')
+      const find = records(page).filter({ hasText: 'Дальняя' }).locator('a')
+      assert.deepEqual([await find.getAttribute('aria-label'), await find.getAttribute('title')], ['Найти в «Контрагентах»: ООО «Дальняя»', 'Найти в «Контрагентах»'])
+      assert.equal(await find.locator('svg').count(), 1)
+
+      await checkSorting(page, 'Название', [
+        // Равные — в порядке файла.
+        ['В портале', ['ООО «Дальняя»', 'Другое название', 'Нет такой компании', 'Удалённая компания'],
+          ['Нет такой компании', 'Удалённая компания', 'ООО «Дальняя»', 'Другое название']],
+        // «Доля» — сначала крупные.
+        ['Доля', ['Другое название', 'Нет такой компании', 'ООО «Дальняя»', 'Удалённая компания'],
+          ['Нет такой компании', 'Другое название', 'ООО «Дальняя»', 'Удалённая компания']],
+        ['Название', byName, [...byName].reverse()],
+      ])
+      assert.equal(await namesQueries(page), 2)
+
+      // Остальные поля — в раскрытой строке. Нажатие по значку строку не раскрывает (переход отменён, чтобы карточка осталась).
+      const toggle = records(page).filter({ hasText: 'Другое название' }).locator('button[aria-expanded]')
+      assert.equal(await toggle.getAttribute('aria-label'), 'Подробности: Другое название')
+      assert.equal(await records(page).filter({ hasText: 'Дальняя' }).locator('button[aria-expanded]').count(), 0, 'раскрывать нечего')
+      await page.evaluate(() => document.addEventListener('click', (e) => e.preventDefault(), { capture: true, once: true }))
+      await records(page).filter({ hasText: 'Другое название' }).locator('a').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+      await records(page).filter({ hasText: 'Другое название' }).locator('td[data-label="ИНН"]').click()
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      const detail = panel(page).locator('.cpf-detail-row')
+      assert.deepEqual(await detail.locator('dt').allInnerTexts(), ['ОГРН', 'Сумма, ₽', 'С даты', 'Первая запись', 'Группа', 'Примечание'])
+      assert.deepEqual((await detail.locator('dd').allInnerTexts()).map((t) => t.replace(/\u00a0/g, ' ')),
+        ['1027739000009', '10 000', '01.02.2024', '05.02.2024', 'Группа тестовая', 'Первая строка\nвторая строка'])
+
+      // «Найти» из карточки на «Контрагентах»: карточка закрывается, текст — в поиске, параметр из адреса убран.
+      await records(page).filter({ hasText: 'Дальняя' }).locator('a').click()
+      await page.locator('.cp-detail-modal').waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__location?.search === '')
+      assert.equal(await page.locator('.search-container input').inputValue(), 'ООО «Дальняя»')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Юрлица»: список контрагентов не прочитался — «Найти» у всех; ответ после ухода с вкладки не мешает; открытие вкладки читает заново', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      await manyCounterparties(page)
+      await page.evaluate(() => { window.__namesAnswer = { error: { message: 'вымышленный сбой' } } })
+      await pushSections(page, 'Учрежденные юрлица [5]', FOUNDED_PATCH)
+      const warned = page.waitForEvent('console', (msg) => msg.type() === 'warning' && msg.text().includes('список контрагентов не прочитан'))
+      await subTab(page, 'Юрлица').click()
+      await warned
+      assert.deepEqual(await portalCells(page), ['Другое название', 'Нет такой компании', 'ООО «Дальняя»', 'Удалённая компания'].map(searchHref))
+      assert.equal(await namesQueries(page), 1)
+
+      await page.evaluate(() => { window.__namesAnswer = { wait: new Promise((resolve) => { window.__releaseNames = resolve }) } })
+      await subTab(page, 'Сводка').click()
+      await subTab(page, 'Юрлица').click()
+      await page.waitForFunction(() => window.__namesQueries === 2)
+      await subTab(page, 'Сводка').click()
+      await page.evaluate(() => window.__releaseNames())
+      await page.waitForFunction(() => window.__supabaseStats.active === 0)
+      assert.equal(await selectedSub(page), 'Сводка')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Юрлица»: переносы строк названия — как в файле, и в карточке на 320', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const name = 'ООО «Первая строка»\nфилиал «Вторая строка»'
+      await pushDetails(page, { foundedCompanies: [{ ...FOUNDED_LINK, name }], sources: { foundedCompanies: 'registry' } })
+      await subTab(page, 'Юрлица').click()
+      const value = records(page).locator('td[data-label="Название"] .cpf-lines')
+      await value.waitFor()
+      assert.equal(await value.innerText(), name)
+      await page.setViewportSize({ width: 320, height: 800 })
+      await page.locator('.cpf .cpf-sortbar').waitFor()
+      assert.equal(await value.innerText(), name)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const width of [320, 390]) {
+    it(`телефон ${width}: «Сайты» и «Юрлица» — карточки без переполнения, ссылки и значок от 44 px, контраст в обеих темах`, async () => {
+      const { page, errors, close } = await openPage(q('focusCompany=cp-1'), { viewport: { width, height: 800 }, phone: true })
+      try {
+        await openCard(page, 'Подрядчик 01', true)
+        await openTab(page)
+        await waitState(page, 'ready')
+        await noTransitions(page)
+        const long = `https://очень-длинный-адрес-сайта.invalid/${'раздел/'.repeat(12)}`
+        await pushSections(page, 'Сайты [1]', { foundedCompanies: FOUNDED, contacts: { ...CONTACTS, sites: [long, ...CONTACTS.sites] } })
+        for (const [title, count] of [['Сайты', 9], ['Юрлица', 4]]) {
+          await subTab(page, title).click()
+          await records(page).nth(count - 1).waitFor()
+          // Кнопки скрытой шапки карточек не в счёт.
+          const small = await panel(page).locator('.cpf-grid tbody :is(a, button)').evaluateAll((nodes) => nodes
+            .map((n) => { const r = n.getBoundingClientRect(); return { name: n.getAttribute('aria-label') || n.textContent.slice(0, 30), w: Math.round(r.width), h: Math.round(r.height) } })
+            .filter((r) => r.h < 44 || (r.w < 44)))
+          assert.deepEqual(small, [], title)
+          const fit = await page.evaluate(() => {
+            const wide = [...document.querySelectorAll('.cpf-panel, .cpf-panel *')]
+              .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && (r.right > window.innerWidth + 0.5 || r.left < -0.5) })
+              .map((el) => `${el.tagName}.${String(el.className).slice(0, 40)}`)
+            return { doc: document.documentElement.scrollWidth - window.innerWidth, wide }
+          })
+          assert.deepEqual(fit, { doc: 0, wide: [] }, title)
+          for (const mode of ['light', 'dark']) {
+            await page.evaluate((v) => document.documentElement.setAttribute('data-theme', v), mode)
+            const texts = await contrasts(page, '.cpf-grid td, .cpf-grid td a')
+            assert.deepEqual(texts.filter((m) => m.ratio < 4.5), [], `${title}: контраст, ${mode}`)
+          }
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
   it('перенесённые из прежней выгрузки реестра поля подписаны своей датой; КПП по выгрузке, сноски финансов, примечания и повторные значения видны', async () => {
     const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
     try {
@@ -816,8 +1681,11 @@ describe('Карточка контрагента: вкладка «Контур
       assert.match(await panel(page).innerText(), /\* Вымышленная сноска об отчётности/)
       assert.equal(await panel(page).locator('button[aria-pressed], .cpf-caption').count(), 0)
 
-      await subTab(page, 'Лицензии и СРО').click()
-      assert.match(await panel(page).innerText(), /Окончание: бессрочно[\s\S]*Экология: нет оценки/)
+      await subTab(page, 'Лицензии').click()
+      await panel(page).locator('button[aria-expanded="false"]').click()
+      assert.match(await panel(page).innerText(), /Окончание: бессрочно/)
+      await subTab(page, 'СРО').click()
+      assert.match(await panel(page).innerText(), /Экология: нет оценки/)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -970,7 +1838,9 @@ describe('Карточка контрагента: вкладка «Контур
         formerFounders: many(link), shares: many(link), foundedCompanies: many(link), predecessors: many(link), successors: many(link),
         ...Object.fromEntries(['okpo', 'sfr', 'pfr', 'fss', 'foms', 'okato', 'oktmo', 'okopf', 'okogu', 'okfs'].map((k) => [k, m()])),
         ...Object.fromEntries(['supplierContracts', 'supplierPurchases', 'customerContracts', 'customerPurchases'].map((k) => [k, { amountRub: n(), count: n() }])),
-        taxOffice: m(), notes: `${m()}\n${m()}`, enforcement: { count: n(), amount: money() }, otherInfo: `${m()}\n${m()}`, warnings: [m()],
+        taxOffice: m(), notes: `${m()}\n${m()}`, enforcement: { count: n(), amount: money() },
+        // Свободные строки и по строке «Раздел [число]» на каждый раздел.
+        otherInfo: [m(), ...SECTION_NAMES.map((name) => `${name} [${n()}]`), m()].join('\n'), warnings: [m()],
       },
     }
     return {
@@ -1015,6 +1885,7 @@ describe('Карточка контрагента: вкладка «Контур
   async function collect(page) {
     const texts = [await page.locator('.cpf-tabs').innerText()]
     const links = []
+    const panels = {}
     for (const title of await subTitles(page)) {
       await subTab(page, title).click()
       for (const selector of ['button[aria-pressed="false"]', 'button[aria-expanded="false"]']) {
@@ -1023,13 +1894,29 @@ describe('Карточка контрагента: вкладка «Контур
         assert.equal(await closed.count(), 0, `${title}: всё раскрыто`)
       }
       texts.push(await panel(page).innerText())
+      panels[await panel(page).getAttribute('data-tab')] = squash(texts.at(-1))
       links.push(...await panel(page).locator('a[href]').evaluateAll((nodes) => nodes.map((a) => a.getAttribute('href'))))
     }
-    return { text: squash(texts.join('\n')), links }
+    return { text: squash(texts.join('\n')), links, panels, counts: await tabCounts(page) }
   }
 
-  // Отдаёт ответ вкладке и сверяет: каждое значение видно хотя бы в одной подвкладке.
-  async function assertAllShown(report) {
+  // Значения, которых нет на экране. «Другая информация» сверяется построчно: строка раздела со своей вкладкой показана, когда на этой
+  // вкладке стоит её число (а когда на ней длина более свежего списка — число названо в подписи под таблицей); остальные строки — текстом.
+  function notShown({ path, value }, { text, links, panels, counts }) {
+    if (path === 'details.ekg.sourceUrl') return links.includes(value) ? [] : [value]
+    if (path !== 'company.otherInfo') return text.includes(squash(shownAs(path, value))) ? [] : [value]
+    return value.split('\n').filter((line) => {
+      const section = /^(.+) \[(\d+)\]$/.exec(line)
+      const tab = section && SECTION_TABS[section[1]]
+      if (!tab) return !text.includes(squash(line))
+      const number = squash(new Intl.NumberFormat('ru-RU').format(Number(section[2])))
+      return squash(counts[tab] ?? '') !== number && !panels[tab]?.includes(`—${number},всписке`)
+    })
+  }
+
+  // Отдаёт ответ вкладке и сверяет: каждое значение видно хотя бы в одной подвкладке. moved — ещё и что контакты и учреждённые юрлица
+  // видны только на своих вкладках (метки в ответе не должны повторяться в других полях).
+  async function assertAllShown(report, { moved = false } = {}) {
     const expected = leaves(report)
     const { page, errors, close } = await openPage(q('focusTextsLimit=100000000'))
     try {
@@ -1038,13 +1925,24 @@ describe('Карточка контрагента: вкладка «Контур
       await waitState(page, 'ready')
       await page.evaluate((r) => { window.__focusFake.setReport('cp-1', r); window.__focusFake.importApplied() }, report)
       await subTab(page, 'Госзакупки').waitFor()
-      const { text, links } = await collect(page)
-      const missing = expected
-        .filter(({ path, value }) => (path === 'details.ekg.sourceUrl' ? !links.includes(value) : !text.includes(squash(shownAs(path, value)))))
-        .map(({ path, value }) => `${path} = ${value}`)
+      const screen = await collect(page)
+      const missing = expected.flatMap((leaf) => notShown(leaf, screen).map((value) => `${leaf.path} = ${value}`))
       assert.deepEqual(missing, [])
+      if (moved) assertMoved(report.details, screen.panels)
       assert.deepEqual(errors, [])
     } finally { await close() }
+  }
+
+  function assertMoved(details, panels) {
+    const { sites, emails, phones } = details.contacts
+    const founded = details.foundedCompanies.flatMap((c) => [c.name, c.inn, c.ogrn, c.group, ...String(c.note ?? '').split('\n')])
+    for (const [tab, values] of [['sites', [...sites, ...emails, ...phones]], ['founded', founded.filter(Boolean)]]) {
+      assert.ok(values.length >= 6, `${tab}: значений ${values.length}`)
+      for (const value of values) {
+        const shown = Object.keys(panels).filter((id) => panels[id].includes(squash(value)))
+        assert.deepEqual(shown, [tab], value)
+      }
+    }
   }
 
   for (const [name, dates] of [
@@ -1054,7 +1952,7 @@ describe('Карточка контрагента: вкладка «Контур
     it(`каждое поле ответа видно хотя бы в одной подвкладке (${name})`, async () => {
       const report = focusReport(completeRow(dates))
       assert.ok(leaves(report).length > 350, `полей с значениями: ${leaves(report).length}`)
-      await assertAllShown(report)
+      await assertAllShown(report, { moved: true })
     })
   }
 

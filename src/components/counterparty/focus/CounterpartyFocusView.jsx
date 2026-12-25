@@ -1,17 +1,23 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Notice } from '../../../shared/ui/notice'
 import { IconFile, IconLink } from '../../icons/ActionIcons'
+import FocusCountOnly from './FocusCountOnly'
 import FocusCourtsTab from './FocusCourtsTab'
 import FocusFinanceTab from './FocusFinanceTab'
+import FocusFoundedTab from './FocusFoundedTab'
+import FocusLeasingTab from './FocusLeasingTab'
 import FocusLicensesTab from './FocusLicensesTab'
 import FocusLinksTab from './FocusLinksTab'
+import FocusPermitsTab from './FocusPermitsTab'
 import FocusProcurementTab from './FocusProcurementTab'
 import FocusRequisitesTab from './FocusRequisitesTab'
+import FocusSitesTab from './FocusSitesTab'
 import FocusSummaryTab from './FocusSummaryTab'
 import FocusTabBar from './FocusTabBar'
 import FocusTaxesTab from './FocusTaxesTab'
 import { tabSources, visibleTabs } from './focusDetailsModel.js'
 import { FOCUS_STATE_TEXT, getFocusState, normalizeDetails, sourceLabel } from './focusModel.js'
+import { readOtherInfo, sectionTabs, withoutSites } from './focusSectionsModel.js'
 import './CounterpartyFocusTab.css'
 
 const STATE_TONE = { unavailable: 'warning', forbidden: 'warning', error: 'danger' }
@@ -19,22 +25,39 @@ const PANEL = {
   summary: FocusSummaryTab, links: FocusLinksTab, finance: FocusFinanceTab, taxes: FocusTaxesTab, courts: FocusCourtsTab,
   procurement: FocusProcurementTab, licenses: FocusLicensesTab, requisites: FocusRequisitesTab,
 }
+// Вкладки разделов «Другой информации» с записями; остальные и разделы без записей — только число.
+const SECTION_PANEL = { leasing: FocusLeasingTab, permits: FocusPermitsTab, sites: FocusSitesTab, founded: FocusFoundedTab }
+
+function SectionPanel({ section, inn }) {
+  if (!section.rows) return <FocusCountOnly title={section.heading} count={section.count} inn={inn} />
+  const Records = SECTION_PANEL[section.id]
+  return <Records rows={section.rows} note={section.note} />
+}
 
 // Отчёт с подвкладками по темам; под подвкладкой — из какой выгрузки и на какую дату её данные.
 function Report({ report, texts }) {
   const id = useId()
   const [tab, setTab] = useState('summary')
   const details = useMemo(() => normalizeDetails(report.details), [report.details])
-  const tabs = useMemo(() => visibleTabs(details), [details])
+  const sections = useMemo(() => sectionTabs(report, details), [report, details])
+  // Контакты, ушедшие на вкладку «Сайты», прежние подвкладки не повторяют.
+  const former = useMemo(() => withoutSites(details), [details])
+  const tabs = useMemo(() => [...visibleTabs(details), ...sections.map(({ id: tabId, title, count }) => ({ id: tabId, title, count }))], [details, sections])
+  // Строки разделов со своей вкладкой в «Другой информации» «Сводки» не повторяются.
+  const shown = useMemo(() => {
+    const { rest } = readOtherInfo(report.company.otherInfo)
+    return { ...report, company: { ...report.company, otherInfo: rest } }
+  }, [report])
   // Отчёт мог измениться и лишиться выбранной подвкладки: тогда показывается «Сводка».
   const active = tabs.some((t) => t.id === tab) ? tab : 'summary'
+  const section = sections.find((s) => s.id === active)
   const Body = PANEL[active]
-  const sources = tabSources(active, report, details)
+  const sources = section ? section.sources : tabSources(active, shown, former)
   return (
     <>
       <FocusTabBar tabs={tabs} active={active} onSelect={setTab} idBase={id} />
       <div className="cpf-panel" role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${active}`} data-tab={active}>
-        <Body report={report} details={details} texts={texts} />
+        {section ? <SectionPanel section={section} inn={report.company.inn} /> : <Body report={shown} details={former} parsed={details} texts={texts} />}
         <footer className="cpf-source" data-source-kind={[...new Set(sources.map((s) => s.kind))].join(' ')}>
           {sources.map((s) => <span key={`${s.kind} ${s.date}`} className="cpf-inline cpf-source-date"><IconFile /> {sourceLabel(s.kind, s.date)}</span>)}
           <span className="cpf-inline"><IconLink /> Совпадение по ИНН</span>

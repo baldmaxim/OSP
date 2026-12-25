@@ -10,7 +10,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
-import { SEARCH_LEGAL_FORMS, counterpartySearchIndex, searchCounterparties, searchKey, switchLayout, typoDistance } from '../../src/utils/counterpartySearch.js'
+import { SEARCH_LEGAL_FORMS, counterpartySearchIndex, exactCounterparties, searchCounterparties, searchKey, switchLayout, typoDistance } from '../../src/utils/counterpartySearch.js'
 import { LEGAL_FORMS } from '../../src/utils/contractorSignupRules.js'
 
 const launch = browserLaunchOptions()
@@ -153,6 +153,69 @@ describe('Поиск контрагентов: правила', () => {
   it('пустой запрос и одни знаки — весь список', () => {
     assert.equal(find('').ids.length, LIST.length)
     assert.equal(find('  «» - ').ids.length, LIST.length)
+  })
+})
+
+// Первая ступень поиска отдельно: «Есть ли в портале» у учреждённого юрлица и вкладка списка по ссылке ?q=. Индекс там
+// строится по одним названию и ИНН, без номера.
+describe('Поиск контрагентов: точное совпадение (первая ступень)', () => {
+  const list = [
+    { id: 'a', name: 'ООО «Вектор Плюс»', inn: '7700000011' },
+    { id: 'b', name: 'АО "Вектор"', inn: '7700000022' },
+    { id: 'c', name: 'ООО Вектор', inn: '7700000033' },
+    { id: 'd', name: 'ИП Орлов', inn: '770000000044' },
+  ]
+  const index = new Map(list.map((cp) => [cp.id, counterpartySearchIndex({ name: cp.name, inn: cp.inn })]))
+  const indexOf = (cp) => index.get(cp.id)
+  const exact = (query) => exactCounterparties(list, query, indexOf)?.map((cp) => cp.id) ?? null
+
+  it('название целиком — первым; форма, кавычки и пробелы не мешают; ИНН', () => {
+    assert.deepEqual(exact('вектор'), ['b', 'c', 'a'])
+    assert.deepEqual(exact('  «Вектор»  '), ['b', 'c', 'a'])
+    assert.deepEqual(exact('ооо вектор'), ['c', 'b', 'a'], 'с названной формой — выше')
+    assert.deepEqual(exact('Общество с ограниченной ответственностью "Вектор Плюс"'), ['a'])
+    assert.deepEqual(exact('вектор-плюс'), ['a'])
+    assert.deepEqual(exact('векторплюс'), ['a'])
+    assert.deepEqual(exact('7700000022'), ['b'])
+    assert.deepEqual(exact('770000000044'), ['d'])
+    assert.deepEqual(exact('ип'), ['d'], 'одна форма — все с ней')
+  })
+
+  it('другая раскладка и опечатки совпадением не считаются; пустой запрос и одни знаки — null', () => {
+    for (const [query, fix] of [['dtrnjh', 'layout'], ['вектар плюс', 'typo']]) {
+      assert.deepEqual(exact(query), [], query)
+      const found = searchCounterparties(list, query, indexOf)
+      assert.ok(found.items.length > 0, `обычный поиск находит «${query}»`)
+      assert.equal(found.fix?.kind, fix, query)
+    }
+    // Названия и ФИО для поиска с опечатками не читаются — дорогая часть не вычисляется.
+    const guarded = (cp) => ({ ...indexOf(cp), get names() { throw new Error('посчитаны опечатки') } })
+    assert.deepEqual(exactCounterparties(list, 'вектар плюс', guarded), [])
+    for (const query of ['', '   ', '«» -', '№', null, undefined]) assert.equal(exactCounterparties(list, query, indexOf), null, String(query))
+  })
+
+  it('обычный поиск прежний: номер, «№», одни знаки, одна форма, другая раскладка', () => {
+    const numbered = [
+      { id: 'x', name: 'ООО «Альфа»', inn: '1200000001' },
+      { id: 'y', name: 'ООО «Бета»' },
+      { id: 'z', name: 'АО «Стройка 1234568»' },
+    ]
+    const numbers = new Map([['x', 1], ['y', 12], ['z', 3]])
+    const own = new Map(numbered.map((cp) => [cp.id, counterpartySearchIndex(cp, numbers.get(cp.id))]))
+    const run = (query) => {
+      const { items, fix } = searchCounterparties(numbered, query, (cp) => own.get(cp.id))
+      return { ids: items.map((cp) => cp.id), fix }
+    }
+    assert.deepEqual(run('№ 12'), { ids: ['y'], fix: null }, 'только этот номер')
+    assert.deepEqual(run('12'), { ids: ['y', 'z', 'x'], fix: null }, 'номер — первым, дальше названия, затем ИНН')
+    // «№ …» без такого номера другая раскладка и опечатки не подменяют; без «№» опечатки ищутся.
+    assert.deepEqual(run('№ 1234567'), { ids: [], fix: null })
+    assert.deepEqual(run('1234567'), { ids: ['z'], fix: { kind: 'typo' } })
+    assert.deepEqual(run('1234568'), { ids: ['z'], fix: null })
+    assert.deepEqual(run('№ 3'), { ids: ['z'], fix: null })
+    assert.equal(searchCounterparties(numbered, '«» -', (cp) => own.get(cp.id)).items, numbered, 'одни знаки — тот же список')
+    assert.deepEqual(run('ао'), { ids: ['z'], fix: null })
+    assert.deepEqual(run(',tnf'), { ids: ['y'], fix: { kind: 'layout', query: 'бета' } })
   })
 })
 

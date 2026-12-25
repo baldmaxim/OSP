@@ -230,19 +230,30 @@ export function typoDistance(query, text) {
   return best
 }
 
-// Поиск по уже отобранному списку: сначала лучшие совпадения, при равных — порядок списка (с опечатками — сначала ближайшие).
-// fix: null — найдено как набрано; { kind: 'layout', query } — в другой раскладке; { kind: 'typo' } — с опечатками.
+// Запрос-номер: «12» или «№ 12» (первая группа — знак «№»).
+const NUMBER_QUERY = /^(№)?\s*(\d+)$/
+const numberQuery = (query) => NUMBER_QUERY.exec(String(query ?? '').trim())
+
+// Первая ступень поиска — найденное как набрано; другой раскладки и опечаток здесь нет, они и есть дорогая часть и не
+// вычисляются. → контрагенты в порядке выдачи (первый — лучший) или null, если искать нечего (пустой запрос, одни знаки).
 // Постоянный номер: «№ 12» — ровно этот контрагент; просто «12» — он первым, дальше совпадения в ИНН, телефонах и других полях.
-export function searchCounterparties(list, query, indexOf) {
+export function exactCounterparties(list, query, indexOf) {
   const match = textMatcher(query)
-  if (!match) return { items: list, fix: null }
-  const numbered = /^(№)?\s*(\d+)$/.exec(String(query ?? '').trim())
+  if (!match) return null
+  const numbered = numberQuery(query)
   const no = numbered ? Number(numbered[2]) : null
   const hasNo = (cp) => no != null && indexOf(cp).no === no
-  if (numbered?.[1]) return { items: list.filter(hasNo), fix: null }
-  const byNo = list.filter(hasNo)
-  const found = ranked(list, match, indexOf).filter((cp) => !hasNo(cp))
-  if (byNo.length || found.length) return { items: [...byNo, ...found], fix: null }
+  if (numbered?.[1]) return list.filter(hasNo)
+  return [...list.filter(hasNo), ...ranked(list, match, indexOf).filter((cp) => !hasNo(cp))]
+}
+
+// Поиск по уже отобранному списку: сначала лучшие совпадения, при равных — порядок списка (с опечатками — сначала ближайшие).
+// fix: null — найдено как набрано; { kind: 'layout', query } — в другой раскладке; { kind: 'typo' } — с опечатками.
+export function searchCounterparties(list, query, indexOf) {
+  const exact = exactCounterparties(list, query, indexOf)
+  if (!exact) return { items: list, fix: null }
+  // «№ 12» ищется только по номеру: не нашёлся — другая раскладка и опечатки его не подменяют.
+  if (exact.length || numberQuery(query)?.[1]) return { items: exact, fix: null }
 
   const switched = switchLayout(query).trim()
   const matchSwitched = searchKey(switched) !== searchKey(query) && textMatcher(switched)

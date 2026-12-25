@@ -22,7 +22,7 @@ import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, INACTIVE_MISSING_TEXT, cpStatusFro
 const SELF_REGISTERED_HINT = 'Компанию завели по заявке с сайта: ИНН проверен только по контрольной сумме. Цены попадут в реестр расценок, только если сделать её участником тендера.'
 import { docTitle } from '../utils/counterpartyDocs'
 import { formatBytes } from '../utils/docCheckHelpers'
-import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
+import { counterpartySearchIndex, exactCounterparties, searchCounterparties } from '../utils/counterpartySearch'
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
 import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocusImportApplied } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
@@ -1643,23 +1643,43 @@ function CounterpartiesPage() {
   const detailCpId = detailCp?.id ?? null
   useEffect(() => () => clearFocusStore(), [detailCpId])
 
-  // Прямая ссылка /general/counterparties?cp=<id> (кнопка «Открыть в «Контрагентах»» окна контрагента реестра договоров): после
-  // загрузки списка открывает карточку этого контрагента и убирает параметр из адреса без новой записи в истории. Неизвестный
-  // или удалённый id — тихо остаётся список. Право на раздел проверяет маршрут (PermissionRoute).
+  // Список с текстом в поиске: карточка закрыта (ссылку нажимают и в карточке на этой же странице), фильтры сброшены, открыта
+  // вкладка контрагента с таким ИНН (чужое упоминание этого ИНН, например в примечаниях, вкладку не решает), иначе лучшего совпадения
+  // как набрано среди всех неудалённых; его нет — «Активные». Числа на вкладках поиск не учитывают:
+  // компанию из чёрного списка иначе закрыло бы слабое совпадение в «Активных».
+  const showSearch = (text) => {
+    setDetailCp(null)
+    resetFilters()
+    setSearchQuery(text)
+    const live = counterparties.filter((c) => !c.deleted_at).sort(compareByNumber(numbersById))
+    const best = live.find((c) => String(c.inn ?? '').trim() === text) ?? exactCounterparties(live, text, (c) => searchIndexById.get(c.id))?.[0]
+    setActiveTab(best ? counterpartyTab(best) : 'active')
+  }
+
+  // Прямые ссылки на страницу, после загрузки списка: ?cp=<id> (кнопка «Открыть в «Контрагентах»» окна контрагента реестра
+  // договоров) открывает карточку этого контрагента — неизвестный или удалённый id тихо оставляет список; ?q=<текст> показывает
+  // список с этим текстом в поиске (пустой — ничего не меняет). Оба параметра убираются из адреса одним вызовом, без новой
+  // записи в истории; пришли оба — действует cp. Право на раздел проверяет маршрут (PermissionRoute).
   const [searchParams, setSearchParams] = useSearchParams()
   const cpParam = searchParams.get('cp')
+  const qParam = searchParams.get('q')
   useEffect(() => {
-    if (!cpParam || loading) return
-    const target = counterpartyById.get(cpParam)
-    if (target && !target.deleted_at) openDetail(target)
+    if ((!cpParam && qParam === null) || loading) return
+    if (cpParam) {
+      const target = counterpartyById.get(cpParam)
+      if (target && !target.deleted_at) openDetail(target)
+    } else if (qParam.trim()) {
+      showSearch(qParam.trim())
+    }
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
       next.delete('cp')
+      next.delete('q')
       return next
     }, { replace: true })
-    // openDetail пересоздаётся на каждый рендер; нужное — раз на параметр и загруженный список.
+    // openDetail и showSearch пересоздаются на каждый рендер; нужное — раз на параметр и загруженный список.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cpParam, loading, counterpartyById])
+  }, [cpParam, qParam, loading, counterpartyById])
 
   return (
     <div className="counterparties-page">

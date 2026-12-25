@@ -229,6 +229,16 @@ export async function renameDocument(doc, fileName) {
   return data[0]
 }
 
+// Файл заявки на проверку ДП/ДС — в другую часть «Документов» (меняется только doc_category; «Загружаемые документы» — 'general').
+// Через osp-api право — как у удаления; иначе (прежний портал) — правило сотрудника и триггер заявки. Ответ — строка s3_documents.
+export async function moveDocument(doc, category) {
+  if (filesViaOspApi()) return ospFiles.move(doc.id, category)
+  const { data, error } = await db.from('s3_documents').update({ doc_category: category }).eq('id', doc.id).select('*')
+  if (error) throw error
+  if (!data?.length) throw new Error('нет права или файл уже удалили')
+  return data[0]
+}
+
 // Версии файла (миграция 20270307) на прежнем портале — правками строк по правилу сотрудника (через osp-api — сервер, с проверкой
 // владельца, категории и права, server/osp-api/src/routes/s3Presign.js). Группа файла: есть — она, нет — новая.
 async function legacyVersionGroup(documentId) {
