@@ -312,7 +312,7 @@ describe('Реестр заявок на ДС: суммы и прокрутка'
       assert.equal(new Set(deltaLabels).size, 1, deltaLabels.join('\n'))
       // Заголовок столбца — по левому краю, как у соседних (раньше — по правому, слева над ним было пусто).
       const aligns = await page.locator('.dcr-table thead th').evaluateAll((ths) => ths
-        .filter((th) => /^(Сумма, руб\. с НДС 22%|Статус и ответственный)/.test(th.textContent.trim()))
+        .filter((th) => /^(Сумма, руб\. с НДС 22%|Документы)/.test(th.textContent.trim()))
         .map((th) => getComputedStyle(th).textAlign))
       assert.equal(aligns.length, 2)
       assert.equal(aligns[0], aligns[1])
@@ -375,8 +375,12 @@ describe('Реестр заявок на ДС: суммы и прокрутка'
       await page.waitForFunction(() => window.__fakeDb.dc_requests.find(r => r.id === 'd3').vor_amount_before === 600000)
       assert.deepEqual(await audit('d3'), ['Было ВОР подрядчик: 500 000,00 ₽ → 600 000,00 ₽'])
 
-      await row(page, 'd3').getByLabel('Тип ДС').selectOption('psdc_change')
+      // Тип ДС правится в окне заявки (03.12.2026: в таблице его нет).
+      await row(page, 'd3').getByRole('button', { name: 'Редактировать' }).click()
+      await page.locator('.modal select[name="ds_type"]').selectOption('psdc_change')
+      await page.locator('.modal button[type="submit"]').click()
       await page.waitForFunction(() => window.__fakeDb.dc_requests.find(r => r.id === 'd3').ds_type === 'psdc_change')
+      await page.locator('.modal').waitFor({ state: 'detached' })
       assert.match(await blockOf(row(page, 'd3')), /^Было ПСДЦ = —\n.*‖\nБыло ВОР подрядчик = 600 000,00\nСтало ВОР ОСП = 450 000,00\n/s)
       assert.equal(await db('d3', 'amount_before'), null)
       assert.deepEqual(errors, [])

@@ -247,7 +247,10 @@ describe('Организации СУ-10: вкладка, окно, заявки
 
       const card2 = page.locator('.ir-card', { hasText: 'Сидоров Сидор' })
       await card2.locator('button', { hasText: 'Создать пользователя' }).click()
-      await card2.locator('select').first().selectOption('contractor')
+      // Организация уже связана с контрагентом — это подрядчик, другую роль выбрать нельзя (25.11.2026).
+      const role2 = card2.locator('select').first()
+      assert.equal(await role2.inputValue(), 'contractor')
+      assert.equal(await role2.isDisabled(), true)
       assert.match(await card2.locator('.ir-form').textContent(), /№ 12 ООО «Альфа» — по связи организации СУ-10/)
       await card2.locator('button[type=submit]').click()
       await page.locator('.admin-toast', { hasText: 'Пользователь создан' }).waitFor()

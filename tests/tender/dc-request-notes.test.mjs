@@ -1,5 +1,6 @@
-// «Заявки на ДС»: примечание — выпадающая полоса под заявкой (миграция 20261230, обе базы; решение пользователя 05.11.2026,
-// образец — примечание юриста в реестре договоров). Заметка коллеги, написанная после открытия страницы, не стирается.
+// «Заявки на ДС»: примечание под заявкой (миграция 20261230, обе базы; решение пользователя 05.11.2026). С 03.12.2026 на
+// компьютере — кнопка под номером и блок с карандашом, как «Примечание по тендеру»; на телефоне — полоса в карточке, как
+// примечание юриста в реестре договоров. Заметка коллеги, написанная после открытия страницы, не стирается.
 // Стенд tests/tender/ui (route=/dc-requests&dcStats=1&dcNotes=1; без dcNotes — колонки в базе нет).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -120,103 +121,144 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
     await page.locator(width < 700 ? '.mcard' : '.dcr-table td.ui-rownum').first().waitFor({ timeout: 120000 })
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
   }
-  // Полоса заявки — следующая строка таблицы за строкой с её номером ДС.
-  const noteOf = (page, ds) => page.locator('.dcr-table tbody tr', { hasText: `ДС-${ds}` }).locator('xpath=following-sibling::tr[1][contains(@class, "dcr-note-row")]')
+  // 03.12.2026: примечание раскрывает кнопка под номером заявки — блоком в следующей строке таблицы, как «Примечание по
+  // тендеру»; карандаш открывает поле, запись — «Сохранить» или Ctrl+Enter. На телефоне — прежняя полоса в карточке.
+  const ROWS = '.dcr-table tbody tr:not(.dcr-note-row):not(.vt-spacer)'
+  const rowOf = (page, ds) => page.locator(ROWS, { hasText: `ДС-${ds}` })
+  const toggleOf = (page, ds) => rowOf(page, ds).locator('.dcr-note-expand')
+  const noteOf = (page, ds) => rowOf(page, ds).locator('xpath=following-sibling::tr[1][contains(@class, "dcr-note-row")]')
+  const openNote = async (page, ds) => {
+    await toggleOf(page, ds).click()
+    await noteOf(page, ds).waitFor()
+    return noteOf(page, ds)
+  }
+  const pencil = (note) => note.getByRole('button', { name: /^(Редактировать|Добавить) примечание$/ })
+  const startEdit = async (note) => {
+    await pencil(note).click()
+    await note.locator('textarea').waitFor()
+    return note.locator('textarea')
+  }
+  const save = (note) => note.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  const textOf = (note) => note.locator('.dcr-note-block-text')
   const dbNote = (page, id) => page.evaluate((rid) => window.__fakeDb.dc_requests.find(x => x.id === rid).notes, id)
   const audit = (page, id) => page.evaluate((rid) => window.__fakeDb.dc_request_audit_log
     .filter(e => e.dc_request_id === rid && e.field_name === 'notes').map(e => e.description), id)
 
-  it('колонки в базе нет — полосы нет, строки как раньше', async () => {
+  it('колонки в базе нет — кнопки и строк примечания нет', async () => {
     const { page, errors, close } = await open('')
     try {
+      assert.equal(await page.locator('.dcr-note-expand').count(), 0)
       assert.equal(await page.locator('.dcr-note-row').count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('свёрнуто: под каждой заявкой во всю ширину, текст одной строкой; раскрыто: поле с текстом', async () => {
+  it('свёрнуто: кнопка у каждой заявки, у заполненных отмечена, текст — в подсказке; раскрыто: во всю ширину, текст целиком', async () => {
     const { page, errors, close } = await open()
     try {
-      const rows = await page.locator('.dcr-table tbody tr:not(.dcr-note-row):not(.vt-spacer)').count()
-      assert.equal(await page.locator('.dcr-note-row').count(), rows)
+      assert.equal(await page.locator('.dcr-note-row').count(), 0)
+      assert.equal(await page.locator('.dcr-note-expand').count(), await page.locator(ROWS).count())
+      const has = (ds) => toggleOf(page, ds).evaluate(el => el.classList.contains('has-note'))
+      assert.deepEqual([await has('d1'), await has('d2')], [false, true])
+      assert.equal(await toggleOf(page, 'd1').getAttribute('title'), 'Примечание — добавить')
+      assert.equal(await toggleOf(page, 'd2').getAttribute('title'), 'Примечание: Ждём письмо заказчика\nСрок — до 15.11')
+      assert.equal(await toggleOf(page, 'd2').getAttribute('aria-expanded'), 'false')
 
-      const empty = noteOf(page, 'd1')
-      assert.match(await empty.locator('.dcr-note-toggle').innerText(), /Примечание\s*добавить/)
-      const d2 = noteOf(page, 'd2')
-      assert.match(await d2.locator('.dcr-note-preview').innerText(), /^Ждём письмо заказчика Срок — до 15\.11$/)
-      assert.equal(await d2.locator('textarea').count(), 0)
+      const d2 = await openNote(page, 'd2')
+      assert.equal(await toggleOf(page, 'd2').getAttribute('aria-expanded'), 'true')
+      assert.equal(await textOf(d2).innerText(), 'Ждём письмо заказчика\nСрок — до 15.11')
+      assert.equal(await d2.locator('textarea').count(), 0, 'сначала — для чтения')
       const widths = await d2.evaluate((tr) => [tr.getBoundingClientRect().width, tr.closest('table').getBoundingClientRect().width])
-      assert.ok(Math.abs(widths[0] - widths[1]) < 1, `полоса ${widths[0]} при таблице ${widths[1]}`)
+      assert.ok(Math.abs(widths[0] - widths[1]) < 1, `строка ${widths[0]} при таблице ${widths[1]}`)
 
-      await d2.locator('.dcr-note-toggle').click()
-      assert.equal(await d2.locator('.dcr-note-toggle').getAttribute('aria-expanded'), 'true')
-      assert.equal(await d2.locator('textarea').inputValue(), 'Ждём письмо заказчика\nСрок — до 15.11')
-      assert.equal(await d2.locator('.dcr-note-preview').count(), 0)
-      const fits = await d2.locator('textarea').evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
-      assert.ok(fits, 'поле растёт по тексту, без своей прокрутки')
+      const field = await startEdit(d2)
+      assert.equal(await field.inputValue(), 'Ждём письмо заказчика\nСрок — до 15.11')
+      assert.ok(await field.evaluate((el) => el.scrollHeight <= el.clientHeight + 1), 'поле растёт по тексту, без своей прокрутки')
 
-      await d2.locator('.dcr-note-toggle').click()
-      assert.equal(await d2.locator('textarea').count(), 0)
+      await toggleOf(page, 'd2').click()
+      await page.waitForFunction(() => !document.querySelector('.dcr-note-row'))
+      assert.equal(await toggleOf(page, 'd2').getAttribute('aria-expanded'), 'false')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('пустое поле получает фокус при раскрытии; заполненное — нет', async () => {
+  it('раскрытие — для чтения; карандаш открывает поле с фокусом, и пустое, и заполненное', async () => {
     const { page, close } = await open()
     try {
-      await noteOf(page, 'd1').locator('.dcr-note-toggle').click()
-      await page.waitForFunction(() => document.activeElement?.classList.contains('dcr-note-input'))
+      const focused = () => page.evaluate(() => document.activeElement?.matches('.dcr-note-row textarea') === true)
+      const d1 = await openNote(page, 'd1')
+      assert.equal(await textOf(d1).innerText(), 'Примечание не заполнено')
+      assert.equal(await focused(), false)
+      assert.equal(await pencil(d1).getAttribute('aria-label'), 'Добавить примечание')
+      await startEdit(d1)
+      await page.waitForFunction(() => document.activeElement?.matches('.dcr-note-row textarea'))
       await page.keyboard.press('Escape')
-      await noteOf(page, 'd2').locator('.dcr-note-toggle').click()
-      await noteOf(page, 'd2').locator('textarea').waitFor()
-      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('dcr-note-input')), false)
+      await d1.locator('textarea').waitFor({ state: 'detached' })
+
+      const d2 = await openNote(page, 'd2')
+      assert.equal(await focused(), false)
+      assert.equal(await pencil(d2).getAttribute('aria-label'), 'Редактировать примечание')
+      await startEdit(d2)
+      await page.waitForFunction(() => document.activeElement?.matches('.dcr-note-row textarea'))
     } finally { await close() }
   })
 
-  it('сохраняется при уходе из поля; лишние пробелы убираются; запись в истории', async () => {
+  it('«Сохранить» и Ctrl+Enter пишут; лишние пробелы убираются; запись в истории; стереть можно', async () => {
     const { page, errors, close } = await open()
     try {
-      const d1 = noteOf(page, 'd1')
-      await d1.locator('.dcr-note-toggle').click()
-      await d1.locator('textarea').fill('  Первая заметка  ')
-      await d1.locator('textarea').press('Tab')
-      await page.waitForFunction(() => window.__fakeDb.dc_requests.find(x => x.id === 'd1').notes != null)
+      const d1 = await openNote(page, 'd1')
+      await (await startEdit(d1)).fill('  Первая заметка  ')
+      await save(d1)
+      await d1.locator('textarea').waitFor({ state: 'detached' })
       assert.equal(await dbNote(page, 'd1'), 'Первая заметка')
       assert.deepEqual(await audit(page, 'd1'), ['Примечание: — → Первая заметка'])
-      await d1.locator('.dcr-note-status').waitFor({ state: 'detached' })
-      assert.equal(await d1.locator('textarea').inputValue(), 'Первая заметка')
+      assert.equal(await textOf(d1).innerText(), 'Первая заметка')
+      assert.equal(await d1.locator('.dcr-note-status').count(), 0)
 
       // Заметка осталась на экране: можно дописать сразу, перечитывать страницу не надо.
-      await d1.locator('textarea').fill('Первая заметка\nВторая заметка')
-      await d1.locator('textarea').press('Control+Enter')
-      await page.waitForFunction(() => window.__fakeDb.dc_requests.find(x => x.id === 'd1').notes?.includes('Вторая'))
+      const field = await startEdit(d1)
+      assert.equal(await field.inputValue(), 'Первая заметка')
+      await field.fill('Первая заметка\nВторая заметка')
+      await field.press('Control+Enter')
+      await d1.locator('textarea').waitFor({ state: 'detached' })
       assert.equal(await dbNote(page, 'd1'), 'Первая заметка\nВторая заметка')
 
-      // Стереть можно: в базе снова пусто, в полосе — «добавить».
-      await d1.locator('.dcr-note-status').waitFor({ state: 'detached' })
-      await d1.locator('textarea').fill('   ')
-      await d1.locator('textarea').press('Tab')
-      await page.waitForFunction(() => window.__fakeDb.dc_requests.find(x => x.id === 'd1').notes === null)
-      await d1.locator('.dcr-note-toggle').click()
-      assert.match(await d1.locator('.dcr-note-toggle').innerText(), /добавить/)
+      // Стереть можно: в базе снова пусто, кнопка под номером — без отметки.
+      await (await startEdit(d1)).fill('   ')
+      await save(d1)
+      await d1.locator('textarea').waitFor({ state: 'detached' })
+      assert.equal(await dbNote(page, 'd1'), null)
+      assert.equal(await textOf(d1).innerText(), 'Примечание не заполнено')
+      assert.equal(await toggleOf(page, 'd1').evaluate(el => el.classList.contains('has-note')), false)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('без изменений ничего не пишется; Esc отменяет правку', async () => {
+  it('без изменений ничего не пишется; Esc и «Отмена» отменяют правку; уход из поля сам не пишет', async () => {
     const { page, errors, close } = await open()
     try {
-      const d2 = noteOf(page, 'd2')
-      await d2.locator('.dcr-note-toggle').click()
-      await d2.locator('textarea').focus()
-      await d2.locator('textarea').press('Tab')
-      await d2.locator('textarea').fill('черновик')
-      await d2.locator('textarea').press('Escape')
-      await page.waitForFunction(() => document.querySelector('.dcr-note-input') && document.activeElement?.tagName !== 'TEXTAREA')
+      const text = 'Ждём письмо заказчика\nСрок — до 15.11'
+      const d2 = await openNote(page, 'd2')
+      await startEdit(d2)
+      await save(d2)
+      await d2.locator('textarea').waitFor({ state: 'detached' })
+
+      for (const cancel of [(f) => f.press('Escape'), () => d2.getByRole('button', { name: 'Отмена', exact: true }).click()]) {
+        const field = await startEdit(d2)
+        await field.fill('черновик')
+        await field.press('Tab')
+        await page.waitForTimeout(100)
+        assert.equal(await field.inputValue(), 'черновик', 'поле открыто, написанное на месте')
+        await field.focus()
+        await cancel(field)
+        await d2.locator('textarea').waitFor({ state: 'detached' })
+        assert.equal(await textOf(d2).innerText(), text)
+      }
       await page.waitForTimeout(100)
-      assert.equal(await dbNote(page, 'd2'), 'Ждём письмо заказчика\nСрок — до 15.11')
+      assert.equal(await dbNote(page, 'd2'), text)
       assert.deepEqual(await audit(page, 'd2'), [])
-      assert.equal(await d2.locator('textarea').inputValue(), 'Ждём письмо заказчика\nСрок — до 15.11')
+      const writes = await page.evaluate(() => window.__supabaseStats.requests.filter(r => r.table === 'dc_requests' && r.op !== 'select').length)
+      assert.equal(writes, 0, 'в базу ничего не ушло')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -224,44 +266,40 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
   it('коллега написал после открытия страницы — его заметка не стирается, видны оба текста', async () => {
     const { page, errors, close } = await open()
     try {
-      const d2 = noteOf(page, 'd2')
-      await d2.locator('.dcr-note-toggle').click()
+      const d2 = await openNote(page, 'd2')
+      const field = await startEdit(d2)
       await page.evaluate(() => {
         window.__fakeDb.dc_requests.find(x => x.id === 'd2').notes = 'Ждём письмо заказчика\nСрок — до 15.11\nПисьмо пришло'
       })
-      await d2.locator('textarea').fill('Ждём письмо заказчика\nСрок — до 15.11\nПередано юристу')
-      await d2.locator('textarea').press('Tab')
+      await field.fill('Ждём письмо заказчика\nСрок — до 15.11\nПередано юристу')
+      await save(d2)
       await d2.locator('.dcr-note-status.is-warn').waitFor()
       const expected = 'Ждём письмо заказчика\nСрок — до 15.11\nПисьмо пришло\nПередано юристу'
       assert.equal(await dbNote(page, 'd2'), expected)
-      assert.equal(await d2.locator('textarea').inputValue(), expected)
+      assert.equal(await textOf(d2).innerText(), expected)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('не сохранилось — сообщение, текст остаётся и переживает сворачивание; следующий уход из поля повторяет запись', async () => {
+  it('не сохранилось — сообщение, поле открыто с написанным; повторное «Сохранить» пишет', async () => {
     const { page, errors, dialogs, close } = await open()
     try {
-      const d1 = noteOf(page, 'd1')
-      await d1.locator('.dcr-note-toggle').click()
+      const d1 = await openNote(page, 'd1')
+      const field = await startEdit(d1)
       await page.evaluate(() => { window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { error: { message: 'сеть' } } : {}) })
-      await d1.locator('textarea').fill('Важная заметка')
-      await d1.locator('textarea').press('Tab')
+      await field.fill('Важная заметка')
+      await save(d1)
       await d1.locator('.dcr-note-status.is-error').waitFor()
       assert.match(dialogs.join(), /Ошибка сохранения примечания: сеть/)
       assert.equal(await dbNote(page, 'd1'), null)
       assert.equal(await d1.locator('textarea').inputValue(), 'Важная заметка')
 
-      await d1.locator('.dcr-note-toggle').click()
-      assert.equal(await d1.locator('.dcr-note-preview').innerText(), 'Важная заметка')
-      await d1.locator('.dcr-note-toggle').click()
-      assert.equal(await d1.locator('textarea').inputValue(), 'Важная заметка')
-
       await page.evaluate(() => { window.__fakeHold = null })
-      await d1.locator('textarea').focus()
-      await d1.locator('textarea').press('Tab')
-      await page.waitForFunction(() => window.__fakeDb.dc_requests.find(x => x.id === 'd1').notes === 'Важная заметка')
-      await d1.locator('.dcr-note-status').waitFor({ state: 'detached' })
+      await save(d1)
+      await d1.locator('textarea').waitFor({ state: 'detached' })
+      assert.equal(await dbNote(page, 'd1'), 'Важная заметка')
+      assert.equal(await textOf(d1).innerText(), 'Важная заметка')
+      assert.equal(await d1.locator('.dcr-note-status').count(), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -269,23 +307,21 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
   it('«Отдел по удорожанию» пишет и без права правки раздела', async () => {
     const { page, errors, close } = await open('&dcNotes=1&asRole=udorojanie&noEdit=dc_requests')
     try {
-      const d1 = noteOf(page, 'd1')
-      await d1.locator('.dcr-note-toggle').click()
-      await d1.locator('textarea').fill('Смотрим расчёт')
-      await d1.locator('textarea').press('Tab')
+      const d1 = await openNote(page, 'd1')
+      await (await startEdit(d1)).fill('Смотрим расчёт')
+      await save(d1)
       await page.waitForFunction(() => window.__fakeDb.dc_requests.find(x => x.id === 'd1').notes === 'Смотрим расчёт')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('только просмотр: полоса — там, где что-то написано, текст без поля', async () => {
+  it('только просмотр: кнопка — там, где что-то написано, текст без карандаша и поля', async () => {
     const { page, errors, close } = await open('&dcNotes=1&canEdit=0')
     try {
-      assert.equal(await page.locator('.dcr-note-row').count(), 1)
-      const d2 = noteOf(page, 'd2')
-      await d2.locator('.dcr-note-toggle').click()
-      assert.equal(await d2.locator('textarea').count(), 0)
-      assert.equal(await d2.locator('.dcr-note-text').innerText(), 'Ждём письмо заказчика\nСрок — до 15.11')
+      assert.equal(await page.locator('.dcr-note-expand').count(), 1)
+      const d2 = await openNote(page, 'd2')
+      assert.equal(await d2.locator('textarea, button').count(), 0)
+      assert.equal(await textOf(d2).innerText(), 'Ждём письмо заказчика\nСрок — до 15.11')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -296,6 +332,7 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
     await all.close()
     const { page, errors, close } = await open(`&dcNotes=1&scope=${scope}`)
     try {
+      assert.equal(await page.locator('.dcr-note-expand').count(), 0)
       assert.equal(await page.locator('.dcr-note-row').count(), 0)
       const search = page.locator('.dcr-toolbar input').first()
       await search.fill('Ждём письмо')
@@ -309,15 +346,24 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
     } finally { await close() }
   })
 
-  it('в «Удаленных» — только чтение, у пустых полосы нет', async () => {
+  it('в «Удаленных» — только чтение, у пустых кнопки нет', async () => {
     const { page, errors, close } = await open()
     try {
+      // Рядом с d6 (примечание есть) — вторая удалённая, без примечания.
+      await page.evaluate(() => {
+        window.__fakeDb.dc_requests.find(x => x.id === 'd5').deleted_at = new Date().toISOString()
+        window.__fakeTouch('dc_requests')
+        window.__navigate('/general')
+      })
+      await page.waitForFunction(() => !document.querySelector('.dc-requests-page'))
+      await page.evaluate(() => window.__navigate('/dc-requests'))
       await page.locator('.status-tab', { hasText: 'Удаленные' }).click()
-      const d6 = noteOf(page, 'd6')
-      await d6.waitFor()
-      await d6.locator('.dcr-note-toggle').click()
-      assert.equal(await d6.locator('textarea').count(), 0)
-      assert.equal(await d6.locator('.dcr-note-text').innerText(), 'Заявку сняли')
+      await rowOf(page, 'd6').waitFor()
+      assert.equal(await page.locator(ROWS).count(), 2)
+      assert.equal(await page.locator('.dcr-note-expand').count(), 1, 'у пустого d5 кнопки нет')
+      const d6 = await openNote(page, 'd6')
+      assert.equal(await d6.locator('textarea, button').count(), 0)
+      assert.equal(await textOf(d6).innerText(), 'Заявку сняли')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -342,20 +388,22 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
   it('раскрытое примечание переживает обновление страницы', async () => {
     const { page, errors, close } = await open()
     try {
-      await noteOf(page, 'd2').locator('.dcr-note-toggle').click()
+      await openNote(page, 'd2')
       await page.waitForFunction(() => sessionStorage.getItem('dcRequests:view:v1')?.includes('"notesOpen":["d2"]'))
       await page.reload()
-      await noteOf(page, 'd2').locator('textarea').waitFor()
+      await noteOf(page, 'd2').waitFor()
+      assert.equal(await textOf(noteOf(page, 'd2')).innerText(), 'Ждём письмо заказчика\nСрок — до 15.11')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('меню статуса последней заявки помещается: под строкой теперь полоса примечания', async () => {
+  it('меню статуса последней заявки помещается: под строкой — раскрытое примечание', async () => {
     const { page, errors, close } = await open()
     try {
       // Одна заявка в реестре: меню идёт вниз и строка подрастает под него (высокий реестр открыл бы его вверх).
       await page.locator('.dcr-toolbar input').first().fill('ДС-d3')
       await page.waitForFunction(() => document.querySelectorAll('.dcr-table tbody tr:not(.dcr-note-row)').length === 1)
+      await openNote(page, 'd3')
       const last = page.locator('.dcr-table tbody tr:not(.dcr-note-row)').last()
       assert.equal(await page.locator('.dcr-note-row').count(), 1)
       await last.locator('.dcr-status-chip, .dcr-status-wrap button').first().click()
@@ -368,15 +416,22 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
     } finally { await close() }
   })
 
-  it('ширина столбца при длинном реестре: полосы скрываются и возвращаются вместе со строками', async () => {
+  it('ширина столбца при длинном реестре: раскрытые примечания скрываются и возвращаются вместе со строками', async () => {
     const { page, errors, close } = await open('&dcNotes=1&dcMany=150')
     try {
+      // Раскрыты все примечания — строка под каждой заявкой.
+      await page.evaluate(() => {
+        const view = JSON.parse(sessionStorage.getItem('dcRequests:view:v1') || '{}')
+        sessionStorage.setItem('dcRequests:view:v1', JSON.stringify({ ...view, tab: 'all', notesOpen: window.__fakeDb.dc_requests.map(r => r.id) }))
+      })
+      await page.reload()
+      await page.locator('.dcr-note-row').first().waitFor({ timeout: 120000 })
       const handle = page.locator('.dcr-table thead th .col-resize-handle, .dcr-table thead th [role="separator"]').nth(2)
       const box = await handle.boundingBox()
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
       await page.mouse.down()
       await page.mouse.move(box.x + 40, box.y + box.height / 2, { steps: 4 })
-      assert.ok(await page.locator('tbody tr[data-col-frozen="hidden"].dcr-note-row').count() > 0, 'полосы вне экрана скрыты')
+      assert.ok(await page.locator('tbody tr[data-col-frozen="hidden"].dcr-note-row').count() > 0, 'примечания вне экрана скрыты')
       await page.mouse.up()
       await page.waitForFunction(() => !document.querySelector('.dcr-table tbody[data-col-frozen]'), null, { timeout: 15000 })
       assert.equal(await page.locator('.dcr-table tbody tr[data-col-frozen]').count(), 0)

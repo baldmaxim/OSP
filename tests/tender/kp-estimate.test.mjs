@@ -1746,7 +1746,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     await page.locator(`tr[data-id="${plate.id}"] td.kpe-c-name`).click()
     await page.waitForSelector('.kpe-row-dialog')
     const dlg = (await page.textContent('.kpe-row-dialog')).replace(/[\u00a0\u202f]/g, ' ')
-    assert.match(dlg, /Цена за ед\.12 000,00 ?₽ \/ м3/, 'цена — по стоимости КП, не по «ПЗ × коэфф.»')
+    assert.match(dlg, /Цена за ед\.12 000,00 ?₽\/м3/, 'цена — по стоимости КП, не по «ПЗ × коэфф.»')
     // Разбивка прямых затрат — во вкладке «Прямые затраты» (09.12.2026 карточки ПЗ в сводке окна нет).
     assert.equal(await page.locator('.kpe-rd-stat--pz').count(), 0)
     await page.click('.kpe-rd-tab:has-text("Прямые затраты")')
@@ -1811,7 +1811,7 @@ describe('смета КП / ПЗ: интерфейс (стенд)', { skip: !lau
     assert.match(await page.textContent('.kpe-summary'), /Актуальная стоимость/)
     await openRow(page, 14)
     const dlg = await dlgText()
-    assert.match(dlg, /Действующая за ед\.: 70 000,00 ₽ \/ м3 \(в файле 68 134,00, \+2,7 %\)/)
+    assert.match(dlg, /Действующая за ед\.: 70 000,00 ₽\/м3 \(в файле 68 134,00, \+2,7 %\)/)
     assert.match(dlg, /8 400 000,00/)
     await page.click('.kpe-row-dialog button:has-text("Вернуть цену файла")')
     await page.waitForFunction(() => !window.__fakeDb.kp_estimate_prices.some((x) => x.row_id === 'kr-14'))

@@ -1123,7 +1123,8 @@ if (params.get('dcStats') === '1') {
     } }
   }
   // ?dcResp=1 — справочник ответственных как на сайте: длинный, у одного ФИО две строки (Архипов: у d2 — вторая), одно имя
-  // с пробелом в начале. У d1 ответственный — первая строка Архипова, у d3 нет ответственного.
+  // с пробелом в начале. Выбирают только инженеров ОСП (03.12.2026): Абакумов — другой должности, в списке его нет. У d1
+  // ответственный — первая строка Архипова, у d3 нет ответственного.
   if (params.get('dcResp') === '1') {
     const surnames = ['Абдуллаев', 'Агарков', 'Алюшева', 'Баранский', 'Белякова', 'Бойцов', 'Волков', 'Гусев', 'Дёмин', 'Егоров']
     window.__fakeDb.contacts = [
@@ -1131,7 +1132,8 @@ if (params.get('dcStats') === '1') {
       ...surnames.flatMap((surname, i) => [1, 2, 3, 4].map((n) => ({ id: `c-${i}-${n}`, full_name: `${surname} Сотрудник ${n}` }))),
       { id: 'c-arh-1', full_name: 'Архипов Антон Михайлович' },
       { id: 'c-arh-2', full_name: 'Архипов  Антон Михайлович' },
-    ]
+    ].map((c) => ({ ...c, position: 'Инженер ОСП' }))
+    window.__fakeDb.contacts.push({ id: 'c-other', full_name: 'Абакумов Сотрудник 1', position: 'Прораб' })
     const arh = (contactId) => ({ responsible_contact_id: contactId, responsible: { id: contactId, full_name: 'Архипов Антон Михайлович' } })
     Object.assign(window.__fakeDb.dc_requests.find((r) => r.id === 'd1'), arh('c-arh-1'))
     Object.assign(window.__fakeDb.dc_requests.find((r) => r.id === 'd2'), arh('c-arh-2'))

@@ -274,7 +274,9 @@ describe('Реестр заявок на ДС: «Статус ОКС» и «Ко
       assert.match(await d2.locator('.dcr-sub-meta').textContent(), /Юристов Ю\.\s*Ю\./)
       assert.equal((await d2.locator('.dcr-sub-comment-text').textContent()).trim(), 'Письмо № 123')
       // Остальное в строке администратор по-прежнему правит.
-      assert.ok(await d2.locator('.dcr-material-select').count() > 0)
+      assert.equal(await d2.locator('.dcr-status-chip').isEnabled(), true)
+      assert.equal(await d2.locator('.dcr-req-resp-fdrop').count(), 1)
+      assert.ok(await d2.locator('.dca input').count() > 0, 'суммы — полями')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

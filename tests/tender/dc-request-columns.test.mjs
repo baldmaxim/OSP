@@ -14,7 +14,7 @@ import { dragWidths, readColumnWidths, writeColumnWidths } from '../../src/utils
 import { startStand, browserLaunchOptions, REPO as ROOT } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
-const KEY = 'dcRequests:colWidths:v1'
+const KEY = 'dcRequests:colWidths:v2'
 
 function memoryStore(init = {}) {
   const data = new Map(Object.entries(init))
@@ -150,7 +150,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
       const labels = await page.locator('.dcr-table thead th').evaluateAll(ths => ths.map(th => th.querySelector('.col-resize')?.getAttribute('aria-label') || null))
       assert.deepEqual(labels, ['Ширина столбца «№»', 'Ширина столбца «Объект»', 'Ширина столбца «Контрагент»',
         'Ширина столбца «Договор и № ДС»', 'Ширина столбца «Описание ДС»', 'Ширина столбца «Сумма»',
-        'Ширина столбца «Статус и ответственный»', 'Ширина столбца «Документы»', 'Ширина столбца «Статус ОКС»', null])
+        'Ширина столбца «Документы»', 'Ширина столбца «Статус ОКС»', null])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -220,7 +220,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
   it('шире места — прокрутка, а не обрезка; уже не меньше минимума', async () => {
     const { page, errors, close } = await open('', { width: 1700, height: 1000 })
     try {
-      await drag(page, 7, 400) // «Документы»
+      await drag(page, 6, 400) // «Документы»
       const lay = await layout(page)
       assert.equal(lay.fit, false, JSON.stringify(lay))
       assert.equal(lay.overflow, 'auto')
@@ -235,7 +235,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
     const { page, errors, close } = await open()
     try {
       const reset = page.locator('.dcr-widths-reset')
-      for (const [i, dx] of [[1, 80], [2, -80], [3, -60], [4, -80], [6, -80], [7, -120], [7, 120], [8, -60], [8, 60]]) {
+      for (const [i, dx] of [[1, 80], [2, -80], [3, -60], [4, -80], [5, -80], [6, -120], [6, 120], [7, -60], [7, 60]]) {
         if (await reset.count()) { await reset.click(); await frames(page) }
         const edges = () => page.locator('.dcr-table thead th').evaluateAll(ths => ths.map(th => th.getBoundingClientRect().right))
         const e0 = await edges()
@@ -243,9 +243,9 @@ describe('Реестр заявок на ДС: ширины столбцов', {
         const e1 = await edges()
         assert.ok(Math.abs(e1[i] - e0[i] - dx) <= 2, `граница ${i}, мышь ${dx}: сдвинулась на ${e1[i] - e0[i]}`)
         // «Статус ОКС» шире: «Действия» уже не сжимаются, поэтому таблица раздвигается — только правый край уезжает.
-        const pushesTable = i === 8 && dx > 0
+        const pushesTable = i === 7 && dx > 0
         e0.forEach((x, j) => {
-          if (j === i || (pushesTable && j === 9)) return
+          if (j === i || (pushesTable && j === 8)) return
           assert.ok(Math.abs(e1[j] - x) <= 2, `граница ${j} стоит (тянули ${i}): ${x} → ${e1[j]}`)
         })
       }
@@ -254,7 +254,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
   })
 
   it('таблица шире окна, прокручена до края: граница идёт за мышью, таблица не прыгает', async () => {
-    const { page, errors, close } = await open('', { width: 1400, height: 900 })
+    const { page, errors, close } = await open('', { width: 1200, height: 900 })
     try {
       const box = () => page.evaluate(() => {
         const c = document.querySelector('.dcr-table').closest('.table-container')
@@ -266,10 +266,10 @@ describe('Реестр заявок на ДС: ширины столбцов', {
       assert.ok(s0.max > 100 && Math.abs(s0.left - s0.max) <= 1, `прокручено до края: ${JSON.stringify(s0)}`)
       const edges = () => page.locator('.dcr-table thead th').evaluateAll(ths => ths.map(th => th.getBoundingClientRect().right))
       const e0 = await edges()
-      await drag(page, 7, -80) // левая граница «Статуса ОКС»
+      await drag(page, 6, -80) // левая граница «Статуса ОКС»
       const e1 = await edges()
-      assert.ok(Math.abs(e1[7] - e0[7] + 80) <= 2, `граница за мышью: ${e1[7] - e0[7]}`)
-      assert.ok(Math.abs(e1[6] - e0[6]) <= 2, `столбец левее стоит: ${e1[6] - e0[6]}`)
+      assert.ok(Math.abs(e1[6] - e0[6] + 80) <= 2, `граница за мышью: ${e1[6] - e0[6]}`)
+      assert.ok(Math.abs(e1[5] - e0[5]) <= 2, `столбец левее стоит: ${e1[5] - e0[5]}`)
       assert.ok(Math.abs((await box()).left - s0.left) <= 1, 'прокрутка на месте')
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -301,7 +301,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
     const { page, errors, close } = await open()
     try {
       const th = page.locator('.dcr-table thead th', { hasText: 'Статус ОКС' })
-      await drag(page, 8, 60)
+      await drag(page, 7, 60)
       assert.equal(await page.locator('.fdrop-panel').count(), 0, 'перетаскивание границы фильтр не открыло')
       await th.locator('.col-resize').click()
       assert.equal(await page.locator('.fdrop-panel').count(), 0, 'щелчок по границе фильтр не открыл')

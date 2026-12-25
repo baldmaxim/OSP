@@ -210,7 +210,10 @@ describe('скан: разбор строк и проверка цифр', () =>
     assert.equal(fixed.sumOff, false)
     assert.equal(fixed.unsure, false)
     assert.equal(fixed.ocrFixed, true)
-    const r = read({ sum1: '983,14' })
+    // «1 989,14» вместо «1 583,14» — две неверные цифры; одну («1 983,14») распознавание исправляет и в сумме (27.11.2026).
+    const one = read({ sum1: '983,14' })
+    assert.deepEqual([one.items[0].sum, one.items[0].sumOff, one.items[0].ocrFixed], [1583.14, false, true])
+    const r = read({ sum1: '989,14' })
     assert.equal(r.items[0].sumOff, true, 'сумма с двумя ошибками одной правкой не исправляется')
     assert.equal(r.items[0].unsure, true)
     assert.equal(r.total.ok, false)
