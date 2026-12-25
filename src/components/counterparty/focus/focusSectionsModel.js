@@ -3,9 +3,9 @@
 // лицензии, ссылки контактов, поиск учреждённых юрлиц в портале, ссылка на компанию в Фокусе. Строки разбирает только экран: сервер и внешний
 // API отдают «Другую информацию» текстом, как раньше.
 import { counterpartySearchIndex, exactCounterparties } from '../../../utils/counterpartySearch.js'
-import { splitPhoneExt } from '../../../utils/phoneFormat.js'
+import { phoneHref, splitPhoneExt } from '../../../utils/phoneFormat.js'
 import { formatAmount, joinNotes, keptOrigin, listNote, registryDateOf, registryDatesNote, sortSources, truncationKey } from './focusDetailsModel.js'
-import { formatCalendarDate, sourceKind } from './focusModel.js'
+import { formatCalendarDate } from './focusModel.js'
 
 /** Адрес компании в Контур.Фокусе (в конце — ИНН): меняется одной строкой. */
 export const FOCUS_COMPANY_URL = 'https://focus.kontur.ru/forward?query='
@@ -70,8 +70,7 @@ export function readOtherInfo(text) {
  */
 export function countOrigin(report, details) {
   if (details?.sources.otherInfo === 'registry') return { kind: 'registry', date: registryDateOf(details, 'otherInfo') }
-  // sourceKind(null) — «реестр»: вид берётся не из самого отчёта.
-  return keptOrigin(report, 'company.otherInfo') ?? { kind: sourceKind(null), date: report.reportDate }
+  return keptOrigin(report, 'company.otherInfo') ?? { kind: 'registry', date: report.reportDate }
 }
 
 /**
@@ -192,6 +191,16 @@ const EMAIL = /^[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/u
 const PHONE = /^\+?[\d\s()-]+$/
 const HOST = /^[a-z0-9._-]+$/i
 
+// Похоже ли на номер (без добавочного): лишнее число в скобках на конце, слишком короткая или длинная запись — нет.
+function isPhoneNumber(number) {
+  const compact = number.replace(/^\+\s+/, '+')
+  if (!PHONE.test(compact) || /\d\s*\(\d+\)$/.test(compact)) return false
+  const digits = compact.replace(/\D/g, '')
+  if (compact.startsWith('+7')) return digits.length === 11
+  if (compact.startsWith('+')) return digits.length >= 8 && digits.length <= 15
+  return (digits.length >= 5 && digits.length <= 7) || digits.length === 10 || (digits.length === 11 && /^[78]/.test(digits))
+}
+
 // Адрес со схемой — только http и https; домен без схемы (так в выгрузке) проверяется как «https://<значение>».
 function siteHref(text) {
   if (/\s/.test(text)) return null
@@ -217,11 +226,8 @@ export function contactHref(kind, value) {
   const text = String(value ?? '').trim()
   if (kind === 'site') return siteHref(text)
   if (kind === 'email') return EMAIL.test(text) ? `mailto:${text}` : null
-  // Добавочный («доб. 5») в ссылку не идёт. Номер с лишними цифрами («… (12)») или со слишком короткой или длинной записью — текст.
-  const { number } = splitPhoneExt(text)
-  const digits = number.replace(/\D/g, '')
-  const plausible = /^(\+7|7|8)/.test(number) ? digits.length === 11 : digits.length >= 5 && digits.length <= 15
-  return PHONE.test(number) && plausible ? `tel:${number.startsWith('+') ? '+' : ''}${digits}` : null
+  // Ссылка — как в «Общей информации» той же карточки: добавочный набирается после паузы.
+  return isPhoneNumber(splitPhoneExt(text).number) ? phoneHref(text) : null
 }
 
 // ── «В портале» у учреждённых юрлиц ───────────────────────────────────────────────────────────────────────
