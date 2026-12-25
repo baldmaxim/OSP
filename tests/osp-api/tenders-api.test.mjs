@@ -1,4 +1,4 @@
-// Внешний API «Тендеры» (server/osp-api/src/lib/tendersApi.js): служебный ключ в шлюзе /api/db/*.
+// Внешний API «Тендеры» (server/osp-api/src/lib/tendersApi.js; допуск — lib/serviceApi.js): служебный ключ в шлюзе /api/db/*.
 //   • решение по настоящей карте разделов (db-sections.json) — только разделы тендеров, справочники из короткого списка;
 //   • шлюз: ключ → роль service_role во внутреннем токене, без пользователя; чужие таблицы — 403; ключ вместе со входом — 400;
 //     отказы ключа (неизвестный, отозванный, чужого вида) и журнал вызовов.
@@ -19,14 +19,14 @@ const SECRET = 'internal-gateway-secret-0123456789-abcdefghij'
 const KEY_ID = '7a000000-0000-4000-8000-000000000001'
 
 describe('API «Тендеры»: права служебного ключа', { skip }, () => {
-  let decideSections, loadSectionMap, TENDERS_API_RIGHTS, TENDERS_API_MODES
+  let decideSections, loadSectionMap, TENDERS_PROFILE
   before(async () => {
     ;({ decideSections, loadSectionMap } = await import(path.join(SERVER, 'src', 'lib', 'dbSections.js')))
-    ;({ TENDERS_API_RIGHTS, TENDERS_API_MODES } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js')))
+    ;({ TENDERS_PROFILE } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js')))
   })
-  const decideWith = (map, method, kind, name, { select = '', actions } = {}) => decideSections(map, TENDERS_API_RIGHTS, {
+  const decideWith = (map, method, kind, name, { select = '', actions } = {}) => decideSections(map, TENDERS_PROFILE.rights, {
     kind, name, method, actions: actions || (kind === 'rpc' ? [] : [{ GET: 'select', POST: 'insert', PATCH: 'update', DELETE: 'delete' }[method]]),
-    select, params: new URLSearchParams(select ? { select } : {}), modes: TENDERS_API_MODES,
+    select, params: new URLSearchParams(select ? { select } : {}), modes: TENDERS_PROFILE.modes,
   })
 
   it('тендеры, участники, победители, ВОР — чтение и запись; справочники — только чтение', () => {
@@ -69,16 +69,16 @@ describe('API «Тендеры»: шлюз /api/db/* по ключу', { skip },
   const upstream = []
   const logged = []
   const keys = {
-    'tn-good': { ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', source: 'portal' } },
-    'tn-revoked': { ok: false, key: { id: KEY_ID, name: 'Робот' }, reason: 'revoked' },
-    'tn-rates': { ok: false, key: { id: KEY_ID, name: 'Расценки' }, reason: 'forbidden_resource' },
+    'tn-good': { ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', source: 'portal', resources: ['tenders'] } },
+    'tn-revoked': { ok: false, key: { id: KEY_ID, name: 'Робот', resources: ['tenders'] }, reason: 'revoked' },
+    'tn-rates': { ok: false, key: { id: KEY_ID, name: 'Расценки', resources: [] }, reason: 'forbidden_resource' },
   }
   before(async () => {
     const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
     const { registerDbGateway, createInternalTokens } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
-    const { createTendersApi } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    const { createServiceApi } = await import(path.join(SERVER, 'src', 'lib', 'serviceApi.js'))
     const apiKeys = {
-      resolveTenders: async (k) => keys[k] || null,
+      resolveService: async (k) => keys[k] || null,
       logCall: (row) => logged.push(row),
     }
     app = Fastify({ logger: false })
@@ -90,7 +90,7 @@ describe('API «Тендеры»: шлюз /api/db/* по ключу', { skip },
         rpc: {},
       },
       mint: createInternalTokens({ secret: SECRET, dbRole: 'api_login' }),
-      tendersApi: createTendersApi({ apiKeys, limiters: {} }),
+      serviceApi: createServiceApi({ apiKeys, limiters: {} }),
       fetch: async (url, init) => {
         const token = init.headers.authorization.slice('Bearer '.length)
         upstream.push({ url, method: init.method, claims: JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) })
@@ -158,9 +158,9 @@ describe('API «Тендеры»: защищённые колонки counterpar
     upstream = []
     const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
     const { registerDbGateway, createInternalTokens } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
-    const { createTendersApi } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    const { createServiceApi } = await import(path.join(SERVER, 'src', 'lib', 'serviceApi.js'))
     const apiKeys = {
-      resolveTenders: async (k) => (k === 'tn-good' ? { ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', source: 'portal' } } : null),
+      resolveService: async (k) => (k === 'tn-good' ? { ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', source: 'portal', resources: ['tenders'] } } : null),
       logCall: (row) => logged.push(row),
     }
     app = Fastify({ logger: false })
@@ -172,7 +172,7 @@ describe('API «Тендеры»: защищённые колонки counterpar
         rpc: {},
       },
       mint: createInternalTokens({ secret: SECRET, dbRole: 'api_login' }),
-      tendersApi: createTendersApi({ apiKeys, limiters: {} }),
+      serviceApi: createServiceApi({ apiKeys, limiters: {} }),
       ...(protectedColumns ? { protectedColumns } : {}),
       fetch: async (url, init) => {
         upstream.push({ url, method: init.method })
@@ -298,7 +298,7 @@ describe('API «Тендеры»: защищённые колонки и фор�
   before(async () => {
     const { default: Fastify } = await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))
     const { registerDbGateway, createInternalTokens, SECTION_MAP } = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
-    const { createTendersApi } = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    const { createServiceApi } = await import(path.join(SERVER, 'src', 'lib', 'serviceApi.js'))
     upstreamServer = http.createServer((req, res) => {
       seen.push(req.url)
       req.resume()
@@ -314,7 +314,7 @@ describe('API «Тендеры»: защищённые колонки и фор�
       allow: JSON.parse(fs.readFileSync(path.join(SERVER, 'src', 'data', 'allow.json'), 'utf8')),
       sectionMap: SECTION_MAP,
       mint: createInternalTokens({ secret: SECRET, dbRole: 'api_login' }),
-      tendersApi: createTendersApi({ apiKeys: { resolveTenders: async () => ({ ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот' } }), logCall: () => {} }, limiters: {} }),
+      serviceApi: createServiceApi({ apiKeys: { resolveService: async () => ({ ok: true, key: { id: KEY_ID, limitKey: KEY_ID, name: 'Робот', resources: ['tenders'] } }), logCall: () => {} }, limiters: {} }),
     })
     await app.listen({ port: 0, host: '127.0.0.1' })
   })

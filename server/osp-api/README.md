@@ -1385,14 +1385,15 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
 
 - **Ключ** — отдельный вид ключа портала (`TENDERS_SCOPE` в `src/lib/apiKeys.js`, как `doc_review`): ровно одно право `tenders`,
   только выпущенный в портале; из `RATES_API_KEYS` не задаётся, API расценок не открывает. Только заголовок `X-API-Key`; вместе с
-  `Authorization` — 400. Пределы — `tendersApiPerKey` / `tendersApiConcurrentPerKey` (`src/lib/limits.js`).
+  `Authorization` — 400. Пределы — `serviceApiPerKey` / `serviceApiConcurrentPerKey` (`src/lib/limits.js`), общие со вторым
+  служебным ключом — «Заявки на ДС» (следующий раздел).
 - **Служебный, без учётки** (решение владельца после разбора последствий): шлюз отдаёт в PostgREST `osp_role = service_role` без
   `sub` — правила базы по строкам и запреты «без вошедшего — без проверки» к ключу не применяются, автор пуст. Граница — в шлюзе
-  (`src/lib/tendersApi.js`, `evaluateKeyRule` в `src/lib/dbSections.js`): засчитываются только варианты `any` с разделами
+  (профиль `src/lib/tendersApi.js`, допуск `src/lib/serviceApi.js`, `evaluateKeyRule` в `src/lib/dbSections.js`): засчитываются только варианты `any` с разделами
   `tenders`, `tenders_materials`, `vors`; роль и «администратор» — нет; `"employee"` — только чтение справочников
-  `REFERENCE_TABLES`; справочное чтение — всегда `enforce`. **Новая таблица в карте с правилом этих разделов сразу открыта ключу.**
+  `referenceTables` профиля; справочное чтение — всегда `enforce`. **Новая таблица в карте с правилом этих разделов сразу открыта ключу.**
 - **Данные** — `/api/db/*` (`src/routes/dbGateway.js`). **Файлы** — `POST /api/tenders-api/v1/files` (обработчик общий с
-  `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`FILE_OWNER_TABLES`),
+  `/api/fn/s3-presign`, `src/routes/s3Presign.js`): владельцы — тендер, документ тендера, заявка на ВОР (`fileOwnerTables` профиля),
   плюс действие `list`. Проверка ключа — `GET /api/tenders-api/v1/me`. Без шлюза (прежний портал) — 503.
 - **Защищённые колонки отчёта «Контур.Фокус»** (`src/lib/dbProtectedColumns.js`) действуют и на путь ключа: справочное чтение
   `counterparties` у ключа открыто, но `focus_data`, `focus_report_date`, `focus_imported_at`, `ogrn`, `full_name`, `focus_details` он не читает и не
@@ -1405,6 +1406,29 @@ Supabase не вызывается вовсе (`src/api/serverPath.js`): она 
   `migration/rollback/20270328_api_keys_tenders_rollback.sql` (после выпуска ключа отказывает). Порядок: `migrate`, затем `both`.
 - Тесты — `tests/osp-api/tenders-api.test.mjs` (права ключа по карте, шлюз), `api-keys.test.mjs` (миграция, выпуск),
   `access.test.mjs` (эталоны).
+
+### API «Заявки на ДС» для внешних процессов (служебный ключ `dc_requests`, миграция 20270418)
+
+Решения владельца 25.12.2026: всё, что делает раздел `/dc-requests`, — по отдельному виду ключа. Инструкция потребителю —
+[`docs/DC_REQUESTS_API.md`](../../docs/DC_REQUESTS_API.md) (на английском; её примеры GET проверяет `tests/osp-api/dc-requests-api.test.mjs`).
+
+- **Устройство — как у «Тендеров»**: ключ служебный, без учётки, только `X-API-Key`, `osp_role = service_role`. Общий код —
+  `src/lib/serviceProfile.js` (профиль ключа: разделы, справочники, владельцы файлов, адреса) и `src/lib/serviceApi.js` (список
+  `SERVICE_PROFILES`, допуск, пределы, журнал). Профиль — `src/lib/dcRequestsApi.js`. Ключ одного вида таблиц и файлов другого не открывает.
+- **Права**: раздел `dc_requests` карты `db-sections.json` — заявки (чтение, создание, правка), история (чтение, запись), договоры — только
+  перечисленные колонки, без `or` / `and`; справочники `contacts`, `objects`. Удаления заявки навсегда нет (правило `admin` ключу не
+  засчитывается), «в Удаленные» — правкой `deleted_at`. `app_settings` не открыт. **Новая таблица в карте с правилом раздела `dc_requests`
+  сразу открыта ключу.**
+- **«Статус ОКС»**, комментарий и ответственного ключ менять может (решение владельца; в портале — только «Отдел по удорожанию»): триггер
+  `dc_requests_submission_stamp` без вошедшего не отказывает, `submission_by` / `submission_by_name` остаются пустыми, время ставится.
+- **Пусто, а не отказ**: `employee_directory`, `responsible_candidates`, `list_sto_employees` определяют доступ по вошедшему — ключу (и ключу
+  «Тендеры») отдают пустой список. ID сотрудников внешний процесс берёт из существующих заявок или из своей настройки.
+- **Адреса**: данные — `/api/db/*`; файлы — `POST /api/dc-requests-api/v1/files` (владелец только `dc_request`); проверка ключа —
+  `GET /api/dc-requests-api/v1/me`. Журнал — `dc_requests:<таблица>` | `dc_requests:rpc/<функция>` | `dc_requests:files:<действие>`.
+- **Семейства ключей**: `20270418_api_keys_dc_requests` пересоздаёт CHECK и сторожа `api_key_scope_family_guard` списком со **всеми** семействами;
+  следующая миграция семейств обязана включать и `dc_requests`. Откат — `migration/rollback/20270418_api_keys_dc_requests_rollback.sql`
+  (после выпуска ключа отказывает). Порядок: `migrate`, затем `both`; без миграции выпуск ключа — 503.
+- Тесты — `tests/osp-api/dc-requests-api.test.mjs`, `api-keys.test.mjs`, `access.test.mjs`, вкладка — `tests/tender/api-keys.test.mjs`.
 
 ### Внешний API «Контрагенты»: чтение (этап 2 «Контур.Фокус»)
 

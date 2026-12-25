@@ -5,9 +5,9 @@
 // Ключи из RATES_API_KEYS (настройки сервера) действуют как раньше и заносятся в тот же список (source = 'env'):
 // права у них — из строки, администратор может их переименовать и отозвать; убранный из строки ключ не действует.
 //
-// Пять видов (семейств) ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat), выгрузка
-// заявок на проверку ДП/ДС (ровно doc_review, программа на ПК), «Тендеры» (ровно tenders, служебный ключ шлюза /api/db)
-// и «Контрагенты» (любое непустое подмножество counterparties_read, counterparties_focus_read,
+// Шесть видов (семейств) ключа, права не смешиваются: расценки (kp, supply, larix), EstiMat (ровно estimat), выгрузка
+// заявок на проверку ДП/ДС (ровно doc_review, программа на ПК), «Тендеры» (ровно tenders) и «Заявки на ДС» (ровно
+// dc_requests) — служебные ключи шлюза /api/db, «Контрагенты» (любое непустое подмножество counterparties_read, counterparties_focus_read,
 // counterparties_focus_import — внешний API /api/counterparties/v1).
 // Все, кроме расценок, выдаются только в портале (source = 'portal'): ключ из настроек сервера их получить не может.
 // Права решает запись в базе, не префикс ключа.
@@ -30,9 +30,13 @@ export const DOC_REVIEW_SCOPE = 'doc_review'
 // Внешний API «Тендеры» (решение владельца 15.12.2026): служебный ключ без учётки — шлюз /api/db/* и файлы тендеров
 // (src/lib/tendersApi.js), разделы tenders, tenders_materials, vors, полный доступ.
 export const TENDERS_SCOPE = 'tenders'
+// Внешний API «Заявки на ДС» (решение владельца 25.12.2026): такой же служебный ключ для раздела /dc-requests (src/lib/dcRequestsApi.js).
+export const DC_REQUESTS_SCOPE = 'dc_requests'
+// Служебные ключи без учётки: их допускает src/lib/serviceApi.js.
+export const SERVICE_SCOPES = Object.freeze([TENDERS_SCOPE, DC_REQUESTS_SCOPE])
 export const RATE_RESOURCE_CODES = Object.freeze(['kp', 'supply', 'larix'])
 // Отдельные виды ключа: право одно, ключ выдаётся только в портале.
-export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE])
+export const DEDICATED_SCOPES = Object.freeze([ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, ...SERVICE_SCOPES])
 // Семейство «Контрагенты» (миграция 20270331): три права, ключу можно открыть любое непустое подмножество; только портал.
 // Право маршрута — ровно одно из них; api_key_calls.resource пишется кодом права.
 export const COUNTERPARTIES_FAMILY = 'counterparties'
@@ -57,6 +61,8 @@ export const API_RESOURCES = [
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
   { code: TENDERS_SCOPE, label: 'Тендеры: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Тендеры» (с тендерами на материалы и ВОР) делает в веб-версии: шлюз данных /api/db/* и файлы тендеров. Служебный: без учётки, правила базы по строкам не действуют',
     checkPath: '/api/tenders-api/v1/me', examplePath: '/api/db/tenders?select=id,public_tender_number,work_description,status&tender_type=eq.main&deleted_at=is.null&order=start_date.desc.nullslast,id&limit=10' },
+  { code: DC_REQUESTS_SCOPE, label: 'Заявки на ДС: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Заявки на ДС» делает в веб-версии, кроме безвозвратного удаления: шлюз данных /api/db/* и файлы заявок. Служебный: без учётки, видны заявки всех объектов',
+    checkPath: '/api/dc-requests-api/v1/me', examplePath: '/api/db/dc_requests?select=id,request_number,ds_number,status,objects(name),counterparties(name)&deleted_at=is.null&order=created_at.desc,id&limit=10' },
   { code: CP_READ, label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
     checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
   { code: CP_FOCUS_READ, label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
@@ -75,7 +81,7 @@ export function scopeFamily(scopes) {
 }
 const validScopes = (scopes) => {
   if (!scopeFamily(scopes)) {
-    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры» и «Контрагенты» — отдельные типы ключей')
+    throw new ApiKeyError(400, 'OSP_API_KEY_SCOPES', 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры», «Заявки на ДС» и «Контрагенты» — отдельные типы ключей')
   }
   return RESOURCE_CODES.filter((s) => scopes.includes(s))
 }
@@ -84,6 +90,7 @@ const SCOPE_MIGRATIONS = {
   [ESTIMAT_SCOPE]: ['Ключи EstiMat', '20270320_estimat_api_key_scope'],
   [DOC_REVIEW_SCOPE]: ['Ключи выгрузки заявок ДП/ДС', '20270327_api_keys_doc_review'],
   [TENDERS_SCOPE]: ['Ключи API «Тендеры»', '20270328_api_keys_tenders'],
+  [DC_REQUESTS_SCOPE]: ['Ключи API «Заявки на ДС»', '20270418_api_keys_dc_requests'],
   [COUNTERPARTIES_FAMILY]: ['Ключи «Контрагентов»', '20270331_api_keys_counterparties'],
 }
 
@@ -286,8 +293,8 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
     if (!row || typeof row.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row.id)) return null
     // prefix и expiresOn — для GET /api/doc-review/v1/me (ТЗ, п. 4.1) и GET /api/counterparties/v1/me: первые знаки ключа и последний день действия.
     const key = { id: row.id, limitKey: row.id, name: row.name, source: row.source, prefix: row.key_prefix ?? null, expiresOn: row.expires_on ?? null }
-    if (row.revoked) return { refused: { ok: false, key, reason: 'revoked' } }
-    if (row.expired) return { refused: { ok: false, key, reason: 'expired' } }
+    if (row.revoked) return { row, key, refused: { ok: false, key, reason: 'revoked' } }
+    if (row.expired) return { row, key, refused: { ok: false, key, reason: 'expired' } }
     return { row, key }
   }
 
@@ -305,8 +312,19 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   const resolveEstimat = (provided, dbOptions) => resolveDedicated(provided, ESTIMAT_SCOPE, dbOptions)
   // Выгрузка заявок: проверку вызывают маршруты /api/doc-review/v1/*.
   const resolveDocReview = (provided, dbOptions) => resolveDedicated(provided, DOC_REVIEW_SCOPE, dbOptions)
-  // API «Тендеры»: шлюз данных и файлы тендеров по ключу (src/lib/tendersApi.js).
-  const resolveTenders = (provided, dbOptions) => resolveDedicated(provided, TENDERS_SCOPE, dbOptions)
+  // Служебные ключи («Тендеры», «Заявки на ДС»): шлюз данных и файлы раздела (src/lib/serviceApi.js). scope — раздел, ключ которого нужен
+  // маршруту; null — любой служебный (шлюз). key.resources — раздел ключа, в том числе у отозванного и чужого маршруту: по нему журнал.
+  async function resolveService(provided, scope = null, dbOptions) {
+    if (scope !== null && !SERVICE_SCOPES.includes(scope)) throw new Error(`apiKeys: неизвестный служебный раздел ${scope}`)
+    const found = await lookupPortal(provided, dbOptions)
+    if (!found) return null
+    const { row } = found
+    const family = row.source === 'portal' ? scopeFamily(row.scopes) : null
+    const key = { ...found.key, resources: SERVICE_SCOPES.includes(family) ? [family] : [] }
+    if (found.refused) return { ...found.refused, key }
+    if (!key.resources.length || (scope !== null && family !== scope)) return { ok: false, key, reason: 'forbidden_resource' }
+    return { ok: true, key }
+  }
 
   // «Контрагенты» (/api/counterparties/v1/*): ключ портала семейства counterparties; right — точное право маршрута (одно из
   // COUNTERPARTIES_SCOPES), null — любое право семейства (проверка ключа /me). Нет семейства или права — forbidden_resource,
@@ -485,7 +503,7 @@ export function createApiKeyStore({ db, envEntries = [], log = null, isReadOnly 
   }
 
   return {
-    resolve, resolveEstimat, resolveDocReview, resolveTenders, resolveCounterparties, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
+    resolve, resolveEstimat, resolveDocReview, resolveService, resolveCounterparties, logCall, syncEnv, cleanup, list, issue, update, revoke, remove, calls,
     // Дождаться записей журнала (тесты, остановка службы).
     idle: () => Promise.allSettled([...pending]),
   }

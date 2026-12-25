@@ -22,7 +22,7 @@ import {
 import {
   COUNTERPARTIES_IMPORTS_URL, COUNTERPARTIES_IMPORT_JOB_URL, COUNTERPARTIES_IMPORTS_REASON, COUNTERPARTIES_IMPORT_JOB_REASON,
 } from './routes/counterpartiesImports.js'
-import { TENDERS_API_ME_URL, TENDERS_API_FILES_URL, TENDERS_API_ME_REASON, TENDERS_API_FILES_REASON } from './lib/tendersApi.js'
+import { SERVICE_PROFILES } from './lib/serviceApi.js'
 
 export const OPEN_ROUTES = [
   // В-доп.8: владелец утвердил отдельный scope/key, только собственная БД + шлюз.
@@ -59,10 +59,13 @@ export const OPEN_ROUTES = [
   // ключа, флага приёма, границы выпуска и бюджета памяти), GET отдаёт ход и итог задания этого ключа. Приём включается флагом OSP_FOCUS_IMPORT.
   { method: 'POST', url: COUNTERPARTIES_IMPORTS_URL, kind: 'apiKey', reason: COUNTERPARTIES_IMPORTS_REASON, newPortalOnly: true },
   { method: 'GET', url: COUNTERPARTIES_IMPORT_JOB_URL, kind: 'apiKey', reason: COUNTERPARTIES_IMPORT_JOB_REASON, newPortalOnly: true },
-  // Внешний API «Тендеры» (решение владельца 15.12.2026): служебный ключ портала с разделом tenders в заголовке X-API-Key. Данные — шлюз
-  // /api/db/* (уже в списке), здесь — проверка ключа и файлы тендеров. Регистрируются всегда; без шлюза (прежний портал) — 503.
-  { method: 'GET', url: TENDERS_API_ME_URL, kind: 'apiKey', reason: TENDERS_API_ME_REASON },
-  { method: 'POST', url: TENDERS_API_FILES_URL, kind: 'apiKey', reason: TENDERS_API_FILES_REASON },
+  // Внешние API «Тендеры» (решение владельца 15.12.2026) и «Заявки на ДС» (25.12.2026): служебный ключ портала со своим разделом в заголовке
+  // X-API-Key. Данные — шлюз /api/db/* (уже в списке), здесь — проверка ключа и файлы раздела. Регистрируются всегда; без шлюза (прежний
+  // портал) — 503.
+  ...SERVICE_PROFILES.flatMap((p) => [
+    { method: 'GET', url: p.meUrl, kind: 'apiKey', reason: p.meReason },
+    { method: 'POST', url: p.filesUrl, kind: 'apiKey', reason: p.filesReason },
+  ]),
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

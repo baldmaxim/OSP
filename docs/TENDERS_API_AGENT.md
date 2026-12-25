@@ -140,7 +140,7 @@
 | `counterparties` — контрагенты | `id`, `name`, `inn`, `kpp`, `status` (`active` \| `inactive` \| `blacklist`), `deleted_at`, `counterparty_number` | чтение (кроме закрытых колонок, см. ниже); вставка **только** колонок `name`, `inn`, `status` |
 | `counterparty_audit_log` | `counterparty_id`, `event_type`, `description`, `changed_by_name`, `changed_by_role` | чтение, вставка |
 | `objects` — объекты | `id`, `name`, `status` (`main_construction` — ОС, `warranty_service` — ГО, …), `address` | чтение |
-| `contacts`, `employee_directory` | сотрудники для полей ответственных (`contacts.id`, `full_name`) | чтение |
+| `contacts` | сотрудники для полей ответственных (`contacts.id`, `full_name`). `employee_directory` ключу отвечает пустым списком: справочник виден только вошедшему сотруднику | чтение |
 | `object_documents`, `object_staff`, `object_site_contacts` | документы и состав объекта | чтение (у первых двух — только часть колонок, перечисляйте их в `select`) |
 | `tender_proposal_files` | файлы КП: `tender_id`, `counterparty_id`, `s3_document_id`, `file_kind` (`commercial_proposal` \| `attachment`), `proposal_group_id`, `version_label` | чтение, вставка |
 | `tender_counterparty_proposals` | строки КП участников | всё — это ручная правка «Сравнения КП»; только по позициям текущей версии ВОР (иначе отказ базы). Загрузка КП из файла — функция, ключу закрыта (5.3) |

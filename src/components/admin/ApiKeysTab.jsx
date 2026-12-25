@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  COUNTERPARTIES_KIND, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
+  COUNTERPARTIES_KIND, DC_REQUESTS_SCOPE, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
   curlExample, exampleUrl, formatDate, formatDateTime, kindLabel, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
 
 // «Администрирование» → «Доступ к API»: ключи для реестра расценок, ключи семейства «Контрагенты» (внешний API
-// /api/counterparties/v1) и отдельные ключи — EstiMat и выгрузка заявок на проверку ДП/ДС. Выпуск, права, срок, отзыв,
+// /api/counterparties/v1) и отдельные ключи — EstiMat, выгрузка заявок на проверку ДП/ДС, «Тендеры», «Заявки на ДС». Выпуск, права, срок, отзыв,
 // журнал вызовов. Сам ключ виден один раз — в окне после выпуска; в списке — только первые знаки.
 // Ключи из настроек сервера (RATES_API_KEYS) тоже здесь: их можно переименовать и отозвать, права — строкой на сервере.
 
@@ -133,12 +133,13 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
               {kind === DOC_REVIEW_SCOPE && 'Отдельный ключ для программы выгрузки заявок на ПК: один ключ на одну установку. Читает выгрузку, пишет журнал обработки ИИ и сообщения в обсуждение заявки — заявки и файлы не меняет. Название ключа видят сотрудники в обсуждении и все установки выгрузки в журнале обработки: не пишите в нём почту. Расценки и интеграция EstiMat ему недоступны.'}
               {kind === COUNTERPARTIES_KIND && 'Внешний API «Контрагенты»: поиск и карточки (чтение), отчёт Контур.Фокуса (чтение, загрузка). Каждое право открывает только свои адреса, не отмеченное ключ получить не сможет (ответ 403). Расценки, EstiMat и выгрузка заявок этому ключу недоступны.'}
               {kind === TENDERS_SCOPE && 'Служебный ключ без учётки: читает и меняет всё в «Тендерах», «Тендерах на материалы» и «ВОРах и РД», как веб-версия. Правила базы по строкам, запреты закрытия тендера ОС без понятийного соглашения и переноса раздела к нему не применяются; автор в журналах пуст. Выдавайте только доверенной системе.'}
+              {kind === DC_REQUESTS_SCOPE && 'Служебный ключ без учётки: читает и меняет заявки на ДС всех объектов, их историю и файлы, как веб-версия, в том числе «Статус ОКС», который в портале меняет только отдел по удорожанию. Удалить заявку безвозвратно не может. Правила базы по строкам к нему не применяются. Выдавайте только доверенной системе.'}
               {kind === 'rates' && 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
             {canIssueOtherKinds && <p className="adm-drawer-note">
               {editing
                 ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
-                : 'Выберите права одного типа: расценки, «Контрагенты» или один из отдельных типов — EstiMat, выгрузку заявок либо «Тендеры». Для каждого типа нужен свой ключ.'}
+                : 'Выберите права одного типа: расценки, «Контрагенты» или один из отдельных типов — EstiMat, выгрузку заявок, «Тендеры» либо «Заявки на ДС». Для каждого типа нужен свой ключ.'}
             </p>}
           </fieldset>
 
@@ -219,6 +220,9 @@ function SecretDialog({ issued, resources, onClose }) {
             {' '}API расценок, интеграция EstiMat и выгрузка заявок этому ключу недоступны.</>}
           {kind === TENDERS_SCOPE && <> Это служебный ключ API «Тендеры»: передаётся только в заголовке <code>X-API-Key</code> к
             {' '}<code>{origin}/api/db/…</code> и <code>{origin}/api/tenders-api/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
+            {' '}пределы: {keyLimits(issued.key.scopes)}. Ключ меняет данные без автора — храните его как пароль администратора.</>}
+          {kind === DC_REQUESTS_SCOPE && <> Это служебный ключ API «Заявки на ДС»: передаётся только в заголовке <code>X-API-Key</code> к
+            {' '}<code>{origin}/api/db/…</code> и <code>{origin}/api/dc-requests-api/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
             {' '}пределы: {keyLimits(issued.key.scopes)}. Ключ меняет данные без автора — храните его как пароль администратора.</>}
           {kind === 'rates' && <> Он передаёт его в заголовке <code>X-API-Key</code>; проверка — <code>{checkUrl(origin, resource)}</code>.</>}
         </p>
@@ -403,6 +407,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
   const docReviewResource = resources.find((r) => r.code === DOC_REVIEW_SCOPE)
   const counterpartiesResources = resources.filter((r) => scopeKind([r.code]) === COUNTERPARTIES_KIND)
   const tendersResource = resources.find((r) => r.code === TENDERS_SCOPE)
+  const dcRequestsResource = resources.find((r) => r.code === DC_REQUESTS_SCOPE)
 
   const hideHelp = () => {
     setHelpHidden(true)
@@ -478,6 +483,12 @@ export default function ApiKeysTab({ notify = () => {} }) {
               {' '}<code>X-API-Key</code>: данные — <code>{origin}/api/db/…</code> (как в веб-версии), файлы —
               {' '}<code>{origin}/api/tenders-api/v1/files</code>, проверка — <code>{checkUrl(origin, tendersResource)}</code>.
               Пределы на ключ: {KEY_LIMITS[TENDERS_SCOPE]}. Ключ без учётки: правила базы по строкам к нему не применяются.
+            </p>}
+            {dcRequestsResource && <p>
+              Для внешних процессов, работающих с заявками на ДС, — служебный ключ «{dcRequestsResource.label}». Передаётся только в
+              заголовке <code>X-API-Key</code>: данные — <code>{origin}/api/db/…</code> (как в веб-версии), файлы —
+              {' '}<code>{origin}/api/dc-requests-api/v1/files</code>, проверка — <code>{checkUrl(origin, dcRequestsResource)}</code>.
+              Пределы на ключ: {KEY_LIMITS[DC_REQUESTS_SCOPE]}. Ключ без учётки: видны заявки всех объектов.
             </p>}
           </div>
           <button type="button" className="adm-drawer-close ak-help-close" onClick={hideHelp} aria-label="Скрыть подсказку">×</button>

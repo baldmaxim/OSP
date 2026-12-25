@@ -74,10 +74,12 @@ export const NAME_MAX = 200
 export const NOTE_MAX = 1000
 export const ESTIMAT_SCOPE = 'estimat'
 export const DOC_REVIEW_SCOPE = 'doc_review'
-// Внешний API «Тендеры»: служебный ключ без учётки (сервер: TENDERS_SCOPE в lib/apiKeys.js, lib/tendersApi.js).
+// Внешние API «Тендеры» и «Заявки на ДС»: служебный ключ без учётки (сервер: SERVICE_SCOPES в lib/apiKeys.js, lib/serviceApi.js).
 export const TENDERS_SCOPE = 'tenders'
+export const DC_REQUESTS_SCOPE = 'dc_requests'
+export const SERVICE_SCOPES = [TENDERS_SCOPE, DC_REQUESTS_SCOPE]
 // Отдельные виды ключа: право одно, расценки с ними не сочетаются (сервер: DEDICATED_SCOPES в lib/apiKeys.js).
-export const DEDICATED_SCOPES = [ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE]
+export const DEDICATED_SCOPES = [ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, ...SERVICE_SCOPES]
 // Семейство «Контрагенты» (внешний API /api/counterparties/v1): любое непустое подмножество трёх прав, с другими семействами
 // не смешивается (сервер: COUNTERPARTIES_SCOPES в lib/apiKeys.js).
 export const COUNTERPARTIES_KIND = 'counterparties'
@@ -98,6 +100,7 @@ export const KIND_LABELS = {
   [ESTIMAT_SCOPE]: 'EstiMat',
   [DOC_REVIEW_SCOPE]: 'Выгрузка заявок ДП/ДС',
   [TENDERS_SCOPE]: 'Тендеры',
+  [DC_REQUESTS_SCOPE]: 'Заявки на ДС',
   [COUNTERPARTIES_KIND]: 'Контрагенты',
 }
 export const kindLabel = (scopes) => KIND_LABELS[scopeKind(scopes)] || ''
@@ -108,12 +111,13 @@ export const KEY_LIMITS = {
   rates: 'не чаще 60 запросов в минуту, до 2 запросов одновременно',
   [DOC_REVIEW_SCOPE]: 'до 300 запросов в минуту, до 4 скачиваний одновременно',
   [TENDERS_SCOPE]: 'до 600 запросов в минуту, до 8 запросов одновременно',
+  [DC_REQUESTS_SCOPE]: 'до 600 запросов в минуту, до 8 запросов одновременно',
   [COUNTERPARTIES_KIND]: 'не чаще 60 запросов в минуту, до 2 запросов одновременно',
 }
 export const keyLimits = (scopes) => KEY_LIMITS[scopeKind(scopes)] || ''
 
 // Выбор типа возможен только при выпуске нового ключа; при правке уже выданного меняются
-// только права внутри его семейства (расценки или «Контрагенты»). У отдельных ключей (EstiMat, выгрузка заявок, «Тендеры») права фиксированы.
+// только права внутри его семейства (расценки или «Контрагенты»). У отдельных ключей (EstiMat, выгрузка заявок, «Тендеры», «Заявки на ДС») права фиксированы.
 export function scopeChoiceAllowed(scopes, code, key = null) {
   const dedicated = DEDICATED_SCOPES.includes(code)
   if (key) return !dedicated && kindOfScope(code) === scopeKind(key.scopes) && !hasDedicatedScope(key.scopes)
@@ -121,7 +125,7 @@ export function scopeChoiceAllowed(scopes, code, key = null) {
   return dedicated ? scopes.length === 0 : scopes.every((s) => kindOfScope(s) === kindOfScope(code))
 }
 
-const MIXED_SCOPES = 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок, «Тендеры» и «Контрагенты» — отдельные типы ключей'
+const MIXED_SCOPES = 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок, «Тендеры», «Заявки на ДС» и «Контрагенты» — отдельные типы ключей'
 
 function scopeError(scopes, originalScopes) {
   if (hasDedicatedScope(scopes) && scopes.length !== 1) return MIXED_SCOPES
@@ -151,15 +155,17 @@ export const resourceLabel = (resources, code) => resources.find((r) => r.code =
 // Запись раздела, который открывает ключ: у ключа расценок — первая из его прав, у отдельных — единственная.
 export const keyResource = (resources, scopes) => resources.find((r) => r.code === scopes?.[0]) || null
 // Подпись ресурса вызова в журнале.
-// API «Тендеры» пишет «tenders:<таблица>», «tenders:rpc/<функция>», «tenders:files:<действие>», «tenders:me».
-const tendersCallText = (resource) => {
-  if (typeof resource !== 'string' || !resource.startsWith(`${TENDERS_SCOPE}:`)) return ''
-  const what = resource.slice(TENDERS_SCOPE.length + 1)
-  if (what === 'me') return 'Тендеры: проверка ключа'
-  if (what.startsWith('files:')) return `Тендеры: файлы — ${what.slice(6) || 'действие'}`
-  return `Тендеры: ${what}`
+// Служебные ключи пишут «<раздел>:<таблица>», «<раздел>:rpc/<функция>», «<раздел>:files:<действие>», «<раздел>:me»; раздел — tenders или
+// dc_requests.
+const serviceCallText = (resource) => {
+  const scope = typeof resource === 'string' ? SERVICE_SCOPES.find((s) => resource.startsWith(`${s}:`)) : null
+  if (!scope) return ''
+  const what = resource.slice(scope.length + 1)
+  if (what === 'me') return `${KIND_LABELS[scope]}: проверка ключа`
+  if (what.startsWith('files:')) return `${KIND_LABELS[scope]}: файлы — ${what.slice(6) || 'действие'}`
+  return `${KIND_LABELS[scope]}: ${what}`
 }
-export const callResourceText = (resources, resource) => CALL_RESOURCES[resource] || tendersCallText(resource) || resourceLabel(resources, resource)
+export const callResourceText = (resources, resource) => CALL_RESOURCES[resource] || serviceCallText(resource) || resourceLabel(resources, resource)
 
 export function callReasonText(call) {
   if (call.reason && CALL_REASONS[call.reason]) return CALL_REASONS[call.reason]
@@ -205,11 +211,11 @@ export const checkUrl = (origin, resource) => `${origin}${resource?.checkPath ||
 export const exampleUrl = (origin, resource) => `${origin}${resource?.examplePath || ''}`
 
 // Пример запроса для того, кому выдают ключ (адрес портала — тот, где открыт раздел). resource — запись из списка
-// ресурсов сервера: расценки, выгрузка заявок, «Тендеры» и «Контрагенты» передают ключ в X-API-Key, EstiMat — по своему контракту.
-// В примерах EstiMat, выгрузки заявок, «Тендеров» и «Контрагентов» настоящего ключа нет, только заполнитель (ТЗ выгрузки, п. 3).
+// ресурсов сервера: расценки, выгрузка заявок, «Тендеры», «Заявки на ДС» и «Контрагенты» передают ключ в X-API-Key, EstiMat — по своему контракту.
+// В примерах EstiMat, выгрузки заявок, «Тендеров», «Заявок на ДС» и «Контрагентов» настоящего ключа нет, только заполнитель (ТЗ выгрузки, п. 3).
 export function curlExample(origin, resource, secret = '<ключ>') {
-  // Выгрузка заявок, «Тендеры» и «Контрагенты»: ключ только в заголовке, в примере — заполнитель.
-  if (resource?.code === DOC_REVIEW_SCOPE || resource?.code === TENDERS_SCOPE || COUNTERPARTIES_SCOPES.includes(resource?.code)) {
+  // Выгрузка заявок, служебные ключи и «Контрагенты»: ключ только в заголовке, в примере — заполнитель.
+  if (resource?.code === DOC_REVIEW_SCOPE || SERVICE_SCOPES.includes(resource?.code) || COUNTERPARTIES_SCOPES.includes(resource?.code)) {
     return `curl -H "X-API-Key: <ключ>" "${exampleUrl(origin, resource)}"`
   }
   if (resource?.code === ESTIMAT_SCOPE) {

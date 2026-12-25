@@ -197,8 +197,8 @@ describe('Контур.Фокус, схема: файлы миграций, пр
       return literals(body.slice(start, body.indexOf('$$;', start + 5)))
     }
     const checks = [
-      ['ограничение api_keys_scopes_check', constraintOf, ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders', ...SCOPES]],
-      ['триггерная функция api_key_scope_family_guard', guardOf, ['estimat', 'doc_review', 'tenders', ...SCOPES]],
+      ['ограничение api_keys_scopes_check', constraintOf, ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders', 'dc_requests', ...SCOPES]],
+      ['триггерная функция api_key_scope_family_guard', guardOf, ['estimat', 'doc_review', 'tenders', 'dc_requests', ...SCOPES]],
     ]
     for (const [what, pick, required] of checks) {
       const defs = names.map((n) => [n, pick(n)]).filter(([, set]) => set)

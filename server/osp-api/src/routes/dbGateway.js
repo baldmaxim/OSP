@@ -35,8 +35,8 @@
 // списка allow.json, до прав разделов и профиля недоверенного: ни один из них её не отключает. Вложение, чьё имя не таблица шлюза
 // (например, имя колонки-ключа: «winner_counterparty_id(id, ogrn)»), она отказывает сама, не полагаясь на список allow.json.
 //
-// Служебный ключ API «Тендеры» (заголовок X-API-Key, src/lib/tendersApi.js): вместо пользователя — роль service_role, права —
-// карта разделов по правилам ключа (только разделы тендеров, справочное чтение — короткий список, всегда enforce). Ключ и вход
+// Служебный ключ API «Тендеры» или «Заявки на ДС» (заголовок X-API-Key, src/lib/serviceApi.js): вместо пользователя — роль service_role,
+// права — карта разделов по правилам ключа (только разделы его профиля, справочное чтение — короткий список, всегда enforce). Ключ и вход
 // пользователя одновременно — отказ. Вызов пишется в журнал ключа.
 //
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
@@ -53,7 +53,7 @@ import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSections.js'
 import { guardBody, guardQuery, loadProtectedColumns } from '../lib/dbProtectedColumns.js'
 import { columnNames, listValue, logicFields, logicPath, selectSyntax, treePath } from '../lib/postgrestSyntax.js'
-import { hasKeyHeader, TEXT as TENDERS_TEXT } from '../lib/tendersApi.js'
+import { hasKeyHeader, TEXT as SERVICE_TEXT } from '../lib/serviceApi.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
 export const GATEWAY_URL = '/api/db/*'
@@ -367,19 +367,18 @@ export function registerDbGateway(app, ctx) {
     request.sectionBody = res.bodyColumns ? { columns: res.bodyColumns, mode: res.bodyColumns.mode, role: rights.role, table: name } : null
     return null
   }
-  // Служебный ключ API «Тендеры»: только карта разделов по правилам ключа.
-  const keySectionsCheck = (request, { method, kind, name, params, prefer }) => {
-    const api = ctx.tendersApi
+  // Служебный ключ: только карта разделов по правилам его профиля.
+  const keySectionsCheck = (request, profile, { method, kind, name, params, prefer }) => {
     const select = params.get('select') || ''
-    const res = decideSections(sectionMap, api.rights, {
-      kind, name, method, actions: kind === 'rpc' ? [] : neededActions(method, prefer, select), select, params, modes: api.modes,
+    const res = decideSections(sectionMap, profile.rights, {
+      kind, name, method, actions: kind === 'rpc' ? [] : neededActions(method, prefer, select), select, params, modes: profile.modes,
     })
     if (res.error) return { status: 400, body: pgError('PGRST100', res.error) }
     if (res.denied.length) {
-      request.tendersCall.reason = 'forbidden_resource'
-      return { status: 403, body: pgError('42501', `permission denied: ${res.denied[0].what} (ключ API «Тендеры»)`) }
+      request.serviceCall.reason = 'forbidden_resource'
+      return { status: 403, body: pgError('42501', `permission denied: ${res.denied[0].what} (ключ API ${profile.title})`) }
     }
-    request.sectionBody = res.bodyColumns ? { columns: res.bodyColumns, mode: res.bodyColumns.mode, role: api.rights.role, table: name } : null
+    request.sectionBody = res.bodyColumns ? { columns: res.bodyColumns, mode: res.bodyColumns.mode, role: profile.rights.role, table: name } : null
     return null
   }
   // По сети или по сокету в общем томе (src/lib/upstreamFetch.js).
@@ -395,8 +394,8 @@ export function registerDbGateway(app, ctx) {
   // Отказ по защищённой колонке: аноним — 401, вошедший — 403, код PostgREST. В журнал — что отказано (без значений и почты).
   const denyProtected = (request, reply, who, what) => {
     request.log.warn({ db: what, role: who.role }, 'db protected column denied')
-    // Вызов служебного ключа «Тендеры» с отказом по колонке в журнале ключа — с причиной, как отказ карты разделов.
-    if (request.tendersCall) request.tendersCall.reason = 'forbidden_resource'
+    // Вызов служебного ключа с отказом по колонке в журнале ключа — с причиной, как отказ карты разделов.
+    if (request.serviceCall) request.serviceCall.reason = 'forbidden_resource'
     return send(reply, who.role === 'anon' ? 401 : 403, pgError('42501', `permission denied: ${what}`))
   }
 
@@ -430,20 +429,20 @@ export function registerDbGateway(app, ctx) {
     // 1. Кто это.
     let who = { role: 'anon' }
     if (hasKeyHeader(request)) {
-      // Служебный ключ API «Тендеры»: вход пользователя не смешивается с ключом.
-      if (request.headers.authorization) return send(reply, 400, pgError('OSP_API_KEY_AUTH', TENDERS_TEXT.both))
-      if (!ctx.tendersApi) return send(reply.header('retry-after', '60'), 503, pgError('OSP_UNAVAILABLE', TENDERS_TEXT.off))
-      const r = await ctx.tendersApi.admit(request)
-      request.tendersCall = { key: r.key || null, resource: `${kind === 'rpc' ? 'rpc/' : ''}${name}`, reason: r.ok ? null : r.reason || null }
+      // Служебный ключ: вход пользователя не смешивается с ключом.
+      if (request.headers.authorization) return send(reply, 400, pgError('OSP_API_KEY_AUTH', SERVICE_TEXT.both))
+      if (!ctx.serviceApi) return send(reply.header('retry-after', '60'), 503, pgError('OSP_UNAVAILABLE', SERVICE_TEXT.off))
+      const r = await ctx.serviceApi.admit(request)
+      request.serviceCall = { key: r.key || null, profile: r.profile || null, resource: `${kind === 'rpc' ? 'rpc/' : ''}${name}`, reason: r.ok ? null : r.reason || null }
       if (!r.ok) {
         if (r.retryAfter) reply.header('retry-after', String(r.retryAfter))
         return send(reply, r.status, pgError(r.code, r.message))
       }
       reply.raw.once('close', r.release)
-      request.tendersCall.release = r.release
+      request.serviceCall.release = r.release
       // Клиент мог уйти, пока проверялся ключ: «close» уже был, второго не будет.
       if (reply.raw.destroyed) return clientGone(reply, r.release)
-      who = { role: 'service_role', apiKey: r.key }
+      who = { role: 'service_role', apiKey: r.key, apiProfile: r.profile }
     } else if (ctx.principal) {
       const p = await ctx.principal.resolve(request)
       if (p.kind === 'error') {
@@ -495,7 +494,7 @@ export function registerDbGateway(app, ctx) {
       const stop = await sectionsCheck(request, who, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
     } else if (who.apiKey) {
-      const stop = keySectionsCheck(request, { method, kind, name, params, prefer })
+      const stop = keySectionsCheck(request, who.apiProfile, { method, kind, name, params, prefer })
       if (stop) return send(reply, stop.status, stop.body)
     }
     // Подрядчик от администратора (не с регистрации): свой лимит и свой общий предел одновременных запросов.
@@ -624,7 +623,7 @@ export function registerDbGateway(app, ctx) {
     scope.addContentTypeParser('*', { parseAs: 'buffer', bodyLimit: GATEWAY_BODY_LIMIT }, (req, body, done) => done(null, body))
     scope.decorateRequest('dbCall', null)
     scope.decorateRequest('sectionBody', null)
-    if (!scope.hasRequestDecorator('tendersCall')) scope.decorateRequest('tendersCall', null)
+    if (!scope.hasRequestDecorator('serviceCall')) scope.decorateRequest('serviceCall', null)
     scope.route({
       method: GATEWAY_METHODS,
       url: GATEWAY_URL,
@@ -633,10 +632,10 @@ export function registerDbGateway(app, ctx) {
       onRequest: admit,
       onResponse: async (request, reply) => {
         request.dbCall?.release?.()
-        const call = request.tendersCall
+        const call = request.serviceCall
         if (call) {
           call.release?.()
-          ctx.tendersApi?.log(request, reply, { key: call.key, resource: call.resource, reason: call.reason })
+          ctx.serviceApi?.log(request, reply, call)
         }
       },
       handler,

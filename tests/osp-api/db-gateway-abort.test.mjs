@@ -18,14 +18,14 @@ describe('osp-api: шлюз /api/db — обрыв клиентом во вре�
   let Fastify
   let gateway
   let limits
-  let tendersApiLib
+  let serviceApiLib
   let app
 
   before(async () => {
     Fastify = (await import(path.join(SERVER, 'node_modules', 'fastify', 'fastify.js'))).default
     gateway = await import(path.join(SERVER, 'src', 'routes', 'dbGateway.js'))
     limits = await import(path.join(SERVER, 'src', 'lib', 'limits.js'))
-    tendersApiLib = await import(path.join(SERVER, 'src', 'lib', 'tendersApi.js'))
+    serviceApiLib = await import(path.join(SERVER, 'src', 'lib', 'serviceApi.js'))
   })
   const close = async () => {
     app?.server.closeAllConnections()
@@ -91,12 +91,12 @@ describe('osp-api: шлюз /api/db — обрыв клиентом во вре�
           return { contractor, employee: !contractor, admin: !contractor, superadmin: false, role: 'admin', roleLabel: '', can: () => true }
         },
       },
-      tendersApi: tendersApiLib.createTendersApi({
+      serviceApi: serviceApiLib.createServiceApi({
         apiKeys: {
-          resolveTenders: async () => { await wait('key'); return { ok: true, key: { id: 'k1', limitKey: 'k1', name: 'Робот' } } },
+          resolveService: async () => { await wait('key'); return { ok: true, key: { id: 'k1', limitKey: 'k1', name: 'Робот', resources: ['tenders'] } } },
           logCall: () => {},
         },
-        limiters: { tendersApiConcurrent: counted(limits.createConcurrency(1)) },
+        limiters: { serviceApiConcurrent: counted(limits.createConcurrency(1)) },
       }),
       fetch: async () => {
         state.upstream += 1
