@@ -27,6 +27,17 @@ export async function loadCounterpartyInfo(id, { contacts = false } = {}) {
   return { ...data, counterparty_contacts: contacts ? (data.counterparty_contacts || []) : [] }
 }
 
+// Названия и ИНН всех неудалённых контрагентов — есть ли в портале учреждённое юрлицо («Контур.Фокус»). Постранично:
+// на первой тысяче строк ответ «нет» был бы ложным. Сбой — исключение.
+export function loadCounterpartyNames() {
+  return fetchAllRows((from, to) => db
+    .from('counterparties')
+    .select('id, name, inn')
+    .is('deleted_at', null)
+    .order('id', { ascending: true })
+    .range(from, to))
+}
+
 // Аффилированные компании — вся группа (counterparty_relations читается группами, utils/counterpartyGroups.js), без самого
 // контрагента, по названию. Группу собираем обходом: пары контрагента, затем пары найденных, пока появляются новые.
 export async function loadCounterpartyAffiliates(id) {

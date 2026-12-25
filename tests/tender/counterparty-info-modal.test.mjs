@@ -787,6 +787,123 @@ describe('Страница «Контрагенты»: прямая ссылка
     } finally { await close() }
   })
 
+  // ?q=<текст> — кнопка «Найти» у учреждённого юрлица на вкладке «Контур.Фокуса».
+  const ROWS = 'table.compact-table tbody tr.table-row'
+  const searchBox = (page) => page.locator('.search-container input')
+  const activeTab = async (page) => (await page.locator('.cp-tab.active').innerText()).replace(/\s*\d+$/, '')
+  const rowNames = async (page) => (await page.locator(`${ROWS} .company-name`).allInnerTexts()).map((n) => n.trim())
+  // Список фильтруется по отложенному значению поиска — число в шапке и строк догоняет поле ввода.
+  const listOf = (page, count) => page.waitForFunction(({ sel, n }) => document.querySelector('.counter-badge')?.innerText === String(n)
+    && document.querySelectorAll(sel).length === n, { sel: ROWS, n: count }, { timeout: 30000 })
+  const byQuery = (q) => `/general/counterparties?q=${encodeURIComponent(q)}`
+  // Переход к ?q= на уже открытой странице (ссылка в карточке) → номер записи истории после перехода: замена параметра его не меняет.
+  async function goQuery(page, q) {
+    const before = await page.evaluate(() => window.__historyIdx)
+    await page.evaluate((to) => window.__navigate(to), byQuery(q))
+    await page.waitForFunction(() => window.__location?.search === '')
+    assert.equal(await page.evaluate(() => window.__historyIdx), before + 1, 'запись — только от самого перехода, параметр убран заменой')
+  }
+
+  it('?q= — текст в поиске без пробелов по краям, параметр убран без новой записи истории, чужие остаются', async () => {
+    const { page, errors, close } = await openRoute(`${byQuery('  Подрядчик 02 ')}&x=1`)
+    try {
+      await page.locator(ROWS).first().waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => window.__location?.search === '?x=1')
+      assert.equal(await searchBox(page).inputValue(), 'Подрядчик 02')
+      await listOf(page, 1)
+      assert.deepEqual(await rowNames(page), ['Подрядчик 02'])
+      assert.equal(await activeTab(page), 'Активные')
+      assert.equal(await page.locator('.cp-detail-modal').count(), 0, 'карточка не открывается — компанию выбирает человек')
+      assert.equal(await page.evaluate(() => window.__historyIdx), 0)
+      assert.equal((await location(page)).pathname, '/general/counterparties')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('cp вместе с q — действует cp: карточка открыта, поиск пуст, убраны оба', async () => {
+    const { page, errors, close } = await openRoute(`/general/counterparties?q=${encodeURIComponent('Подрядчик 01')}&cp=cp-2&x=1`)
+    try {
+      await page.locator('.cp-detail-modal').waitFor({ timeout: 60000 })
+      assert.equal(await page.locator('.cp-detail-title h3').innerText(), 'Подрядчик 02')
+      await page.waitForFunction(() => window.__location?.search === '?x=1')
+      assert.equal(await searchBox(page).inputValue(), '')
+      assert.equal(await page.evaluate(() => window.__historyIdx), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('открытая страница: вкладка лучшего совпадения среди всех неудалённых, нет совпадения — «Активные»', async () => {
+    // Данные правятся до того, как страница контрагентов прочитает список: стенд открыт на пустом адресе.
+    const { page, errors, close } = await openRoute('/stand/empty', { cps: '8', cpFilters: '1' })
+    try {
+      await page.waitForFunction(() => window.__navigate && window.__fakeDb)
+      await page.evaluate(() => {
+        const cps = window.__fakeDb.counterparties
+        cps[0].name = 'Вектор Плюс Монтаж' // действующий: название только начинается с запроса
+        cps[6].name = 'ООО «Вектор»' // чёрный список: название целиком
+        cps[6].inn = '7700000077'
+        cps[7].name = 'Гранит' // удалён
+      })
+      await goQuery(page, 'Вектор')
+      await listOf(page, 1)
+      assert.equal(await activeTab(page), 'Чёрный список', 'слабое совпадение в «Активных» не закрывает компанию из чёрного списка')
+      assert.deepEqual(await rowNames(page), ['ООО «Вектор»'])
+      assert.equal(await searchBox(page).inputValue(), 'Вектор')
+
+      // Совпадения нет — «Активные» (не прежняя вкладка), текст в поиске.
+      await goQuery(page, 'Нет такой компании')
+      await listOf(page, 0)
+      assert.equal(await activeTab(page), 'Активные')
+      assert.equal(await searchBox(page).inputValue(), 'Нет такой компании')
+      assert.match(await page.locator('.empty-title:visible').innerText(), /Ничего не найдено/)
+
+      // По ИНН — тоже в чёрном списке.
+      await goQuery(page, '7700000077')
+      await listOf(page, 1)
+      assert.equal(await activeTab(page), 'Чёрный список')
+
+      // Удалённые в расчёт не входят.
+      await goQuery(page, 'Гранит')
+      await listOf(page, 0)
+      assert.equal(await activeTab(page), 'Активные')
+      assert.equal(await searchBox(page).inputValue(), 'Гранит')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('?q= на открытой странице: сбрасывает фильтры, уводит с «Видов работ», закрывает карточку; пустой q ничего не меняет', async () => {
+    const { page, errors, close } = await openRoute('/general/counterparties', { cps: '8', cpFilters: '1' })
+    try {
+      await page.locator(ROWS).first().waitFor({ timeout: 60000 })
+      const contractFilter = page.locator('button', { hasText: 'С договором' })
+      await contractFilter.and(page.locator(':enabled')).click()
+      await searchBox(page).fill('Подрядчик 04')
+      await listOf(page, 1)
+      await page.locator('.cp-tab-worktypes').click()
+      await page.locator('.work-types-directory').waitFor()
+
+      // Без сброса фильтра «С договором» компания без договора не нашлась бы.
+      await goQuery(page, 'Подрядчик 05')
+      await listOf(page, 1)
+      assert.deepEqual(await rowNames(page), ['Подрядчик 05'])
+      assert.equal(await activeTab(page), 'Активные')
+      assert.equal(await contractFilter.getAttribute('aria-pressed'), 'false')
+
+      await page.locator(`${ROWS} .company-name`).click()
+      await page.locator('.cp-detail-modal').waitFor()
+      await goQuery(page, '  ')
+      assert.equal(await page.locator('.cp-detail-modal').count(), 1, 'пустой q только убирается из адреса')
+      assert.equal(await searchBox(page).inputValue(), 'Подрядчик 05')
+
+      await goQuery(page, 'Подрядчик 02')
+      await page.locator('.cp-detail-modal').waitFor({ state: 'detached' })
+      await listOf(page, 1)
+      assert.deepEqual(await rowNames(page), ['Подрядчик 02'])
+      assert.equal(await page.evaluate(() => document.body.classList.contains('modal-open')), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('без параметра ничего не открывается; обычный щелчок по строке работает как раньше', async () => {
     const { page, errors, close } = await openRoute('/general/counterparties')
     try {
