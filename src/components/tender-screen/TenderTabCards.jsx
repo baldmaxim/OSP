@@ -55,7 +55,7 @@ export default function TenderTabCards({ tabs, active, onSelect, onDisabledSelec
   }
 
   return (
-    <div ref={boxRef} className="tsc-tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+    <div ref={boxRef} className={`tsc-tabs${tabs.length > 2 ? ' is-many' : ''}`} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
       {tabs.map((t) => {
         const selected = !t.disabled && t.key === active
         return (

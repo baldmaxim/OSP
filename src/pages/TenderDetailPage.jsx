@@ -1894,8 +1894,8 @@ function TenderDetailPage() {
     <TenderWorksPane tenderId={tenderId} estimateItems={keptItems} tender={tender} editable={canEditTenders && !tender.deleted_at} active={worksShown} />
   )
 
-  // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение. Поле — от 4 строк,
-  // растёт по тексту до 12 строк, дальше прокрутка (TenderScreen.css).
+  // Заметки: примечание тендера в шапке — как раньше (с «Сохранено»), без права правки — только чтение. Заполнено — раскрыто,
+  // пустое — одной строкой, правка — поле от 4 до 10 строк (TenderNotes в TenderScreen.jsx, размеры — TenderScreen.css).
   const notes = (
     <div className="tender-notes">
       <div className="tender-notes-header">
@@ -1953,7 +1953,9 @@ function TenderDetailPage() {
       marks={<TenderRestartHeaderMark tender={tender} />}
       links={<TenderDocLinks tender={tender} />}
       actions={actions}
-      notes={<>{notes}{!editorReady && <div className="lv-alert" role={editor?.status==='error'?'alert':'status'}>{editor?.status==='error'?'Текущий состав ВОР не подтверждён: не удалось перечитать.':editor?.status==='writing'?'Выполняется запись состава ВОР…':'Чтение текущего состава ВОР…'} {editor?.status==='error'&&<button className="btn-secondary btn-sm" onClick={fetchEstimateItems}>Повторить чтение</button>}</div>}</>}
+      notes={notes}
+      notesFilled={!!notesDraft.trim()}
+      alert={!editorReady && <div className="lv-alert" role={editor?.status==='error'?'alert':'status'}>{editor?.status==='error'?'Текущий состав ВОР не подтверждён: не удалось перечитать.':editor?.status==='writing'?'Выполняется запись состава ВОР…':'Чтение текущего состава ВОР…'} {editor?.status==='error'&&<button className="btn-secondary btn-sm" onClick={fetchEstimateItems}>Повторить чтение</button>}</div>}
       tabs={tabs}
       active={{ tab: activeTab, sub: activeSub }}
       onTab={setTab}

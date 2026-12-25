@@ -1,9 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import TenderScreen from '../../../components/tender-screen/TenderScreen'
+import TenderScreen, { deadlineFact, periodFact } from '../../../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../../../components/tender-screen/useTenderTabParam'
 import PersonName from '../../../components/PersonName'
-import { IconCalendar, IconFlag, IconClock } from '../../../components/icons/ActionIcons'
 import { IconUser, IconDocsStack } from '../../../components/icons/ToolbarIcons'
 import { requestParticipation, setParticipationStatus } from '../../../services/contractorBids'
 import { TENDER_MAILBOX, phoneHref } from '../../../utils/siteContacts'
@@ -45,35 +44,17 @@ import './ContractorTender.css'
 const loadBidWorkspace = () => import('../../../components/contractor/BidWorkspace')
 const BidWorkspace = lazy(loadBidWorkspace)
 
-const dash = <span className="tsc-muted">—</span>
-
-// Столбцы таблицы сведений подрядчика: те же значки и структура, что у сотрудника, но «Приём КП» («до …») и «Ответственный инженер»
-// (имя и телефон, без почты).
+// Сведения подрядчика: те же, что у сотрудника, но «Приём КП» («до …») и «Инженер» (имя и телефон, без почты).
 function factColumns(facts) {
   const { responsible, tenderEnd, countdown } = facts
   const tel = phoneHref(responsible.phone)
   return [
-    { key: 'start', label: 'Начало работ', icon: <IconCalendar size={14} />, width: 17, className: 'ui-num', content: facts.start || dash },
-    { key: 'end', label: 'Окончание работ', icon: <IconFlag size={14} />, width: 17, className: 'ui-num', content: facts.end || dash },
-    {
-      key: 'tenderEnd',
-      label: 'Приём КП',
-      icon: <IconClock size={14} />,
-      width: 26,
-      content: tenderEnd
-        ? (
-          <>
-            <span className="ui-num">до {tenderEnd}</span>
-            {countdown && <> <span className={`tsc-soon${countdown.kind === 'today' ? ' is-today' : ''}`}>{countdown.text}</span></>}
-          </>
-        )
-        : dash,
-    },
+    deadlineFact({ label: 'Приём КП', prefix: 'до ', date: tenderEnd, countdown }),
+    periodFact(facts),
     {
       key: 'responsible',
-      label: 'Ответственный инженер',
+      label: 'Инженер',
       icon: <IconUser size={14} />,
-      width: 40,
       content: responsible.name
         ? (
           <>
@@ -230,12 +211,12 @@ function ContractorTenderBody({
     ? { cls: 'is-off', text: 'Приём КП завершён — расценка и анкета только для чтения.' }
     : isDeclined(tender)
       ? { cls: 'is-off', text: 'Вы отказались от участия в тендере — расценка и анкета только для чтения.' }
-      : { cls: '', text: 'Что дальше: расцените ведомости и заполните анкету в «Моей компании» до окончания приёма КП. Цены сохраняются сразу.' }
+      : null // «что дальше» показывает строка шагов рабочего места
   const ownCp = previewCounterpartyId || contractorId
   const numbers = tenderNumbers || new Map([[tender.id, tender.public_tender_number]])
   const offerNode = (
     <div className="ctp-offer">
-      <p className={`ctp-note ${offerNote.cls}`.trim()} data-note="offer">{offerNote.text}</p>
+      {offerNote && <p className={`ctp-note ${offerNote.cls}`.trim()} data-note="offer">{offerNote.text}</p>}
       {joinError && <p className="ctp-note is-warn" role="alert">{joinError}</p>}
       {offerOn && (
         <Suspense fallback={<p className="ctp-empty">Загрузка расценки…</p>}>

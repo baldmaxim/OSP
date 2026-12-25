@@ -63,6 +63,8 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     await settle(page)
   }
   const fakeRows = (page, table) => page.evaluate((t) => window.__fakeDb[t], table)
+  // Сведение шапки по ключу (значение, без подписи).
+  const fact = (page, key) => page.locator(`.tsc-facts-line [data-col="${key}"] dd`)
   const text = (s) => s.replace(/\s+/g, ' ').trim()
   // Текст, который видит человек: без дубля для экранного диктора (.ui-sr-only у «Фамилия И. О.»).
   const seen = (locator) => locator.evaluate((el) => {
@@ -118,7 +120,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await h1.innerText(), 'ЖК «Северный квартал»')
       assert.equal(await page.locator('.tender-number-badge').count(), 0, 'номер — в пути, а не бейджем в заголовке')
       assert.equal(await page.locator('.tsc-title .status-badge').innerText(), 'Идет тендерная процедура')
-      assert.equal(await page.locator('.tsc-title').getByRole('link').count(), 0)
+      assert.equal(await h1.getByRole('link').count(), 0, 'название — не ссылка')
       // Корень сохраняет прежний класс (на нём стоят тесты телефона) и подключает рабочий слой.
       assert.equal(await page.locator('.tender-detail-page.tsc.ui-work').count(), 1)
       assert.equal(await page.evaluate(() => document.body.classList.contains('ui-work-portal')), true)
@@ -149,43 +151,60 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('шапка: «Выполняемые работы» строкой над таблицей; в таблице начало и окончание работ, окончание тендера с отсчётом, ответственный «Фамилия И. О.», телефон и почта — тремя строками', async () => {
+  it('шапка: «Выполняемые работы» строкой под названием; сведения строкой — окончание тендера с отсчётом, работы, ответственный «Фамилия И. О.» с телефоном и почтой, «Создан»', async () => {
     const { page, errors, close } = await open()
     try {
-      // «Выполняемые работы» — своя выделенная строка над таблицей сведений, в таблице их нет.
+      // «Выполняемые работы» — своя строка между названием и сведениями: подпись — для диктора и в подсказке, на экране — значок.
       const works = page.locator('.tsc-head .tsc-works')
-      assert.equal(text(await works.locator('.tsc-works-label').innerText()), 'Выполняемые работы')
-      assert.match(text(await works.locator('.tsc-works-text').innerText()), /^Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1.4$/)
-      const facts = page.locator('.tsc-facts')
+      assert.equal(await works.getAttribute('title'), 'Выполняемые работы')
+      assert.equal(text(await works.locator('.ui-sr-only').innerText()), 'Выполняемые работы:')
+      assert.match(await seen(works), /^Устройство вентилируемого фасада с облицовкой керамогранитом, секции 1.4$/)
       const order = await page.evaluate(() => {
         const w = document.querySelector('.tsc-works').getBoundingClientRect()
-        const f = document.querySelector('.tsc-facts').getBoundingClientRect()
+        const f = document.querySelector('.tsc-facts-line').getBoundingClientRect()
         const t = document.querySelector('.tsc-title').getBoundingClientRect()
         return { belowTitle: w.top >= t.bottom, aboveFacts: w.bottom <= f.top }
       })
-      assert.deepEqual(order, { belowTitle: true, aboveFacts: true }, 'строка работ — между заголовком и таблицей')
-      assert.notEqual(await works.evaluate((el) => getComputedStyle(el).backgroundColor), await page.locator('.tsc-head').evaluate((el) => getComputedStyle(el).backgroundColor), 'строка работ выделена подложкой')
-      assert.deepEqual((await facts.locator('th').allInnerTexts()).map(text),
-        ['Начало работ', 'Окончание работ', 'Окончание тендера', 'Ответственный по тендеру'])
-      assert.equal(await facts.locator('td[data-col="works"]').count(), 0)
-      const cell = (key) => facts.locator(`td[data-col="${key}"]`)
-      assert.equal(text(await cell('start').innerText()), '10.01.2026')
-      assert.equal(text(await cell('end').innerText()), '20.12.2026')
+      assert.deepEqual(order, { belowTitle: true, aboveFacts: true }, 'строка работ — между названием и сведениями')
+      const facts = page.locator('.tsc-facts-line')
+      assert.deepEqual((await facts.locator('dt').allInnerTexts()).map(text), ['Окончание тендера', 'Работы', 'Ответственный', 'Создан'])
+      assert.equal(await page.locator('.tsc-head table').count(), 0, 'таблицы сведений в шапке больше нет')
+      assert.equal(text(await fact(page, 'period').innerText()), '10.01.2026 – 20.12.2026')
       const day = await page.evaluate(() => window.__moscowDay(2))
       const [y, m, d] = day.split('-')
-      assert.equal(text(await cell('tenderEnd').innerText()), `${d}.${m}.${y} через 2 дн.`)
-      const who = cell('responsible')
+      assert.equal(text(await fact(page, 'tenderEnd').innerText()), `${d}.${m}.${y} через 2 дн.`)
+      const who = fact(page, 'responsible')
       assert.equal(await seen(who), 'Архипов А. М. +7 701 000-00-01 tender.osp@su10.ru')
       assert.equal(await who.locator('[title]').first().getAttribute('title'), 'Инженер ОСП: Архипов Антон Михайлович', 'должность и полное имя — в подсказке')
       assert.equal(await who.locator('.ui-sr-only').innerText(), 'Архипов Антон Михайлович', 'и для экранного диктора')
       assert.equal(await who.locator('a.tsc-phone').getAttribute('href'), 'tel:+77010000001')
       assert.equal(await who.locator('a.tsc-mail').getAttribute('href'), 'mailto:tender.osp@su10.ru')
-      // Три строки: имя, телефон, почта — друг под другом.
-      const lines = await who.evaluate((td) => ['.tsc-person', '.tsc-phone', '.tsc-mail'].map((q) => { const r = td.querySelector(q).getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left) } }))
-      assert.ok(lines[1].top >= lines[0].bottom - 1 && lines[2].top >= lines[1].bottom - 1, `строки друг под другом: ${JSON.stringify(lines)}`)
-      assert.equal(new Set(lines.map((l) => l.left)).size, 1, 'с одного края')
-      assert.equal(await facts.locator('td[data-col="winners"]').count(), 0, 'без победителя столбца «Победитель» нет')
-      assert.equal(await page.locator('.tsc-title h1').evaluate((el) => getComputedStyle(el).color), await facts.locator('td').first().evaluate((el) => getComputedStyle(el).color))
+      assert.equal(await facts.locator('[data-col="winners"]').count(), 0, 'без победителя сведения «Победитель» нет')
+      assert.equal(await page.locator('.tsc-title h1').evaluate((el) => getComputedStyle(el).color), await facts.locator('dd').first().evaluate((el) => getComputedStyle(el).color))
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('шапка: сведения одной строкой, вкладки — корешками у нижнего края шапки, панель примыкает к ним', async () => {
+    const { page, errors, close } = await open('shell=1&sidebar=1', '/tenders/tender-1', { width: 1920, height: 1080 })
+    try {
+      const m = await page.evaluate(() => {
+        const box = (q) => document.querySelector(q).getBoundingClientRect()
+        const color = (q) => getComputedStyle(document.querySelector(q)).backgroundColor
+        return {
+          factRows: new Set([...document.querySelectorAll('.tsc-facts-line dt')].map((el) => Math.round(el.getBoundingClientRect().top))).size,
+          gap: box('.tsc-panel').top - box('.tsc-tab.active').bottom,
+          joined: box('.tsc-panel').top - box('.tsc-head').bottom,
+          sameColor: color('.tsc-tab.active') === color('.tsc-panel'),
+          tabRows: new Set([...document.querySelectorAll('.tsc-tab')].map((el) => Math.round(el.getBoundingClientRect().top))).size,
+        }
+      })
+      assert.equal(m.factRows, 1, 'сведения — одной строкой')
+      assert.ok(Math.abs(m.gap) <= 1 && Math.abs(m.joined) <= 1, `выбранная вкладка стоит на панели: ${JSON.stringify(m)}`)
+      assert.equal(m.sameColor, true, 'и одного с ней цвета')
+      assert.equal(m.tabRows, 1)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -198,7 +217,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       const left = async (shift) => {
         await page.evaluate((n) => { window.__fakeDb.tenders.find((x) => x.id === 'tender-1').tender_end_date = window.__moscowDay(n) }, shift)
         await renav(page)
-        const cell = page.locator('.tsc-facts td[data-col="tenderEnd"]')
+        const cell = fact(page, 'tenderEnd')
         await cell.waitFor()
         return text(await cell.innerText())
       }
@@ -217,12 +236,12 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('завершённый тендер: столбец «Победитель» с объёмом и без отсчёта; сводка — «сводная есть»', async () => {
+  it('завершённый тендер: в сведениях «Победитель» с объёмом и без отсчёта; сводка — «сводная есть»', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-5')
     try {
-      const winners = page.locator('.tsc-facts td[data-col="winners"]')
+      const winners = fact(page, 'winners')
       await winners.waitFor()
-      assert.equal(text(await page.locator('.tsc-facts th').last().innerText()), 'Победитель')
+      assert.equal(text(await page.locator('.tsc-facts-line [data-col="winners"] dt').innerText()), 'Победитель')
       assert.equal(text(await winners.innerText()), 'Подрядчик 01 — Корпус 1')
       assert.equal(await page.locator('.tsc-title .status-badge').innerText(), 'Завершен')
       assert.equal(await page.locator('.tsc-soon').count(), 0, 'у завершённого тендера отсчёта нет')
@@ -241,7 +260,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         t.tender_winners = [{ counterparty_id: 'cp-2', scope_note: '', counterparties: { id: 'cp-2', name: 'Подрядчик 02', status: 'blacklist' } }]
       })
       await renav(page, 'tender-5', 'tender-1')
-      const winners = page.locator('.tsc-facts td[data-col="winners"]')
+      const winners = fact(page, 'winners')
       await winners.locator('.bl-mark').waitFor()
       assert.equal(text(await winners.innerText()), 'Подрядчик 02ЧС')
       assert.deepEqual(errors, [])
@@ -250,7 +269,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('два победителя — столбец «Победители»', async () => {
+  it('два победителя — «Победители», через точку с запятой', async () => {
     const { page, errors, close } = await open('', '/tenders/tender-5')
     try {
       await page.evaluate(() => {
@@ -261,8 +280,9 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         ]
       })
       await renav(page, 'tender-5', 'tender-1')
-      await page.locator('.tsc-facts th', { hasText: 'Победители' }).waitFor()
-      assert.equal(await page.locator('.tsc-facts td[data-col="winners"] .tsc-winner').count(), 2)
+      await page.locator('.tsc-facts-line dt', { hasText: 'Победители' }).waitFor()
+      assert.equal(await fact(page, 'winners').locator('.tsc-winner').count(), 2)
+      assert.equal(text(await fact(page, 'winners').innerText()), 'Подрядчик 01 — Корпус 1; Подрядчик 03 — Корпус 2')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -1339,8 +1359,11 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await chip('pz').getAttribute('title'), 'ПЗ: ссылки пока нет')
       assert.equal(await seen(chip('summary')), 'Сводная КП')
       // Плашки стоят перед значками ✎ ⟲ в той же строке, что и название.
-      const order = await page.evaluate(() => [...document.querySelector('.tsc-title').children].map((el) => el.className.split(' ')[0] || el.tagName))
-      assert.deepEqual(order.slice(-2), ['tsc-links', 'tsc-tools'])
+      const order = await page.evaluate(() => {
+        const names = (q) => [...document.querySelector(q).children].map((el) => el.className.split(' ')[0] || el.tagName)
+        return { last: names('.tsc-title').at(-1), side: names('.tsc-side') }
+      })
+      assert.deepEqual(order, { last: 'tsc-side', side: ['tsc-links', 'tsc-tools'] })
       // Обе ссылки: открываются в новой вкладке, адрес — в подсказке.
       await page.evaluate(() => {
         const t = window.__fakeDb.tenders.find((x) => x.id === 'tender-1')
@@ -2050,7 +2073,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       // Вид один: те же отступ части от «Объединённого», рамка и цвет выбранной плашки.
       assert.equal(new Set(Object.values(shapes).map((s) => s.indent)).size, 1, `сдвиг ВОР одинаков: ${JSON.stringify(Object.values(shapes).map((s) => s.indent))}`)
       assert.equal(new Set(Object.values(shapes).map((s) => s.activeBg)).size, 1, 'выбранная плашка одного цвета')
-      assert.equal(new Set(Object.values(shapes).map((s) => s.border)).size, 1, 'рамка дерева одна')
+      assert.deepEqual([...new Set(Object.values(shapes).map((s) => s.border))], ['0px none'], 'плотное дерево — без рамки (решение владельца 25.12.2026)')
       // У каждого дерева — свой список вкладок для читалок, выбор работает.
       assert.deepEqual(await page.getByRole('tablist', { name: 'Документы ВОР' }).count(), 1)
       await card(page, 'Сводные КП').click()
@@ -2430,25 +2453,71 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('примечание: поле от 4 строк, растёт по тексту до 10 строк, дальше прокрутка', async () => {
+  // Примечание (решение владельца 25.12.2026): заполнено — раскрыто, пустое — одной строкой.
+  const noteBox = (page) => page.getByRole('textbox', { name: 'Примечание' }).evaluate((el) => {
+    const cs = getComputedStyle(el)
+    return { h: el.getBoundingClientRect().height, lh: parseFloat(cs.lineHeight), scroll: el.scrollHeight > el.clientHeight + 1, border: cs.borderTopColor }
+  })
+  const setNote = async (page, notes) => {
+    await page.evaluate((value) => { window.__fakeDb.tenders.find((x) => x.id === 'tender-1').notes = value }, notes)
+    await renav(page)
+  }
+  const lines = (n) => Array.from({ length: n }, (_, i) => `Строка ${i + 1}`).join('\n')
+
+  it('примечание: поле правки от 4 строк, растёт по тексту до 10 строк, дальше прокрутка', async () => {
     const { page, errors, close } = await open()
     try {
       const area = page.getByRole('textbox', { name: 'Примечание' })
-      const box = () => area.evaluate((el) => {
-        const lh = parseFloat(getComputedStyle(el).lineHeight)
-        return { h: el.getBoundingClientRect().height, lh, scroll: el.scrollHeight > el.clientHeight }
-      })
-      const short = await box()
+      await area.focus()
+      const short = await noteBox(page)
       assert.ok(short.h >= short.lh * 4, `короткое примечание — не меньше 4 строк (${short.h} при строке ${short.lh})`)
       assert.ok(short.h < short.lh * 6, `и не больше 6 строк (${short.h})`)
-      await area.fill(Array.from({ length: 7 }, (_, i) => `Строка ${i + 1}`).join('\n'))
-      const grown = await box()
+      await area.fill(lines(7))
+      const grown = await noteBox(page)
       assert.ok(grown.h > short.h && grown.h >= grown.lh * 7, `7 строк видно целиком (${grown.h})`)
       assert.equal(grown.scroll, false)
-      await area.fill(Array.from({ length: 30 }, (_, i) => `Строка ${i + 1}`).join('\n'))
-      const long = await box()
+      await area.fill(lines(30))
+      const long = await noteBox(page)
       assert.ok(long.h <= long.lh * 10 + 24, `длинное — не выше 10 строк (${long.h})`)
       assert.equal(long.scroll, true, 'дальше — прокрутка')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('примечание: заполнено — раскрыто по тексту, пустое — одной строкой; уголок сворачивает и раскрывает; уход из поля его не сворачивает', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const area = page.getByRole('textbox', { name: 'Примечание' })
+      const toggle = page.locator('.tsc-notes-toggle')
+      // Короткое — одна строка, но раскрыто; пять строк видны целиком; тридцать — до десяти с прокруткой.
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true', 'заполненное раскрыто')
+      assert.ok((await noteBox(page)).h < 32, 'короткое — одной строкой')
+      await setNote(page, lines(5))
+      const five = await noteBox(page)
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+      assert.ok(five.h >= five.lh * 5 && !five.scroll, `пять строк видны без правки: ${JSON.stringify(five)}`)
+      await setNote(page, lines(30))
+      const long = await noteBox(page)
+      assert.ok(long.h <= long.lh * 10 + 24 && long.scroll, `больше десяти строк — с прокруткой: ${JSON.stringify(long)}`)
+
+      // Уголок: свернуть до строки и обратно.
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-label'), 'Развернуть примечание')
+      assert.ok((await noteBox(page)).h < 32, 'свёрнуто до строки')
+      await toggle.click()
+      assert.equal((await noteBox(page)).h, long.h, 'и раскрыто снова')
+
+      // Пустое — одной строкой с подсказкой; фокус открывает поле; уход из поля не сдвигает страницу под щелчком.
+      await setNote(page, '')
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'пустое — свёрнуто')
+      assert.ok((await noteBox(page)).h < 32, 'пустое — одной строкой')
+      await area.focus()
+      const edit = await noteBox(page)
+      assert.ok(edit.h >= edit.lh * 4, 'правка — поле целиком')
+      await area.blur()
+      assert.equal((await noteBox(page)).h, edit.h, 'после ухода из поля высота та же')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -2473,6 +2542,15 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await area.isDisabled(), true)
       assert.equal(await area.getAttribute('readonly') !== null, true)
       assert.equal(await area.inputValue(), 'Примечание к тендеру')
+      // Текст читается целиком и без права правки, уголок работает.
+      await setNote(ro.page, lines(5))
+      const five = await noteBox(ro.page)
+      assert.ok(five.h >= five.lh * 5 && !five.scroll, `видно целиком: ${JSON.stringify(five)}`)
+      await ro.page.locator('.tsc-notes-toggle').click()
+      assert.ok((await noteBox(ro.page)).h < 32, 'свёрнуто до строки')
+      await setNote(ro.page, '')
+      assert.equal(await area.getAttribute('placeholder'), 'Примечание не заполнено')
+      assert.ok((await noteBox(ro.page)).h < 32, 'пустое — одной строкой')
       assert.deepEqual(ro.errors, [])
     } finally {
       await ro.close()
@@ -2561,7 +2639,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('телефон 390: нет лишней ширины, карточки прокручиваются вбок, сведения — карточками с подписями, значки у названия', async () => {
+  it('телефон 390: нет лишней ширины, вкладки прокручиваются вбок, сведения — строками с подписями без значков и «Создан», значки у названия', async () => {
     const { page, errors, close } = await open('shell=1', '/tenders/tender-1', { width: 390, height: 844 })
     try {
       const noSideScroll = () => page.evaluate(() => ({
@@ -2571,24 +2649,25 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.deepEqual(await noSideScroll(), { doc: 0, main: 0 })
       const m = await page.evaluate(() => {
         const tabs = document.querySelector('.tsc-tabs')
-        const facts = document.querySelector('.tsc-facts')
-        const label = (key) => getComputedStyle(document.querySelector(`.tsc-facts td[data-col="${key}"]`), '::before').content
+        const facts = document.querySelector('.tsc-facts-line')
         const tools = document.querySelector('.tsc-tools').getBoundingClientRect()
+        const title = document.querySelector('.tsc-title h1').getBoundingClientRect()
+        const shown = (el) => el.getClientRects().length > 0
         return {
           scrolls: tabs.scrollWidth > tabs.clientWidth,
-          theadHidden: getComputedStyle(facts.querySelector('thead')).display === 'none',
-          labels: [label('start'), label('responsible')],
-          works: document.querySelector('.tsc-works-label').textContent,
-          pair: (() => { const a = document.querySelector('.tsc-facts td[data-col="start"]').getBoundingClientRect(); const b = document.querySelector('.tsc-facts td[data-col="end"]').getBoundingClientRect(); return Math.round(a.top) === Math.round(b.top) && a.right <= b.left })(),
-          createdHidden: getComputedStyle(document.querySelector('.tsc-created')).display === 'none',
+          labels: [...facts.querySelectorAll('dt')].filter(shown).map((el) => el.textContent),
+          icons: [...facts.querySelectorAll('.tsc-fi')].filter(shown).length,
+          works: document.querySelector('.tsc-works .ui-sr-only').textContent,
+          createdHidden: !shown(document.querySelector('.tsc-created')),
           toolsInside: tools.right <= window.innerWidth && tools.left >= 0,
+          toolsByTitle: tools.top < title.bottom && tools.left >= title.right,
         }
       })
-      assert.equal(m.scrolls, true, 'карточки прокручиваются')
-      assert.equal(m.theadHidden, true)
-      assert.deepEqual(m.labels, ['"Начало работ"', '"Ответственный по тендеру"'])
-      assert.equal(m.works, 'Выполняемые работы', 'работы — своей строкой и на телефоне')
-      assert.equal(m.pair, true, 'начало и окончание работ — парой в ряд')
+      assert.equal(m.scrolls, true, 'вкладки прокручиваются')
+      assert.deepEqual(m.labels, ['Окончание тендера', 'Работы', 'Ответственный'])
+      assert.equal(m.icons, 0)
+      assert.equal(m.works, 'Выполняемые работы: ', 'работы — своей строкой и на телефоне')
+      assert.equal(m.toolsByTitle, true, 'значки ✎ ⟲ — справа от названия')
       assert.equal(m.createdHidden, true)
       assert.equal(m.toolsInside, true)
       for (const tab of ['Анализ расценок', 'Сводные КП', 'Участники', 'Тендерный пакет']) {
@@ -2632,7 +2711,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'dark')
       const colors = await page.evaluate(() => {
         const rgb = (el) => getComputedStyle(el).color
-        return { h1: rgb(document.querySelector('.tsc-title h1')), cell: rgb(document.querySelector('.tsc-facts td[data-col="start"]')), works: rgb(document.querySelector('.tsc-works-text')), primary: (() => { const s = document.createElement('span'); s.style.color = 'var(--text-primary)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c })() }
+        return { h1: rgb(document.querySelector('.tsc-title h1')), cell: rgb(document.querySelector('.tsc-facts-line [data-col="period"] dd')), works: rgb(document.querySelector('.tsc-works .ui-clamp')), primary: (() => { const s = document.createElement('span'); s.style.color = 'var(--text-primary)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c })() }
       })
       assert.equal(colors.h1, colors.primary)
       assert.equal(colors.cell, colors.primary)

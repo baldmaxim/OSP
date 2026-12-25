@@ -746,6 +746,7 @@ function TenderProposalsCompare({
 
       {/* Дерево: «Объединённый КП» + ВОРы столбиком (общий вид DocTree, как во вкладках «ВОР» и «Материалы»). */}
       <DocTree
+        dense
         label="ВОРы сравнения КП"
         selected={historical ? null : selectedDoc}
         onSelect={selectDoc}

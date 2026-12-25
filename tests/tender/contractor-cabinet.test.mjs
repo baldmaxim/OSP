@@ -100,13 +100,13 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       await openTender(page, 857)
       const head = page.locator('.tsc-head')
-      assert.equal(await head.locator('td[data-col="responsible"] .tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'ответственный — имя (полное — в подсказке)')
+      assert.equal(await head.locator('.tsc-facts-line [data-col="responsible"] .tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'ответственный — имя (полное — в подсказке)')
       assert.equal(await head.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+77010000000')
       assert.equal(await page.locator('.bid-ws').count(), 0, 'без заявки расценки нет')
       assert.equal(await page.locator('.ctp-files').count(), 0, 'без заявки файлов нет')
 
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-      await page.locator('[data-note="offer"]', { hasText: 'Что дальше' }).waitFor()
+      await page.locator('.bid-ws').waitFor({ timeout: 60000 })
       assert.equal((await calls(page, 'bid_request')).length, 1)
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга.xlsx»' }).waitFor({ timeout: 30000 })
       // Решение 18.12.2026 (отмена решения 11.11.2026): файл ВОР — и в «Тендерном пакете» (скачивание), и в «Отправке КП».
