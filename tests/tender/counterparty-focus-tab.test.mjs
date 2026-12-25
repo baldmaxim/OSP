@@ -1518,8 +1518,9 @@ describe('Карточка контрагента: вкладка «Контур
         // Равные — в порядке файла.
         ['В портале', ['ООО «Дальняя»', 'Другое название', 'Нет такой компании', 'Удалённая компания'],
           ['Нет такой компании', 'Удалённая компания', 'ООО «Дальняя»', 'Другое название']],
-        ['Доля', ['Нет такой компании', 'Другое название', 'ООО «Дальняя»', 'Удалённая компания'],
-          ['Другое название', 'Нет такой компании', 'ООО «Дальняя»', 'Удалённая компания']],
+        // «Доля» — сначала крупные.
+        ['Доля', ['Другое название', 'Нет такой компании', 'ООО «Дальняя»', 'Удалённая компания'],
+          ['Нет такой компании', 'Другое название', 'ООО «Дальняя»', 'Удалённая компания']],
         ['Название', byName, [...byName].reverse()],
       ])
       assert.equal(await namesQueries(page), 2)
@@ -1570,6 +1571,26 @@ describe('Карточка контрагента: вкладка «Контур
       await page.evaluate(() => window.__releaseNames())
       await page.waitForFunction(() => window.__supabaseStats.active === 0)
       assert.equal(await selectedSub(page), 'Сводка')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Юрлица»: переносы строк названия — как в файле, и в карточке на 320', async () => {
+    const { page, errors, close } = await openPage(q('focusCompany=cp-1'))
+    try {
+      await openCard(page, 'Подрядчик 01')
+      await openTab(page)
+      await waitState(page, 'ready')
+      const name = 'ООО «Первая строка»\nфилиал «Вторая строка»'
+      await pushDetails(page, { foundedCompanies: [{ ...FOUNDED_LINK, name }], sources: { foundedCompanies: 'registry' } })
+      await subTab(page, 'Юрлица').click()
+      const value = records(page).locator('td[data-label="Название"] .cpf-lines')
+      await value.waitFor()
+      assert.equal(await value.innerText(), name)
+      await page.setViewportSize({ width: 320, height: 800 })
+      await page.locator('.cpf .cpf-sortbar').waitFor()
+      assert.equal(await value.innerText(), name)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

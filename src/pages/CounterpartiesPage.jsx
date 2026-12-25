@@ -1644,14 +1644,15 @@ function CounterpartiesPage() {
   useEffect(() => () => clearFocusStore(), [detailCpId])
 
   // Список с текстом в поиске: карточка закрыта (ссылку нажимают и в карточке на этой же странице), фильтры сброшены, открыта
-  // вкладка лучшего совпадения как набрано среди всех неудалённых; его нет — «Активные». Числа на вкладках поиск не учитывают:
+  // вкладка контрагента с таким ИНН (чужое упоминание этого ИНН, например в примечаниях, вкладку не решает), иначе лучшего совпадения
+  // как набрано среди всех неудалённых; его нет — «Активные». Числа на вкладках поиск не учитывают:
   // компанию из чёрного списка иначе закрыло бы слабое совпадение в «Активных».
   const showSearch = (text) => {
     setDetailCp(null)
     resetFilters()
     setSearchQuery(text)
     const live = counterparties.filter((c) => !c.deleted_at).sort(compareByNumber(numbersById))
-    const best = exactCounterparties(live, text, (c) => searchIndexById.get(c.id))?.[0]
+    const best = live.find((c) => String(c.inn ?? '').trim() === text) ?? exactCounterparties(live, text, (c) => searchIndexById.get(c.id))?.[0]
     setActiveTab(best ? counterpartyTab(best) : 'active')
   }
 

@@ -191,6 +191,20 @@ describe('Разделы «Другой информации»: «Сайты»',
     assert.deepEqual(tabSources('requisites', report, former), [{ kind: 'company', date: '2026-12-22' }, { kind: 'registry', date: '2026-12-10' }])
   })
 
+  it('Переезд контактов выключается одной правкой: без list у раздела «Сайты» — только число, а сведения прежних подвкладок те же', () => {
+    const section = SECTIONS.find((s) => s.id === 'sites')
+    const { list } = section
+    delete section.list
+    try {
+      const details = normalizeDetails(raw)
+      assert.equal(withoutSites(details), details)
+      assert.deepEqual(sectionTabs(withText('Сайты [2]'), details).map((t) => [t.id, t.count, t.rows]), [['sites', 2, null]])
+    } finally {
+      section.list = list
+    }
+    assert.notEqual(withoutSites(normalizeDetails(raw)).contacts.sites.length, raw.contacts.sites.length, 'переключатель возвращён')
+  })
+
   it('Ссылки: сайт — только http и https (домен без схемы — как https), почта — mailto:, телефон — tel:; остальное — текст', () => {
     const site = (value) => contactHref('site', value)
     assert.equal(site('example.invalid'), 'https://example.invalid/')
@@ -209,7 +223,13 @@ describe('Разделы «Другой информации»: «Сайты»',
 
     assert.equal(contactHref('phone', '+7 (000) 000-00-01'), 'tel:+70000000001')
     assert.equal(contactHref('phone', '8 000 000 00 01'), 'tel:80000000001')
-    for (const value of ['+7 (000) 000-00-01 доб. 5', '000-00-01, 000-00-02', '12', 'нет', 'javascript:1']) assert.equal(contactHref('phone', value), null, value)
+    assert.equal(contactHref('phone', '+7 (000) 000-00-01 доб. 5'), 'tel:+70000000001', 'добавочный в ссылку не идёт')
+    assert.equal(contactHref('phone', '+375 29 000-00-00'), 'tel:+375290000000')
+    assert.equal(contactHref('phone', '(000) 000-00-01'), 'tel:0000000001')
+    assert.equal(contactHref('phone', '00-00-01'), 'tel:000001')
+    for (const value of [
+      '+7 (000) 000-00-01 (12)', '8 (000) 000-00-01 12', '+7 (000) 000-00', '8-00-00', '1234567890123456', '000-00-01, 000-00-02', '12', 'доб. 5', 'нет', 'javascript:1',
+    ]) assert.equal(contactHref('phone', value), null, value)
   })
 })
 

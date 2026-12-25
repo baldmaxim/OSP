@@ -27,9 +27,10 @@ const nameOf = (row) => row.name ?? row.inn ?? 'без названия'
 
 // queries: запись → текст поиска в «Контрагентах», null — компании в портале нет.
 const columns = (queries) => [
-  { key: 'name', label: 'Название', value: (row) => row.name, width: 'cpf-w-main' },
+  // Переносы строк названия — как в файле.
+  { key: 'name', label: 'Название', value: (row) => row.name, width: 'cpf-w-main', render: (row) => (row.name ? <span className="cpf-lines">{row.name}</span> : '—') },
   { key: 'inn', label: 'ИНН', value: (row) => row.inn },
-  { key: 'sharePercent', label: 'Доля', value: (row) => row.sharePercent, render: (row) => formatPercent(row.sharePercent) },
+  { key: 'sharePercent', label: 'Доля', value: (row) => row.sharePercent, render: (row) => formatPercent(row.sharePercent), firstDir: 'desc' },
   {
     // Сортировка: сначала найденные.
     key: 'portal', label: 'В портале', value: (row) => (queries.get(row) === null ? 1 : 0),

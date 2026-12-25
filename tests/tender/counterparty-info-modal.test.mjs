@@ -939,6 +939,25 @@ describe('Страница «Контрагенты»: прямая ссылка
     } finally { await close() }
   })
 
+  it('?q=<ИНН>: вкладку решает контрагент с этим ИНН, а не чужое упоминание его в примечаниях', async () => {
+    const { page, errors, close } = await openRoute('/stand/empty', { cps: '8', cpFilters: '1' })
+    try {
+      await page.waitForFunction(() => window.__navigate && window.__fakeDb)
+      await page.evaluate(() => {
+        const cps = window.__fakeDb.counterparties
+        cps[3].notes = 'Прежний подрядчик: ИНН 7700000077' // действующий
+        cps[3].counterparty_number = 1 // и раньше по «№»: при равном совпадении первым был бы он
+        cps[6].inn = '7700000077' // чёрный список
+      })
+      await goQuery(page, '7700000077')
+      await listOf(page, 1)
+      assert.equal(await activeTab(page), 'Чёрный список')
+      assert.deepEqual(await rowNames(page), ['Подрядчик 07'])
+      assert.equal(await searchBox(page).inputValue(), '7700000077')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('?q= на открытой странице: сбрасывает фильтры, уводит с «Видов работ», закрывает карточку; пустой q ничего не меняет', async () => {
     const { page, errors, close } = await openRoute('/general/counterparties', { cps: '8', cpFilters: '1' })
     try {

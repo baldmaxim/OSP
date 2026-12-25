@@ -3,6 +3,7 @@
 // лицензии, ссылки контактов, поиск учреждённых юрлиц в портале, ссылка на компанию в Фокусе. Строки разбирает только экран: сервер и внешний
 // API отдают «Другую информацию» текстом, как раньше.
 import { counterpartySearchIndex, exactCounterparties } from '../../../utils/counterpartySearch.js'
+import { splitPhoneExt } from '../../../utils/phoneFormat.js'
 import { formatAmount, joinNotes, keptOrigin, listNote, registryDateOf, registryDatesNote, sortSources, truncationKey } from './focusDetailsModel.js'
 import { formatCalendarDate, sourceKind } from './focusModel.js'
 
@@ -18,7 +19,8 @@ export function focusCompanyUrl(inn) {
 /**
  * Разделы по порядку вкладок (после прежних подвкладок): id, название в выгрузке (source), подпись вкладки (title), заголовок карточки
  * (heading) и, если записи раздела есть в расширенных сведениях, ключ их списка (list). Под «Сайтами» — три списка контактов
- * (CONTACT_KINDS), а число раздела сверяется с одними сайтами.
+ * (CONTACT_KINDS), а число раздела сверяется с одними сайтами. list у «Сайтов» — единственный переключатель переезда контактов из
+ * «Реквизитов»: без него таблицы на вкладке нет и прежние подвкладки показывают их, как раньше (withoutSites).
  */
 export const SECTIONS = [
   { id: 'checks', source: 'Проверки', title: 'Проверки', heading: 'Проверки' },
@@ -140,11 +142,13 @@ function contactsOf(details) {
 
 /**
  * Сведения для прежних подвкладок: контакты, переехавшие на вкладку «Сайты», убраны вместе с их источниками, датами и пометками
- * сокращений — иначе «Реквизиты» написали бы «Показано 0 из N» и назвали чужую дату. Сайтов нет — сведения те же.
+ * сокращений — иначе «Реквизиты» написали бы «Показано 0 из N» и назвали чужую дату. Сайтов нет или вкладка их не берёт (у раздела нет
+ * list) — сведения те же.
  * @param {import('./focusModel.js').FocusDetails | null} details
  */
 export function withoutSites(details) {
-  if (!details?.contacts.sites.length) return details
+  const taken = SECTIONS.some((section) => section.list === CONTACT_KINDS.site.key)
+  if (!taken || !details?.contacts.sites.length) return details
   const kinds = Object.values(CONTACT_KINDS)
   const moved = kinds.map(({ key }) => key)
   const cut = [...moved, ...kinds.map(({ field }) => `registry.${field}`)]
@@ -213,8 +217,11 @@ export function contactHref(kind, value) {
   const text = String(value ?? '').trim()
   if (kind === 'site') return siteHref(text)
   if (kind === 'email') return EMAIL.test(text) ? `mailto:${text}` : null
-  const digits = text.replace(/\D/g, '')
-  return PHONE.test(text) && digits.length >= 5 ? `tel:${text.startsWith('+') ? '+' : ''}${digits}` : null
+  // Добавочный («доб. 5») в ссылку не идёт. Номер с лишними цифрами («… (12)») или со слишком короткой или длинной записью — текст.
+  const { number } = splitPhoneExt(text)
+  const digits = number.replace(/\D/g, '')
+  const plausible = /^(\+7|7|8)/.test(number) ? digits.length === 11 : digits.length >= 5 && digits.length <= 15
+  return PHONE.test(number) && plausible ? `tel:${number.startsWith('+') ? '+' : ''}${digits}` : null
 }
 
 // ── «В портале» у учреждённых юрлиц ───────────────────────────────────────────────────────────────────────
