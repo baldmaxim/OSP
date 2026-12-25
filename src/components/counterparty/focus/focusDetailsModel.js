@@ -27,7 +27,6 @@ export const LINK_LISTS = [
   ['shareholders', 'Акционеры'],
   ['formerFounders', 'Бывшие акционеры и бывшие учредители'],
   ['owners', 'Конечные владельцы'],
-  ['foundedCompanies', 'Учрежденные юрлица'],
   ['shares', 'Доля акций в организациях'],
   ['predecessors', 'Предшественники'],
   ['successors', 'Преемники'],
@@ -274,12 +273,16 @@ export function hasCaseDetails(item) {
  * @param {import('./focusModel.js').FocusDetails} details
  * @param {string[]} keys возможные ключи details.truncated для этого списка
  * @param {number} shown сколько записей в списке
+ * @param {string | null} [title] название списка — когда под одной таблицей их несколько
  * @returns {string | null}
  */
-export function truncationNote(details, keys, shown) {
+export function truncationNote(details, keys, shown, title = null) {
   for (const key of keys) {
     const total = details.truncated[key]
-    if (Number.isSafeInteger(total) && total > shown) return `Показано ${AMOUNT_FORMAT.format(shown)} из ${AMOUNT_FORMAT.format(total)} — остальное в выгрузке не сохранено.`
+    if (Number.isSafeInteger(total) && total > shown) {
+      const head = title ? `${title}: показано` : 'Показано'
+      return `${head} ${AMOUNT_FORMAT.format(shown)} из ${AMOUNT_FORMAT.format(total)} — остальное в выгрузке не сохранено.`
+    }
   }
   return null
 }
@@ -338,12 +341,15 @@ const SHARED_LISTS = { 'contacts.phones': 'phones', 'contacts.sites': 'sites', h
 // Списки, которые есть только в реестре.
 const REGISTRY_LISTS = ['formerHeads', 'shareholders', 'formerFounders', 'shares', 'foundedCompanies', 'predecessors', 'successors', 'formerAddresses']
 
-/** Подпись о сокращённом списке по ключу сведений (heads, contacts.phones, formerHeads…): ключ берётся той части, из которой список. */
-export function listNote(details, key, shown) {
-  if (REGISTRY_LISTS.includes(key)) return truncationNote(details, [`registry.${key}`], shown)
-  if (SHARED_LISTS[key] && details.sources[key] === 'registry') return truncationNote(details, [`registry.${SHARED_LISTS[key]}`], shown)
-  return truncationNote(details, [key], shown)
+/** Ключ details.truncated списка по ключу сведений: у списков реестра и у общих полей, взятых из реестра, — с префиксом «registry.». */
+export function truncationKey(details, key) {
+  if (REGISTRY_LISTS.includes(key)) return `registry.${key}`
+  if (SHARED_LISTS[key] && details.sources[key] === 'registry') return `registry.${SHARED_LISTS[key]}`
+  return key
 }
+
+/** Подпись о сокращённом списке по ключу сведений (heads, contacts.phones, formerHeads…): ключ берётся той части, из которой список. */
+export const listNote = (details, key, shown, title = null) => truncationNote(details, [truncationKey(details, key)], shown, title)
 
 // Ключи сокращений, у которых есть своя подпись рядом с таблицей; остальные — строками в «Замечаниях разбора».
 const NOTED_KEYS = new Set([

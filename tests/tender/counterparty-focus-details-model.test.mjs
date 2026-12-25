@@ -21,7 +21,7 @@ describe('Подвкладки отчёта: что показывается', (
 
   it('Каждая подвкладка появляется по своим данным и не зависит от остальных', () => {
     const cases = [
-      ...['heads', 'formerHeads', 'shareholders', 'founders', 'formerFounders', 'shares', 'foundedCompanies', 'owners', 'predecessors', 'successors']
+      ...['heads', 'formerHeads', 'shareholders', 'founders', 'formerFounders', 'shares', 'owners', 'predecessors', 'successors']
         .map((key) => ['links', { [key]: [{ name: 'Имя' }] }]),
       ['finance', { fns: { year: 2025 } }], ['finance', { finance: { years: [2025], rows: [{ form: 1, name: 'Баланс' }] } }],
       ['finance', { finance: { notes: ['* сноска'] } }],
@@ -32,6 +32,7 @@ describe('Подвкладки отчёта: что показывается', (
       ['licenses', { sro: [{ regNumber: 'СРО-1' }] }], ['licenses', { ekg: { score: 61 } }],
     ]
     for (const [id, raw] of cases) assert.deepEqual(ids(raw), ['summary', id, 'requisites'], JSON.stringify(raw))
+    assert.deepEqual(ids({ foundedCompanies: [{ name: 'Имя' }] }), ALWAYS, 'учреждённые юрлица — не в «Связях», а на своей вкладке')
     assert.deepEqual(ids({ ekg: { score: 61 }, heads: [{ name: 'А' }] }), ['summary', 'links', 'licenses', 'requisites'], 'порядок — не по порядку ключей')
   })
 

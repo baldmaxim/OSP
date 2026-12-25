@@ -1,7 +1,9 @@
 // Разделы «Другой информации» («Раздел [число]») со своими вкладками отчёта «Контур.Фокус» — без React и без браузера: разбор строк, какие
 // разделы получают вкладку, какой список под ней, какое число на ней и из какой выгрузки, пояснение под таблицей, ключи строк, статус
-// лицензии, ссылка на компанию в Фокусе. Строки разбирает только экран: сервер и внешний API отдают «Другую информацию» текстом, как раньше.
-import { TRUNCATION_KEYS, formatAmount, joinNotes, keptOrigin, registryDateOf, sortSources, truncationNote } from './focusDetailsModel.js'
+// лицензии, ссылки контактов, поиск учреждённых юрлиц в портале, ссылка на компанию в Фокусе. Строки разбирает только экран: сервер и внешний
+// API отдают «Другую информацию» текстом, как раньше.
+import { counterpartySearchIndex, exactCounterparties } from '../../../utils/counterpartySearch.js'
+import { formatAmount, joinNotes, keptOrigin, listNote, registryDateOf, registryDatesNote, sortSources, truncationKey } from './focusDetailsModel.js'
 import { formatCalendarDate, sourceKind } from './focusModel.js'
 
 /** Адрес компании в Контур.Фокусе (в конце — ИНН): меняется одной строкой. */
@@ -15,8 +17,8 @@ export function focusCompanyUrl(inn) {
 
 /**
  * Разделы по порядку вкладок (после прежних подвкладок): id, название в выгрузке (source), подпись вкладки (title), заголовок карточки
- * (heading) и, если записи раздела есть в расширенных сведениях, ключ их списка (list). Здесь только разделы, у которых вкладка уже есть:
- * строки остальных остаются в «Сводке».
+ * (heading) и, если записи раздела есть в расширенных сведениях, ключ их списка (list). Под «Сайтами» — три списка контактов
+ * (CONTACT_KINDS), а число раздела сверяется с одними сайтами.
  */
 export const SECTIONS = [
   { id: 'checks', source: 'Проверки', title: 'Проверки', heading: 'Проверки' },
@@ -24,7 +26,9 @@ export const SECTIONS = [
   { id: 'permits', source: 'Лицензии', title: 'Лицензии', heading: 'Лицензии', list: 'licenses' },
   { id: 'marks', source: 'Товарные знаки', title: 'Товарные знаки', heading: 'Товарные знаки' },
   { id: 'certs', source: 'Сертификаты и декларации', title: 'Сертификаты', heading: 'Сертификаты и декларации' },
+  { id: 'sites', source: 'Сайты', title: 'Сайты', heading: 'Сайты', list: 'contacts.sites' },
   { id: 'region', source: 'Смена региона', title: 'Смена региона', heading: 'Смена региона' },
+  { id: 'founded', source: 'Учрежденные юрлица', title: 'Юрлица', heading: 'Учреждённые юрлица', list: 'foundedCompanies' },
   { id: 'pledges', source: 'Залогодатель', title: 'Залоги', heading: 'Залоги' },
 ]
 
@@ -88,17 +92,67 @@ export function chooseCount({ number, numberDate, list }) {
   return { count, note: `По реестру${since} — ${counted}, в списке — ${named}.` }
 }
 
-// Список раздела из расширенных сведений: записи, их число до сокращения при загрузке, выгрузка и её дата. Пусто — null.
+// Выгрузка списка: число записей до сокращения при загрузке, вид выгрузки и её дата.
+function originOf(details, key, shown) {
+  const kind = details.sources[key] ?? 'company'
+  return {
+    total: Math.max(shown, details.truncated[truncationKey(details, key)] ?? 0),
+    kind,
+    date: kind === 'registry' ? registryDateOf(details, key) : details.reportDate,
+  }
+}
+
+// Список раздела из расширенных сведений: записи, выгрузка, подписи под таблицей и выгрузки под вкладкой. Пусто — null.
 function listOf(details, key) {
   const rows = details?.[key]
   if (!rows?.length) return null
-  const kind = details.sources[key] ?? 'company'
+  const origin = originOf(details, key, rows.length)
+  return { rows, ...origin, notes: [registryDatesNote(details, [[key]]), listNote(details, key, rows.length)], sources: [origin] }
+}
+
+/** Контакты вкладки «Сайты» по порядку: вид строки → поле details.contacts, ключ сведений, подпись вида и название списка. */
+export const CONTACT_KINDS = {
+  site: { field: 'sites', key: 'contacts.sites', label: 'Сайт', list: 'Сайты' },
+  email: { field: 'emails', key: 'contacts.emails', label: 'Почта', list: 'Электронная почта' },
+  phone: { field: 'phones', key: 'contacts.phones', label: 'Телефон', list: 'Телефоны' },
+}
+
+// Сайты, почта и телефоны одной таблицей — и только когда сайты есть. Число раздела сверяется с одними сайтами; источник, дата и сокращение —
+// у каждого списка свои.
+function contactsOf(details) {
+  if (!details?.contacts.sites.length) return null
+  const lists = Object.entries(CONTACT_KINDS)
+    .map(([kind, { field, key, list }]) => ({ kind, key, list, values: details.contacts[field] }))
+    .filter(({ values }) => values.length > 0)
+  const origins = lists.map(({ key, values }) => originOf(details, key, values.length))
   return {
-    rows,
-    total: Math.max(rows.length, details.truncated[key] ?? 0),
-    kind,
-    date: kind === 'registry' ? registryDateOf(details, key) : details.reportDate,
-    truncation: truncationNote(details, TRUNCATION_KEYS[key], rows.length),
+    rows: lists.flatMap(({ kind, values }) => values.map((value) => ({ kind, value }))),
+    ...origins[0],
+    notes: [
+      registryDatesNote(details, lists.map(({ key, list }) => [key, list.toLowerCase()])),
+      ...lists.map(({ key, list, values }) => listNote(details, key, values.length, list)),
+    ],
+    sources: origins,
+  }
+}
+
+/**
+ * Сведения для прежних подвкладок: контакты, переехавшие на вкладку «Сайты», убраны вместе с их источниками, датами и пометками
+ * сокращений — иначе «Реквизиты» написали бы «Показано 0 из N» и назвали чужую дату. Сайтов нет — сведения те же.
+ * @param {import('./focusModel.js').FocusDetails | null} details
+ */
+export function withoutSites(details) {
+  if (!details?.contacts.sites.length) return details
+  const kinds = Object.values(CONTACT_KINDS)
+  const moved = kinds.map(({ key }) => key)
+  const cut = [...moved, ...kinds.map(({ field }) => `registry.${field}`)]
+  const drop = (map, keys) => Object.fromEntries(Object.entries(map).filter(([key]) => !keys.includes(key)))
+  return {
+    ...details,
+    contacts: { ...details.contacts, sites: [], emails: [], phones: [] },
+    sources: drop(details.sources, moved),
+    registryDates: drop(details.registryDates, moved),
+    truncated: drop(details.truncated, cut),
   }
 }
 
@@ -114,16 +168,67 @@ export function sectionTabs(report, details) {
   const origin = countOrigin(report, details)
   return SECTIONS.flatMap(({ id, title, heading, list: key }) => {
     const number = counts[id] ?? null
-    const list = key ? listOf(details, key) : null
+    const list = key === CONTACT_KINDS.site.key ? contactsOf(details) : key ? listOf(details, key) : null
     const picked = chooseCount({ number, numberDate: origin.date, list })
     if (!picked) return []
     return [{
       id, title, heading, count: picked.count,
       rows: list?.rows ?? null,
-      note: list ? joinNotes(list.truncation, picked.note) : null,
-      sources: sortSources([...(number === null ? [] : [origin]), ...(list ? [list] : [])]),
+      note: list ? joinNotes(...list.notes, picked.note) : null,
+      sources: sortSources([...(number === null ? [] : [origin]), ...(list?.sources ?? [])]),
     }]
   })
+}
+
+// ── Ссылки контактов ──────────────────────────────────────────────────────────────────────────────────────
+
+const EMAIL = /^[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/u
+const PHONE = /^\+?[\d\s()-]+$/
+const HOST = /^[a-z0-9._-]+$/i
+
+// Адрес со схемой — только http и https; домен без схемы (так в выгрузке) проверяется как «https://<значение>».
+function siteHref(text) {
+  if (/\s/.test(text)) return null
+  const withScheme = /^https?:\/\//i.test(text)
+  // «домен:порт» — не схема.
+  if (!withScheme && /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(text)) return null
+  try {
+    const url = new URL(withScheme ? text : `https://${text}`)
+    // «имя@домен» — не сайт; без схемы и без точки в имени узла — просто слово.
+    if (url.username || url.password || !HOST.test(url.hostname) || (!withScheme && !url.hostname.includes('.'))) return null
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Ссылка контакта вкладки «Сайты»: сайт — http(s), почта — mailto:, телефон — tel:. Не разобралось — null (значение показывается текстом).
+ * @param {'site' | 'email' | 'phone'} kind
+ * @param {string} value значение из выгрузки
+ */
+export function contactHref(kind, value) {
+  const text = String(value ?? '').trim()
+  if (kind === 'site') return siteHref(text)
+  if (kind === 'email') return EMAIL.test(text) ? `mailto:${text}` : null
+  const digits = text.replace(/\D/g, '')
+  return PHONE.test(text) && digits.length >= 5 ? `tel:${text.startsWith('+') ? '+' : ''}${digits}` : null
+}
+
+// ── «В портале» у учреждённых юрлиц ───────────────────────────────────────────────────────────────────────
+
+/**
+ * С каким текстом открыть «Контрагентов»: ИНН, найденный там первой ступенью поиска, иначе название; null — в портале компании нет.
+ * portal = null (список контрагентов ещё не прочитан или не прочитался) — искать предлагают у всех, по названию.
+ * @param {{name: string | null, inn: string | null}[]} rows
+ * @param {{name: string, inn: string | null}[] | null} portal неудалённые контрагенты
+ * @returns {(string | null)[]} по одному на строку
+ */
+export function portalQueries(rows, portal) {
+  if (!portal) return rows.map((row) => row.name ?? row.inn)
+  const indexes = new Map(portal.map((cp) => [cp, counterpartySearchIndex(cp)]))
+  const found = (query) => !!query && (exactCounterparties(portal, query, (cp) => indexes.get(cp))?.length ?? 0) > 0
+  return rows.map((row) => (found(row.inn) ? row.inn : found(row.name) ? row.name : null))
 }
 
 // ── Строки таблиц ───────────────────────────────────────────────────────────────────────────────────────

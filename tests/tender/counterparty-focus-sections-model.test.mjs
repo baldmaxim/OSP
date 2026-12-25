@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
-  FOCUS_COMPANY_URL, SECTIONS, chooseCount, countOrigin, focusCompanyUrl, isForever, licenseEndValue, licenseStatus, readOtherInfo, rowKeys, sectionTabs,
+  FOCUS_COMPANY_URL, SECTIONS, chooseCount, contactHref, countOrigin, focusCompanyUrl, isForever, licenseEndValue, licenseStatus, portalQueries, readOtherInfo,
+  rowKeys, sectionTabs, withoutSites,
 } from '../../src/components/counterparty/focus/focusSectionsModel.js'
-import { FOCUS_TABS } from '../../src/components/counterparty/focus/focusDetailsModel.js'
+import { FOCUS_TABS, otherTruncationNotes, tabSources } from '../../src/components/counterparty/focus/focusDetailsModel.js'
 import { normalizeDetails } from '../../src/components/counterparty/focus/focusModel.js'
 
 const REPORT = { reportDate: '2026-12-10', source: { kind: 'company' }, company: {} }
@@ -34,7 +35,7 @@ describe('Разделы «Другой информации»: разбор с�
   it('id разделов не пересекаются с прежними подвкладками, порядок — как у вкладок', () => {
     const ORDER = ['checks', 'leasing', 'permits', 'marks', 'certs', 'sites', 'region', 'founded', 'pledges']
     const ids = SECTIONS.map((s) => s.id)
-    assert.deepEqual(ids, ORDER.filter((id) => ids.includes(id)))
+    assert.deepEqual(ids, ORDER)
     for (const tab of FOCUS_TABS) assert.ok(!ids.includes(tab.id), tab.id)
   })
 })
@@ -131,6 +132,121 @@ describe('Разделы «Другой информации»: вкладки �
     assert.equal(focusCompanyUrl('5001007321'), `${FOCUS_COMPANY_URL}5001007321`)
     assert.equal(focusCompanyUrl(' 500100732160 '), `${FOCUS_COMPANY_URL}500100732160`)
     for (const inn of [null, undefined, '', '12345', '50010073211', '5001007321a', '50010073216012']) assert.equal(focusCompanyUrl(inn), null, String(inn))
+  })
+})
+
+describe('Разделы «Другой информации»: «Сайты»', () => {
+  const contacts = { sites: ['one.invalid', 'two.invalid'], emails: ['a@example.invalid'], phones: ['+7 (000) 000-00-01'] }
+  const raw = {
+    reportDate: '2026-12-22', registryDate: '2026-12-10', registryDates: { 'contacts.phones': '2026-11-03' }, contacts,
+    sources: { 'contacts.sites': 'registry', 'contacts.emails': 'company', 'contacts.phones': 'registry', otherInfo: 'registry', 'contacts.address': 'registry' },
+    truncated: { 'registry.sites': 40, 'registry.phones': 80, 'contacts.emails': 3, 'contacts.phones': 500, neizvestno: 7 },
+  }
+
+  it('Три списка одной таблицей; число — только по сайтам; у каждого списка своя выгрузка, дата и подпись о сокращении с названием', () => {
+    const [tab] = sectionTabs(withText('Сайты [2]'), normalizeDetails(raw))
+    assert.deepEqual(tab.rows, [
+      { kind: 'site', value: 'one.invalid' }, { kind: 'site', value: 'two.invalid' },
+      { kind: 'email', value: 'a@example.invalid' }, { kind: 'phone', value: '+7 (000) 000-00-01' },
+    ])
+    assert.deepEqual([tab.id, tab.title, tab.count], ['sites', 'Сайты', 2])
+    assert.equal(tab.note, [
+      'Реестр от 03.11.2026: телефоны.',
+      'Сайты: показано 2 из 40 — остальное в выгрузке не сохранено.',
+      'Электронная почта: показано 1 из 3 — остальное в выгрузке не сохранено.',
+      'Телефоны: показано 1 из 80 — остальное в выгрузке не сохранено.',
+      'Названо 40, в счётчике — 2.',
+    ].join(' '))
+    assert.deepEqual(tab.sources, [
+      { kind: 'company', date: '2026-12-22' }, { kind: 'registry', date: '2026-11-03' }, { kind: 'registry', date: '2026-12-10' },
+    ])
+  })
+
+  it('Без числа — длина списка сайтов; реестр той же даты с меньшим списком — «названы M из N»', () => {
+    const details = normalizeDetails({ registryDate: '2026-12-10', contacts: { sites: ['one.invalid'], phones: ['1', '2', '3'] }, sources: { 'contacts.sites': 'registry', 'contacts.phones': 'registry', otherInfo: 'registry' } })
+    assert.deepEqual(sectionTabs(withText(null), details).map((t) => [t.id, t.count, t.note]), [['sites', 1, null]])
+    const [tab] = sectionTabs(withText('Сайты [4]'), details)
+    assert.deepEqual([tab.count, tab.note], [4, 'В выгрузке реестра названы 1 из 4.'])
+  })
+
+  it('Сайтов нет — контакты никуда не переезжают: с числом вкладка без записей, без числа вкладки нет, сведения те же', () => {
+    const details = normalizeDetails({ ...raw, contacts: { ...contacts, sites: [] } })
+    const [tab] = sectionTabs(withText('Сайты [2]'), details)
+    assert.deepEqual([tab.count, tab.rows, tab.note], [2, null, null])
+    assert.deepEqual(sectionTabs(withText(null), details), [])
+    assert.equal(withoutSites(details), details)
+    assert.equal(withoutSites(null), null)
+  })
+
+  it('Переехавшее убрано из сведений прежних подвкладок вместе с источниками, датами и пометками; замечания разбора те же', () => {
+    const details = normalizeDetails(raw)
+    const former = withoutSites(details)
+    assert.deepEqual([former.contacts.sites, former.contacts.emails, former.contacts.phones], [[], [], []])
+    assert.deepEqual(former.sources, { otherInfo: 'registry', 'contacts.address': 'registry' })
+    assert.deepEqual(former.registryDates, {})
+    assert.deepEqual(former.truncated, { neizvestno: 7 })
+    assert.deepEqual(otherTruncationNotes(former), otherTruncationNotes(details))
+    assert.deepEqual(details.contacts.phones, contacts.phones, 'разобранные сведения не меняются')
+    const report = { reportDate: '2026-12-22', source: { kind: 'company' } }
+    assert.deepEqual(tabSources('requisites', report, former), [{ kind: 'company', date: '2026-12-22' }, { kind: 'registry', date: '2026-12-10' }])
+  })
+
+  it('Ссылки: сайт — только http и https (домен без схемы — как https), почта — mailto:, телефон — tel:; остальное — текст', () => {
+    const site = (value) => contactHref('site', value)
+    assert.equal(site('example.invalid'), 'https://example.invalid/')
+    assert.equal(site('www.example.invalid/about?x=1'), 'https://www.example.invalid/about?x=1')
+    assert.equal(site('example.invalid:8080'), 'https://example.invalid:8080/')
+    assert.equal(site('http://example.invalid/'), 'http://example.invalid/')
+    assert.equal(site('HTTPS://Example.Invalid'), 'https://example.invalid/')
+    assert.match(site('пример.рф'), /^https:\/\/xn--/)
+    for (const value of [
+      'javascript:alert(1)', 'JavaScript:alert(1)', 'javascript:1', 'data:text/html,x', 'ftp://example.invalid', 'mailto:a@example.invalid', 'file:///etc/passwd',
+      'сайта нет', 'нет', '-', 'info@example.invalid', 'https://user:pass@example.invalid', 'one.invalid,two.invalid', 'http://', '',
+    ]) assert.equal(site(value), null, value)
+
+    assert.equal(contactHref('email', ' info@example.invalid '), 'mailto:info@example.invalid')
+    for (const value of ['info@example', 'a@b.invalid?body=x', 'a@b.invalid, c@d.invalid', 'example.invalid', 'нет']) assert.equal(contactHref('email', value), null, value)
+
+    assert.equal(contactHref('phone', '+7 (000) 000-00-01'), 'tel:+70000000001')
+    assert.equal(contactHref('phone', '8 000 000 00 01'), 'tel:80000000001')
+    for (const value of ['+7 (000) 000-00-01 доб. 5', '000-00-01, 000-00-02', '12', 'нет', 'javascript:1']) assert.equal(contactHref('phone', value), null, value)
+  })
+})
+
+describe('Разделы «Другой информации»: «Юрлица»', () => {
+  const details = (patch = {}) => normalizeDetails({
+    registryDate: '2026-12-10', sources: { foundedCompanies: 'registry', otherInfo: 'registry' }, foundedCompanies: [{ name: 'ООО «Альфа»' }, { name: 'ООО «Бета»' }], ...patch,
+  })
+
+  it('Список реестра: той же даты — «названы M из N», другой — «По реестру — N, в списке — M.»; своя дата списка и сокращение подписаны', () => {
+    const [tab] = sectionTabs(withText('Учрежденные юрлица [5]'), details())
+    assert.deepEqual([tab.id, tab.title, tab.heading, tab.count, tab.rows.length, tab.note], ['founded', 'Юрлица', 'Учреждённые юрлица', 5, 2, 'В выгрузке реестра названы 2 из 5.'])
+    assert.deepEqual(tab.sources, [{ kind: 'registry', date: '2026-12-10' }])
+    const [own] = sectionTabs(withText('Учрежденные юрлица [5]'), details({ registryDates: { foundedCompanies: '2026-11-01' }, truncated: { 'registry.foundedCompanies': 30 } }))
+    assert.equal(own.note, 'Реестр от 01.11.2026. Показано 2 из 30 — остальное в выгрузке не сохранено. По реестру от 10.12.2026 — 5, в списке — 30.')
+    assert.deepEqual(own.sources, [{ kind: 'registry', date: '2026-11-01' }, { kind: 'registry', date: '2026-12-10' }])
+    assert.deepEqual(sectionTabs(withText(null), details()).map((t) => [t.id, t.count]), [['founded', 2]])
+    assert.deepEqual(sectionTabs(withText(null), details({ foundedCompanies: [] })), [])
+  })
+
+  it('«В портале»: ИНН, найденный точно, иначе название; нет ни того ни другого — null; пока список не прочитан — искать у всех', () => {
+    const portal = [
+      { id: '1', name: 'ООО «Альфа»', inn: '5001007321' },
+      { id: '2', name: 'Бета Строй', inn: null },
+      { id: '3', name: 'Гамма', inn: '7700000001' },
+    ]
+    const rows = [
+      { name: 'Другое название', inn: '5001007321' }, // по ИНН
+      { name: 'ООО «Бета-Строй»', inn: '1234567890' }, // ИНН не найден — по названию
+      { name: 'ГАММА', inn: null },
+      { name: 'Дельта', inn: '7700000002' },
+      { name: 'Альфо', inn: null }, // опечатка совпадением не считается
+      { name: null, inn: null },
+    ]
+    assert.deepEqual(portalQueries(rows, portal), ['5001007321', 'ООО «Бета-Строй»', 'ГАММА', null, null, null])
+    assert.deepEqual(portalQueries(rows, []), [null, null, null, null, null, null])
+    assert.deepEqual(portalQueries(rows, null), ['Другое название', 'ООО «Бета-Строй»', 'ГАММА', 'Дельта', 'Альфо', null])
+    assert.deepEqual(portalQueries([{ name: null, inn: '5001007321' }], null), ['5001007321'])
   })
 })
 

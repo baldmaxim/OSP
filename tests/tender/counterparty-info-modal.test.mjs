@@ -275,6 +275,7 @@ describe('Окно контрагента: реестр договоров', { s
       assert.equal(await page.evaluate(() => window.__focusStats.requests.length), 0, 'отчёт Фокуса роль без «Контрагентов» не запрашивает')
 
       const queries = await queriesOf(page)
+      assert.deepEqual(queries.filter((q) => String(q.cols).replace(/\s/g, '') === 'id,name,inn'), [], 'названия всех контрагентов для «Юрлиц» не читаются')
       const tables = [...new Set(queries.map(tableOf))].sort()
       assert.deepEqual(tables, ['contract_counterparties', 'contracts', 'counterparties'], `запрошены: ${tables.join(', ')}`)
       for (const q of queries) {
@@ -382,6 +383,36 @@ describe('Окно контрагента: реестр договоров', { s
         })
         assert.deepEqual(fit, { doc: 0, body: 0, wide: [] }, title)
       }
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Юрлица» в окне: названия контрагентов читаются при открытии вкладки, запрос — в правах шлюза; «Найти» — ссылка на «Контрагентов»', async () => {
+    const { page, errors, close } = await openStand(`${BASE}&${roleQuery(EVERYTHING)}&focusReady=cp-1&focusCompany=cp-1`)
+    try {
+      await openWindow(page)
+      await page.evaluate(() => {
+        const details = window.__focusFake.details({ foundedCompanies: [{ name: 'Подрядчик 02' }, { name: 'Нет такой компании' }], sources: { foundedCompanies: 'registry' } })
+        window.__focusFake.setReport('cp-1', window.__focusFake.companyReport('cp-1', { details }))
+      })
+      const names = async () => (await queriesOf(page)).filter((q) => q.table === 'counterparties' && String(q.cols).replace(/\s/g, '') === 'id,name,inn')
+      await page.locator('.cpim-tab', { hasText: 'Контур.Фокус' }).click()
+      await page.locator('.cpim-body .cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
+      assert.deepEqual(await names(), [], 'до открытия «Юрлиц» список не читается')
+      await page.locator('.cpf-tabs [role="tab"]', { hasText: 'Юрлица' }).click()
+      const cells = page.locator('.cpf-grid td[data-label="В портале"]')
+      await cells.filter({ hasText: 'Нет' }).waitFor()
+      const [query, ...more] = await names()
+      assert.equal(more.length, 0)
+      assert.deepEqual(query.filterCols, ['deleted_at'])
+      // Вкладку видят роли с «Контрагентами»: шлюз отдаёт им этот запрос.
+      for (const views of [EVERYTHING, new Set(['counterparties']), new Set(['contracts', 'counterparties'])]) assert.deepEqual(deniedFor(views, query), [], [...views].join(', '))
+      const link = cells.locator('a')
+      assert.equal(await link.count(), 1)
+      assert.equal(await link.getAttribute('href'), `/general/counterparties?q=${encodeURIComponent('Подрядчик 02')}`)
+      await link.click()
+      await page.locator('[data-testid="stand-location"]').waitFor()
+      assert.equal(await page.locator('[data-testid="stand-location"]').innerText(), `/general/counterparties?q=${encodeURIComponent('Подрядчик 02')}`)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

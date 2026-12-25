@@ -243,6 +243,30 @@ describe('Договоры и ДС: имя контрагента открыва
     } finally { await only.close() }
   })
 
+  it('«Контур.Фокус» → «Юрлица» → «Найти»: окно закрывается, открыты «Контрагенты» с названием в поиске', async () => {
+    const { page, errors, close } = await open('focusReady=cp-2&focusCompany=cp-2')
+    try {
+      await page.evaluate(() => {
+        const details = window.__focusFake.details({ foundedCompanies: [{ name: 'Подрядчик 05' }, { name: 'Нет такой компании' }], sources: { foundedCompanies: 'registry' } })
+        window.__focusFake.setReport('cp-2', window.__focusFake.companyReport('cp-2', { details }))
+      })
+      await nameBtn(page, 'ctr-2', 'cp-2').click()
+      await modal(page).locator('[role="tab"]', { hasText: 'Контур.Фокус' }).click()
+      await modal(page).locator('.cpf[data-focus-state="ready"]').waitFor({ timeout: 60000 })
+      await modal(page).locator('.cpf-tabs [role="tab"]', { hasText: 'Юрлица' }).click()
+      await modal(page).locator('.cpf-grid td[data-label="В портале"]', { hasText: 'Нет' }).waitFor()
+      await modal(page).locator('a[aria-label="Найти в «Контрагентах»: Подрядчик 05"]').click()
+      await modal(page).waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__location?.pathname === '/general/counterparties' && window.__location.search === '', null, { timeout: 60000 })
+      const names = page.locator('table.compact-table tbody tr.table-row .company-name')
+      await names.filter({ hasText: 'Подрядчик 05' }).waitFor({ timeout: 60000 })
+      await page.waitForFunction(() => document.querySelectorAll('table.compact-table tbody tr.table-row').length === 1)
+      assert.equal(await page.locator('.search-container input').inputValue(), 'Подрядчик 05')
+      assert.equal(await page.evaluate(() => document.body.classList.contains('modal-open')), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('телефон 390: имя контрагента — текст, окно не открывается; карточка целиком ведёт в договор', async () => {
     const { page, errors, close } = await open('', { viewport: { width: 390, height: 800 }, wait: '.mcard' })
     try {
