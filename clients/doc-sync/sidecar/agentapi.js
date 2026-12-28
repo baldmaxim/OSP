@@ -16,14 +16,12 @@ export function envValue(env, name) {
   return found === undefined ? undefined : env[found]
 }
 
-async function inPath(name, { env, platform, fsp }) {
-  for (const dir of String(envValue(env, 'PATH') ?? '').split(platform === 'win32' ? ';' : ':')) {
-    const clean = dir.replace(/^"|"$/g, '')
-    if (!clean) continue
-    const file = path.join(clean, name)
-    try {
-      if ((await fsp.stat(file)).isFile()) return file
-    } catch { /* в этой папке нет */ }
+const isFile = (file, fsp) => fsp.stat(file).then((st) => st.isFile(), () => false)
+
+async function firstFile(dirs, name, fsp) {
+  for (const dir of dirs) {
+    const file = path.join(dir, name)
+    if (await isFile(file, fsp)) return file
   }
   return null
 }
@@ -41,20 +39,22 @@ export function exeFromBat(text, env) {
   return unknown ? null : expanded
 }
 
-// -> { command, args } или null: agentapi не найден.
-export async function findAgentapi({ env = process.env, platform = process.platform, fsp = fs.promises } = {}) {
-  const exe = await inPath('agentapi.exe', { env, platform, fsp })
+// Сначала exe во всех папках списка, затем .bat.
+async function findIn(dirs, env, fsp) {
+  const exe = await firstFile(dirs, 'agentapi.exe', fsp)
   if (exe) return { command: exe, args: [] }
-  const bat = await inPath('agentapi.bat', { env, platform, fsp })
+  const bat = await firstFile(dirs, 'agentapi.bat', fsp)
   if (!bat) return null
   const target = exeFromBat(await fsp.readFile(bat, 'utf8').catch(() => ''), env)
-  if (!target) return null
-  try {
-    if (!(await fsp.stat(target)).isFile()) return null
-  } catch {
-    return null
-  }
-  return { command: target, args: ['agentapi'] }
+  return target && await isFile(target, fsp) ? { command: target, args: ['agentapi'] } : null
+}
+
+// -> { command, args } или null: agentapi не найден. Ищется в PATH, затем в папке приложения в профиле: в PATH сайдкара её
+// может не быть.
+export async function findAgentapi({ env = process.env, platform = process.platform, fsp = fs.promises } = {}) {
+  const inPath = String(envValue(env, 'PATH') ?? '').split(platform === 'win32' ? ';' : ':').map((dir) => dir.replace(/^"|"$/g, '')).filter(Boolean)
+  const profile = envValue(env, 'USERPROFILE')
+  return await findIn(inPath, env, fsp) ?? (profile ? findIn([path.join(profile, '.gemini', 'antigravity', 'bin')], env, fsp) : null)
 }
 
 export class AgentapiError extends Error {

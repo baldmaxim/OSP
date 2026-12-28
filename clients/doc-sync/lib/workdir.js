@@ -3,10 +3,11 @@
 //
 //   <dir>/alive.json                    пишет сайдкар
 //   <dir>/rules/Правила анализа.md      ставит установка, меняет владелец
-//   <dir>/selfcheck.json                пишет самопроверка; агенту этот файл не открыт на запись
 //   <dir>/jobs/<номер>/job.json         пишет программа
 //   <dir>/jobs/<номер>/dispatch.json    пишет сайдкар
-//   <dir>/jobs/<номер>/output/          создаёт программа, пишет агент
+//   <dir>/output/<номер>/               создаёт программа, пишет агент
+//
+// Агенту открыта на запись только output: задание, правила и отметки о передаче изменить он не может.
 import os from 'node:os'
 import path from 'node:path'
 
@@ -30,17 +31,18 @@ export function defaultAnalysisDir({ env = process.env, platform = process.platf
 
 export function workPaths(dir) {
   const jobs = path.join(dir, 'jobs')
+  const outputs = path.join(dir, 'output')
   const rules = path.join(dir, 'rules')
   return {
     dir,
     jobs,
+    outputs,
     rules,
     rulesFile: path.join(rules, RULES_FILE),
     aliveFile: path.join(dir, 'alive.json'),
-    selfCheckFile: path.join(dir, 'selfcheck.json'),
     job(number) {
       const folder = path.join(jobs, String(number))
-      const output = path.join(folder, 'output')
+      const output = path.join(outputs, String(number))
       return { folder, jobFile: path.join(folder, JOB_FILE), dispatchFile: path.join(folder, DISPATCH_FILE), output, resultFile: path.join(output, RESULT_FILE) }
     },
   }

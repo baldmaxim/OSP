@@ -3,7 +3,8 @@
 //   analysis-setup  («ИИ-анализ.cmd»): создаёт рабочую папку и файл правил (имеющийся не перезаписывает), кладёт
 //                   sidecar.json, ждёт, пока человек включит сайдкар в Antigravity, проводит самопроверку и только после
 //                   «ГОТОВО» включает analysis в config.json. «НЕ ГОТОВО» — анализ выключен.
-//   analysis-check  («ИИ-анализ — проверка.cmd»): только самопроверка, настройки не меняет.
+//   analysis-check  («ИИ-анализ — проверка.cmd»): только самопроверка. Нарушение, доказанное диском или сервером, выключает
+//                   analysis; без достоверного ответа настройка остаётся как была.
 //
 // Настройки самого Antigravity ни одна команда не меняет.
 import path from 'node:path'
@@ -60,6 +61,7 @@ export async function runAnalysisSetup(options, ctx) {
 
   const work = workPaths(dir)
   await ctx.fsp.mkdir(work.jobs, { recursive: true })
+  await ctx.fsp.mkdir(work.outputs, { recursive: true })
   await ctx.fsp.mkdir(work.rules, { recursive: true })
   if (!(await exists(ctx, work.rulesFile))) await ctx.fsp.copyFile(template, work.rulesFile)
   const file = sidecarFile({ env: ctx.env })
@@ -96,9 +98,14 @@ export async function runAnalysisCheck(options, ctx) {
   if (!(await exists(ctx, workPaths(dir).rulesFile))) throw new UserError('«ИИ-анализ» на этом компьютере ещё не настраивали: запустите ИИ-анализ.cmd.')
   const result = await runSelfCheck(ctx, { config, paths, dir })
   report(ctx, result)
-  if (!result.ok && config.analysis.enabled) {
-    ctx.say('')
-    ctx.say('«ИИ-анализ» остаётся включённым. Чтобы выключить его до исправления, запустите ИИ-анализ.cmd: при «НЕ ГОТОВО» он выключит анализ.')
+  if (result.ok) return 0
+  if (!config.analysis.enabled) return 1
+  ctx.say('')
+  if (result.proven) {
+    await setEnabled(ctx, { paths, config, dest: await installedDir(ctx, paths, options), enabled: false })
+    ctx.say('Нарушение подтверждено: «ИИ-анализ» выключен. Устраните причину и запустите ИИ-анализ.cmd.')
+  } else {
+    ctx.say('Настройка не изменена: «ИИ-анализ» остаётся включённым, нарушение не подтверждено. Чтобы выключить его до исправления, запустите ИИ-анализ.cmd: при «НЕ ГОТОВО» он выключит анализ.')
   }
-  return result.ok ? 0 : 1
+  return 1
 }

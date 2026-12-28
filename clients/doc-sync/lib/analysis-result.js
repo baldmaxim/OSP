@@ -92,12 +92,14 @@ function nameProblem(name) {
 
 const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
 
+// Путь сверяется от рабочей папки: ссылкой не должна оказаться ни папка номера, ни вся output.
 async function outputProblem(output, fsp) {
   const st = await fsp.lstat(output).catch(() => null)
   if (!st || !st.isDirectory()) return 'папки output нет или это ссылка'
   const real = await fsp.realpath(output)
-  const parent = await fsp.realpath(path.dirname(output))
-  return samePath(real, path.join(parent, path.basename(output))) ? null : 'папка output ведёт в другое место'
+  const outputs = path.dirname(output)
+  const work = await fsp.realpath(path.dirname(outputs))
+  return samePath(real, path.join(work, path.basename(outputs), path.basename(output))) ? null : 'папка output ведёт в другое место'
 }
 
 // Читает файл из output один раз: { bytes } или { problem }.

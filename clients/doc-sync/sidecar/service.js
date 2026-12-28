@@ -51,8 +51,8 @@ export function createSidecar({ dir, stateDir, log, env = process.env, platform 
     await atomicWriteFile(work.aliveFile, `${JSON.stringify(alive)}\n`, { fsp })
   }
 
-  // Задание из папки, годное к отправке, или null. Папка называется номером заявки; номер 0 — самопроверка, и только если
-  // её jobId записан в selfcheck.json рядом (туда агенту писать нельзя).
+  // Задание из папки, годное к отправке, или null. Папка называется номером заявки; номер 0 — самопроверка установки: писать
+  // в jobs агент не может, такое задание кладёт только программа.
   async function readTask(name) {
     if (!/^(0|[1-9][0-9]{0,14})$/.test(name)) return null
     const number = Number(name)
@@ -61,10 +61,6 @@ export function createSidecar({ dir, stateDir, log, env = process.env, platform 
     if (job?.format !== WORK_FORMAT || !UUID_RE.test(String(job.jobId)) || !UUID_RE.test(String(job.requestId))) return null
     if (job.number !== number || !Number.isInteger(job.attempt) || job.attempt < 1 || job.attempt > 2) return null
     if (!(Date.parse(job.deadlineAt) > now().getTime())) return null
-    if (number === SELFCHECK_NUMBER) {
-      const mark = await readJsonFile(work.selfCheckFile, { fsp }).catch(() => null)
-      if (mark?.jobId !== job.jobId) return null
-    }
     return { job, folders }
   }
 

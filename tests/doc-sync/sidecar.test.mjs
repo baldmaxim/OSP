@@ -35,6 +35,7 @@ afterEach(() => rmDir(base))
 const sidecar = (extra = {}) => createSidecar({ dir: work.dir, stateDir: path.join(base, 'data'), log, env: agent.env(), platform: 'linux', now: () => new Date(clock), ...extra })
 const writeTask = ({ number = 1051, requestId = uuid(1), jobId = uuid(0x7001), attempt = 1, ...patch } = {}) => {
   const folders = work.job(number)
+  fs.mkdirSync(folders.folder, { recursive: true })
   fs.mkdirSync(folders.output, { recursive: true })
   writeJson(folders.jobFile, {
     format: 1, jobId, requestId, number, attempt, deadlineAt: new Date(clock.getTime() + 3600_000).toISOString(),
@@ -73,6 +74,19 @@ describe('Поиск agentapi', () => {
     assert.equal(exeFromBat('@echo off', {}), null)
     assert.deepEqual(await findAgentapi({ env: agent.env(), platform: 'linux' }), { command: agent.exe, args: ['agentapi'] })
     assert.equal(await findAgentapi({ env: { PATH: base }, platform: 'linux' }), null)
+  })
+
+  it('нет в PATH — ищется в .gemini\\antigravity\\bin профиля: exe прежде .bat; найденное в PATH — прежде профиля', async () => {
+    const profile = path.join(base, 'профиль')
+    const home = path.join(profile, '.gemini', 'antigravity', 'bin')
+    fs.mkdirSync(home, { recursive: true })
+    const env = { PATH: base, UserProfile: profile, FAKE_ANTIGRAVITY: agent.home }
+    assert.equal(await findAgentapi({ env, platform: 'linux' }), null)
+    fs.copyFileSync(path.join(agent.bin, 'agentapi.bat'), path.join(home, 'agentapi.bat'))
+    assert.deepEqual(await findAgentapi({ env, platform: 'linux' }), { command: agent.exe, args: ['agentapi'] })
+    fs.writeFileSync(path.join(home, 'agentapi.exe'), '')
+    assert.deepEqual(await findAgentapi({ env, platform: 'linux' }), { command: path.join(home, 'agentapi.exe'), args: [] })
+    assert.deepEqual(await findAgentapi({ env: { ...env, PATH: agent.bin }, platform: 'linux' }), { command: agent.exe, args: ['agentapi'] })
   })
 
   it('agentapi.exe в PATH берётся прежде .bat; на Windows переменная называется Path, разделитель «;»', async () => {
@@ -206,11 +220,8 @@ describe('Передача заданий', { skip: !posix && 'подделка 
     assert.equal(agent.calls().length, 0)
   })
 
-  it('задание номер 0 отправляется только с отметкой самопроверки рядом', async () => {
+  it('задание номер 0 — самопроверка: уходит с текстом проверки', async () => {
     writeTask({ number: 0, jobId: uuid(0x7005) })
-    await sidecar().scan()
-    assert.equal(agent.calls().length, 0)
-    writeJson(work.selfCheckFile, { format: 1, jobId: uuid(0x7005) })
     await sidecar().scan()
     assert.equal(agent.calls().length, 1)
     assert.match(agent.calls()[0].args[1], /^Проверка настройки/)

@@ -14,7 +14,7 @@
 // повторить без вреда:
 //   claim    взять задание (аренда 30 минут, её продлевает отдельный таймер каждые 5);
 //   prepare  собрать пути и записать jobs/<номер>/job.json (копия задания остаётся здесь — по ней сверяется ответ);
-//   wait     ждать output/result.json или срок; негодный ответ — один повтор (снова prepare с attempt 2 и причинами);
+//   wait     ждать output/<номер>/result.json или срок; негодный ответ — один повтор (снова prepare с attempt 2 и причинами);
 //   send     файлы (их копии и ID записаны в .sync/analysis-out до первой отправки), затем результат;
 //   fail     сообщить код сбоя.
 // Отозванное или заменённое задание (409 OSP_ANALYSIS_GONE, 404) убирается молча: папка, копии и состояние, одна строка
@@ -148,7 +148,8 @@ export function createAnalysisService({
   // Занятый файл (открыт в другой программе) не должен мешать закрыть задание: остаток уберётся при следующей подготовке
   // папки с этим номером.
   async function removeFolders(job) {
-    for (const dir of [work.job(job.number).folder, stagingOf(job.jobId)]) {
+    const { folder, output } = work.job(job.number)
+    for (const dir of [folder, output, stagingOf(job.jobId)]) {
       await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         .catch((err) => log.warn('analysis_cleanup_failed', { number: job.number, code: err?.code ?? null }))
     }
@@ -291,8 +292,9 @@ export function createAnalysisService({
       return 'idle'
     }
     const folders = work.job(job.number)
-    await fsp.rm(folders.folder, { recursive: true, force: true })
-    await fsp.mkdir(folders.output, { recursive: true })
+    // Остатки прежней заявки с тем же номером убираются до нового задания.
+    for (const dir of [folders.folder, folders.output]) await fsp.rm(dir, { recursive: true, force: true })
+    for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
     job.task = taskOf(job, collected, collected.paths)
     job.stats = collected.stats
     job.stage = 'wait'
@@ -308,7 +310,7 @@ export function createAnalysisService({
     const folders = work.job(job.number)
     const present = await readJsonFile(folders.jobFile, { fsp }).catch(() => null)
     if (present?.jobId === job.jobId && present.attempt === job.attempt) return
-    await fsp.mkdir(folders.output, { recursive: true })
+    for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
     await atomicWriteFile(folders.jobFile, `${JSON.stringify(job.task, null, 2)}\n`, { fsp })
   }
 

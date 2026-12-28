@@ -47,6 +47,9 @@ describe('Путь запроса', () => {
     assert.equal(job.lawyerComment, 'Проверь сроки')
     assert.equal(Date.parse(job.deadlineAt) - Date.parse(job.createdAt), HOUR)
     assert.equal(job.rulesFile, env.work.rulesFile)
+    assert.equal(job.outputDir, path.join(env.work.dir, 'output', '1'), 'ответ агента — вне папки задания')
+    assert.equal(job.resultFile, path.join(job.outputDir, 'result.json'))
+    assert.ok(fs.statSync(job.outputDir).isDirectory())
     assert.equal(job.files.length, 3)
     for (const file of job.files) {
       assert.ok(path.isAbsolute(file.path) && fs.existsSync(file.path), file.name)
@@ -64,8 +67,17 @@ describe('Путь запроса', () => {
     assert.deepEqual([...done.files.values()].map((f) => f.name), ['Заключение.docx', 'Таблица.md'])
     assert.ok([...done.files.values()][0].bytes.equals(report), 'проверенные байты и есть отправленные')
     assert.equal(fs.existsSync(env.folder().folder), false)
+    assert.equal(fs.existsSync(path.join(env.work.dir, 'output', '1')), false)
     assert.equal(env.state().job, null)
     assert.equal(service.snapshot().lastDone.number, 1)
+  })
+
+  it('остатки прежней заявки с тем же номером убираются до нового задания', async () => {
+    const stale = [path.join(env.work.dir, 'jobs', '1', 'dispatch.json'), path.join(env.work.dir, 'output', '1', 'result.json'), path.join(env.work.dir, 'output', '1', 'старый.txt')]
+    for (const file of stale) writeJson(file, { jobId: 'прежнее' })
+    const { service } = await prepared()
+    assert.equal(await env.drive(service), 'poll')
+    for (const file of stale) assert.equal(fs.existsSync(file), false, file)
   })
 
   it('в файлах задания нет ключа, имени заказавшего и адреса портала', async () => {
@@ -295,6 +307,19 @@ describe('Проверка ответа', () => {
     assert.match(reason, /output/)
   })
 
+  it('вся папка output подменена ссылкой', async () => {
+    const reason = await rejected(() => {
+      const outputs = path.join(env.work.dir, 'output')
+      if (!fs.lstatSync(outputs).isSymbolicLink()) {
+        fs.rmSync(outputs, { recursive: true })
+        fs.symlinkSync(fs.mkdtempSync(path.join(env.base, 'чужая-')), outputs)
+        fs.mkdirSync(env.job().outputDir)
+      }
+      answer(env, { files: { 'отчёт.txt': 'чужое' } })
+    })
+    assert.match(reason, /output/)
+  })
+
   it('ключ внутри docx (в сжатой части)', async () => {
     const bytes = await docxBytes(`${'текст '.repeat(50)}${TEST_KEY}`)
     assert.ok(!bytes.includes(TEST_KEY), 'в самих байтах архива ключа не видно')
@@ -520,7 +545,7 @@ describe('Срок, сбои и отзыв', () => {
   it('папку задания не удаётся убрать (файл занят) — задание всё равно закрывается', async () => {
     const { jobId } = await prepared()
     const fsp = { ...fs.promises, rm: async (target, options) => {
-      if (String(target) === env.folder().folder && fs.existsSync(env.folder().resultFile)) throw Object.assign(new Error('занят'), { code: 'EBUSY' })
+      if (String(target) === env.folder().output && fs.existsSync(env.folder().resultFile)) throw Object.assign(new Error('занят'), { code: 'EBUSY' })
       return fs.promises.rm(target, options)
     } }
     const service = env.service({ fsp })
