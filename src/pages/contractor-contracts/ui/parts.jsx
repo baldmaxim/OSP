@@ -1,0 +1,266 @@
+// Общие части экранов раздела «Договоры»: подписи и итоги, сводка, шаги, окна, блоки файлов. Денег части не считают: суммы
+// приходят из модели (derive, totalsOf, sumTotals), здесь — только то, как они названы.
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { saveAs } from 'file-saver'
+import DocTree from '../../../components/DocTree'
+import { Block as CabinetBlock, IconChevron } from '../../../components/contractor/cabinet-files'
+import { KpSteps } from '../../../components/contractor/KpSteps'
+import { IconCheck, IconChevronDown } from '../../../components/icons/ActionIcons'
+import { useMediaQuery } from '../../../hooks/useMediaQuery'
+import { ActionButton } from '../../../shared/ui/action-button'
+import { Dialog } from '../../../shared/ui/dialog'
+import { amendmentLabel } from '../../../utils/dcRequestContracts'
+import { currencySymbol } from '../../../utils/estimateImport'
+import { money, pct, share } from '../model/format'
+
+export { EmptyBlock, Files } from '../../../components/contractor/cabinet-files'
+
+export const usePhone = () => useMediaQuery('(max-width: 768px)')
+export const Chip = ({ label, cls = '' }) => <span className={`cab-chip ${cls}`}>{label}</span>
+export const DmMark = () => <span className="cab-chip is-accent ccn-dm" title="Давальческий материал СУ-10: в цену договора не входит">ДМ</span>
+export const ChangeMark = ({ text }) => <span className="ccn-changed" title={`Изменено дополнительным соглашением ${text.replace(/^ДС\s*/, '')}`}>{text}</span>
+
+// ── Подписи договора ────────────────────────────────────────────────────────
+
+export const contractNo = (number) => (number ? `№ ${number}` : 'без номера')
+
+export function statusOf(contract, derived) {
+  if (contract.status === 'signing') return { label: 'На подписании', cls: 'is-wait' }
+  if (contract.status === 'paused') return { label: 'Приостановлен', cls: 'is-off' }
+  return derived.finished ? { label: 'Работы выполнены', cls: 'is-accent' } : { label: 'Заключён', cls: 'is-done' }
+}
+
+// ── НДС, валюта, итоги ──────────────────────────────────────────────────────
+
+const VAT_WORDS = { with: 'с НДС', without: 'без НДС' }
+// Ставка 0 — «без НДС» при любом признаке, как в итогах модели.
+export const vatMode = ({ rate, included }) => (included && rate !== 0 ? 'with' : 'without')
+// Режим цен словами; при разных режимах — пусто: он назван у части.
+export const vatWords = (mode) => VAT_WORDS[mode] || ''
+// Заголовок денежного столбца: «Общая стоимость с НДС, ₽».
+export const moneyTitle = (name, mode, currency) => `${name}${vatWords(mode) ? ` ${vatWords(mode)}` : ''}${currency ? `, ${currencySymbol(currency)}` : ''}`
+
+// Главная сумма итогов: в режиме цен, при разных режимах — без НДС. Ей же соответствует totals.done.
+export const mainOf = (totals) => (totals.mode === 'mixed' ? totals.net : totals.own)
+// Подсказка к прочерку вместо суммы.
+export const totalsHint = (totals) => {
+  if (totals.currency == null) return 'Договоры в разных валютах'
+  return totals.unknown.length ? `Не указана ставка НДС: ${totals.unknown.map((n) => contractNo(n)).join(', ')}` : undefined
+}
+
+// Столбцы сводки: материалы, работы, итого и доля предъявленного.
+export function totalSums(totals) {
+  if (!totals) return []
+  const hint = totalsHint(totals)
+  const main = mainOf(totals)
+  return [
+    { key: 'material', label: `Материалы, ${currencySymbol(totals.currency)}`, value: money(totals.materials), title: hint },
+    { key: 'work', label: `Работы, ${currencySymbol(totals.currency)}`, value: money(totals.works), title: hint },
+    { key: 'total', label: moneyTitle('Итого', totals.mode === 'mixed' ? 'without' : totals.mode, totals.currency), value: money(main), title: hint },
+    { key: 'count', label: 'предъявлено', value: pct(totals.done, main), title: `Предъявлено по КС: ${money(totals.done)}` },
+  ]
+}
+
+// Строки подвала таблицы: итог в режиме цен и вторая сумма с НДС (при ставке 0 её нет).
+// → [{ id: 'main' | 'vat', label, value }], value — копейки или null.
+export function footTotals(totals, label = 'ИТОГО') {
+  const vatWithRate = totals.rate == null ? 'НДС' : `НДС ${String(totals.rate).replace('.', ',')}\u00a0%`
+  const vat = totals.unknown.length ? 'НДС: ставка не указана' : null
+  if (totals.mode === 'with') {
+    return [
+      { id: 'main', label: `${label} с НДС`, value: totals.own },
+      { id: 'vat', label: vat ? `Без НДС; ${vat}` : `Без НДС; ${vatWithRate} — ${money(totals.vat)}`, value: totals.net },
+    ]
+  }
+  const main = { id: 'main', label: `${label} без НДС`, value: totals.net }
+  if (totals.rate === 0) return [main]
+  return [main, { id: 'vat', label: vat ? `Всего с НДС; ${vat}` : `Всего с НДС, в том числе ${vatWithRate} — ${money(totals.vat)}`, value: totals.gross }]
+}
+
+// ── «ПДЦ неполная» ──────────────────────────────────────────────────────────
+
+const gapName = (number) => (number == null ? 'основной договор' : amendmentLabel({ contract_number: number }))
+export const gapText = ({ number, reason }) => (reason === 'no-pdc'
+  ? `${gapName(number)} — ПДЦ не загружена`
+  : `${gapName(number)} изменило цену, ПДЦ ещё не обновлена`)
+// «ПДЦ неполная: ДС № 1» — в строке реестра и в смете.
+export const gapShort = (contract) => `ПДЦ неполная: ${[...new Set(contract.gaps.map((g) => gapName(g.number)))].join(', ')}`
+
+export function GapsNote({ contract }) {
+  if (!contract.gaps.length) return null
+  return <p className="ctp-note is-warn ccn-gaps" role="note"><b>ПДЦ неполная:</b> {contract.gaps.map(gapText).join('; ')}.</p>
+}
+
+// ── Доля и сводка ───────────────────────────────────────────────────────────
+
+// Доля со шкалой: заполнено — сплошной полосой, draft — штриховкой (черновики заявок).
+export function Meter({ value, of, draft = 0, title, children }) {
+  const done = Math.max(0, Math.min(100, share(value, of)))
+  return (
+    <span className={`ccn-meter${done >= 99.95 ? ' is-full' : ''}`} title={title}>
+      <span className="ccn-meter-text"><b>{pct(value, of)}</b>{children}</span>
+      <span className="ccn-meter-bar" aria-hidden="true"><i style={{ width: `${done}%` }} />{draft > 0 && <s style={{ width: `${Math.min(100 - done, share(draft, of))}%` }} />}</span>
+    </span>
+  )
+}
+
+const Sums = ({ sums }) => (
+  <span className="bid-sums">
+    {sums.map((s) => <span key={s.label} className={`bid-sum is-${s.key}`} title={s.title}><i>{s.label}</i> <b>{s.value}</b></span>)}
+  </span>
+)
+
+// Полоса сводки — общим деревом документов, как «Объединённый ВОР»: столбцы сумм справа, действия — своей колонкой.
+// sums и items[].sums — [{ key: 'material' | 'work' | 'total' | 'count', label, value, title }]; items — части таблицы
+// [{ key, label, sums } | { key, label, note }]: две и больше — плашки выбирают часть, note — вместо сумм.
+export function SummaryBand({ title, label, count = null, sums, action, actionWidth = '9.5rem', items = [], selected = 'all', onSelect }) {
+  const phone = usePhone()
+  const [open, setOpen] = useState(false)
+  const single = items.length < 2
+  return (
+    <section className={`bid-vs-wrap${phone && !single && !open ? ' is-folded' : ''}`} aria-label={label} style={{ '--doc-tree-act': actionWidth }}>
+      <DocTree
+        dense arrowKeys single={single} label={label} selected={selected} onSelect={onSelect}
+        parent={{ label: title, count: single ? null : count, hint: <Sums sums={sums} />, addonNear: true, action }}
+        items={single ? [{ key: 'one', label: '' }] : items.map((it) => ({
+          key: it.key, label: it.label, title: it.label, meta: it.sums ? <Sums sums={it.sums} /> : <span className="ccn-part-note">{it.note}</span>,
+        }))}
+      />
+      {phone && !single && (
+        <button type="button" className="bid-vs-more" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? 'Свернуть' : `Выбрать часть: ${items.length}`} <IconChevronDown size={14} />
+        </button>
+      )}
+    </section>
+  )
+}
+
+// ── Инструменты, действия, окна ─────────────────────────────────────────────
+
+export const Tools = ({ children }) => <div className="bid-pricing"><div className="bid-tools">{children}</div></div>
+export function FilterChip({ on, onChange, count, tone = 'is-changes', children, title }) {
+  return <label className={`bid-chip ${tone}${on ? ' is-on' : ''}`} title={title}><input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} /> {children} {count != null && <b>{count}</b>}</label>
+}
+export const Saved = ({ text }) => <span className="bid-save" role="status"><IconCheck size={14} />{text}</span>
+export const ToolButton = ({ icon, children, ...rest }) => <button type="button" className="cab-btn ccn-tool" {...rest}>{icon}<span>{children}</span></button>
+
+// Кнопка текущего шага; чего не хватает — в подсказке недоступной кнопки и текстом для диктора.
+export function StepAction({ hint, children, onClick }) {
+  return (
+    <span className="kp-confirm" title={hint || undefined}>
+      <ActionButton onClick={onClick} disabled={!!hint}>{children}</ActionButton>
+      {hint && <small className="kp-left">{hint}</small>}
+    </span>
+  )
+}
+
+export function FilePicker({ accept, multiple = false, label, onFiles, className = 'sh-action-button sh-action-button--accent', children }) {
+  const ref = useRef(null)
+  return (
+    <>
+      <button type="button" className={className} onClick={() => ref.current.click()}>{children}</button>
+      <input ref={ref} type="file" hidden accept={accept} multiple={multiple} aria-label={label}
+        onChange={(e) => { const files = [...e.target.files]; e.target.value = ''; if (files.length) onFiles(files) }} />
+    </>
+  )
+}
+
+// Путь документа: на компьютере строкой, на телефоне — нижней панелью с окном шагов (как «Отправка КП»).
+export function Steps({ label, steps, action }) {
+  const phone = usePhone()
+  const [open, setOpen] = useState(false)
+  if (!phone) return <section className="kp-line" aria-label={label}><KpSteps steps={steps} /></section>
+  const found = steps.findIndex((s) => s.now)
+  const at = found < 0 ? steps.length - 1 : found
+  return (
+    <div className="kp-bar">
+      <button type="button" className="kp-bar-main" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+        <span className="kp-bar-seg" aria-hidden="true">{steps.map((s) => <i key={s.key} className={s.done ? 'is-done' : s.now ? 'is-now' : undefined} />)}</span>
+        <span className="kp-bar-text"><small>Шаг {at + 1} из {steps.length}</small><b>{steps[at].title}</b></span>
+        <span className="kp-bar-up" aria-hidden="true"><IconChevronDown size={16} /></span>
+      </button>
+      {action}
+      {open && <Dialog title={label} className="kp-dialog" sheet dismissOnBackdrop onClose={() => setOpen(false)}><KpSteps steps={steps} column /></Dialog>}
+    </div>
+  )
+}
+// Первый невыполненный шаг — текущий; последний (отправка) выполненным не бывает.
+export const withNow = (steps) => {
+  const at = steps.findIndex((s) => !s.done)
+  return steps.map((s, i) => ({ ...s, now: i === at }))
+}
+
+export function ConfirmDialog({ title, confirm, danger = false, onConfirm, onClose, children }) {
+  return (
+    <Dialog title={title} className="kp-dialog" sheet onClose={onClose}
+      footer={<><button type="button" className="cab-btn" onClick={onClose}>Отмена</button><button type="button" data-autofocus className={`cab-btn ${danger ? 'ccn-danger' : 'cab-btn-primary'}`} onClick={onConfirm}>{confirm}</button></>}>
+      {children}
+    </Dialog>
+  )
+}
+
+// Заголовок документа внутри вкладки: возврат к списку, название, состояние, действия справа.
+export function DocHead({ back, backLabel, title, chip, note, children }) {
+  return (
+    <div className="ccn-dochead">
+      <Link className="ccn-back" to={back}><IconChevron size={14} />{backLabel}</Link>
+      <h2>{title}</h2>
+      {chip}
+      {note && <span className="ccn-note">{note}</span>}
+      {children && <span className="ccn-dochead-acts">{children}</span>}
+    </div>
+  )
+}
+
+// ── Файлы и ошибки ──────────────────────────────────────────────────────────
+
+// Сворачиваемый блок «Тендерного пакета»; свёрнутые запоминаются в браузере.
+export function Block({ id, title, count, children }) {
+  const key = `contractor-contracts:closed:${id}`
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem(key) !== '1' } catch { return true } })
+  const toggle = (next) => {
+    setOpen(next)
+    try { if (next) localStorage.removeItem(key); else localStorage.setItem(key, '1') } catch { /* память браузера недоступна */ }
+  }
+  return <CabinetBlock name={id} title={title} count={count} open={open} onToggle={toggle}>{children}</CabinetBlock>
+}
+
+// Приложенный к черновику файл (AttachedFile хранилища) → строка списка Files; скачивается тот же File.
+export const asFileRow = (item, onRemove) => ({ id: item.id, file_name: item.name, file: item.file, onRemove })
+export const saveFileRow = (row) => saveAs(row.file, row.file_name)
+
+export function LoadError({ text, onRetry }) {
+  return (
+    <div className="ccn-load-error" role="alert">
+      <p>{text}</p>
+      <button type="button" className="cab-btn" onClick={onRetry}>Повторить</button>
+    </div>
+  )
+}
+
+// Выгрузки возвращают обещание: → [run(task), сообщение об отказе или null].
+export function useExport() {
+  const [error, setError] = useState('')
+  const run = useCallback(async (task) => {
+    setError('')
+    try { await task() } catch (e) {
+      console.error('Договоры: выгрузка', e)
+      setError(e?.message || String(e))
+    }
+  }, [])
+  return [run, error ? <p className="ctp-note is-warn" role="alert">Не удалось скачать файл: {error}</p> : null]
+}
+
+// Раскрытие строк дерева: уровень по умолчанию и то, что открыли или закрыли руками. Объект меняется только вместе с ручным
+// выбором (и reset) — по нему можно запоминать построенные строки.
+export function useFolds(openByDefault) {
+  const [own, setOwn] = useState({})
+  const fallback = useRef(openByDefault)
+  fallback.current = openByDefault
+  return useMemo(() => ({
+    isOpen: (key) => own[key] ?? fallback.current(key),
+    toggle: (key) => setOwn((prev) => ({ ...prev, [key]: !(prev[key] ?? fallback.current(key)) })),
+    reset: () => setOwn({}),
+  }), [own])
+}
