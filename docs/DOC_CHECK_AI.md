@@ -152,8 +152,11 @@ alive.json                         пишет сайдкар
 rules\Правила анализа.md           ставит установка, меняет владелец
 jobs\<номер заявки>\job.json       пишет программа
 jobs\<номер заявки>\dispatch.json  пишет сайдкар
-jobs\<номер заявки>\output\        создаёт программа, пишет агент
+output\<номер заявки>\             создаёт программа, пишет агент
 ```
+
+Агенту открыты на чтение архив, `rules` и `jobs`, на запись — только `output`. Поэтому указание, спрятанное в документе подрядчика, не может подменить
+задание, правила или отметки программы и сайдкара. Номер 0 — самопроверка установки, у заявок номера начинаются с единицы.
 
 **`alive.json`** — раз в 30 секунд; старше 2 минут или `agentapi: false` — сайдкар не готов, новые задания не берутся.
 
@@ -173,8 +176,8 @@ jobs\<номер заявки>\output\        создаёт программа,
   "createdAt": "2027-01-11T09:00:00.000Z",
   "deadlineAt": "2027-01-11T10:00:00.000Z",
   "rulesFile": "C:\\Users\\…\\osp-ai-analysis\\rules\\Правила анализа.md",
-  "outputDir": "C:\\Users\\…\\osp-ai-analysis\\jobs\\1051\\output",
-  "resultFile": "C:\\Users\\…\\osp-ai-analysis\\jobs\\1051\\output\\result.json",
+  "outputDir": "C:\\Users\\…\\osp-ai-analysis\\output\\1051",
+  "resultFile": "C:\\Users\\…\\osp-ai-analysis\\output\\1051\\result.json",
   "requestDir": "D:\\…\\ID 1051 — ДС",
   "cardFile": "D:\\…",
   "discussionFile": "D:\\…",
@@ -198,13 +201,13 @@ jobs\<номер заявки>\output\        создаёт программа,
 { "format": 1, "jobId": "…", "attempt": 1, "state": "sent", "at": "…", "error": null }
 ```
 
-**`output\result.json`** — пишет агент: сначала `result.json.tmp`, затем переименование.
+**`output\<номер заявки>\result.json`** — пишет агент: сначала `result.json.tmp`, затем переименование; если переименовать нечем — сразу целиком.
 
 ```json
 { "format": 1, "jobId": "…", "verdict": "Текст вердикта", "files": ["Отчёт.docx"], "documentIds": ["…"] }
 ```
 
-- `files` — имена файлов, лежащих прямо в `output`; `documentIds` — ID из `job.json` → `files[].id`. Оба списка могут быть пустыми или отсутствовать, вместе
+- `files` — имена файлов, лежащих прямо в папке ответа (`outputDir`); `documentIds` — ID из `job.json` → `files[].id`. Оба списка могут быть пустыми или отсутствовать, вместе
   до 20. Незнакомые поля не мешают.
 - Негодный ответ — один повтор в том же диалоге, затем сбой `invalid_result`.
 
