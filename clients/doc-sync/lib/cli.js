@@ -8,6 +8,7 @@
 //   status      состояние по status.json и очереди ИИ (status-command.js); код 3 — опрос остановлен (ключ не принят)
 //   install, set-key, restart, check, uninstall   установка на Windows, смена ключа, перезапуск задачи, проверка, удаление
 //               (lib/wincmd.js)
+//   analysis-setup, analysis-check   включение и проверка «ИИ-анализа» (lib/analysis-setup.js)
 //
 // Переменная OSP_DOC_SYNC_HOME переопределяет папку данных (по умолчанию %LOCALAPPDATA%\osp-doc-sync).
 // Ключ API в аргументах командной строки не принимается и не печатается.
@@ -36,6 +37,8 @@ const HELP = `osp-doc-sync ${VERSION} — выгрузка заявок на п�
   restart     остановить программу и запустить задачу снова (после правки proxy в настройках)
   install     установить программу и зарегистрировать задачу (--root, --dir, --api-base, --proxy, --proxy-from-env, --key-stdin)
   uninstall   удалить задачу и программу (--dir, --yes — удалить и настройки с ключом)
+  analysis-setup  включить «ИИ-анализ»: рабочая папка, сайдкар Antigravity, самопроверка
+  analysis-check  только самопроверка «ИИ-анализа»
 
 Папка данных: %LOCALAPPDATA%\\osp-doc-sync или OSP_DOC_SYNC_HOME.
 Коды выхода: 0 готово; 1 ошибка; 2 неверная команда; 3 опрос остановлен (ключ не принят); 4 уже запущена другая копия.

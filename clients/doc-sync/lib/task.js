@@ -58,6 +58,18 @@ export function renderTaskXml(template, values) {
   return out
 }
 
+// Запускает ли задача эту программу: одно действие — powershell, и в нём app\bin\doc-sync.js … run. Текст — вывод
+// `schtasks /Query /XML`; нули убираются на случай UTF-16. Всё остальное, в том числе непрочитанное, — чужая обёртка.
+export function ownsTaskXml(xml) {
+  const text = String(xml).replaceAll('\0', '')
+  const actions = /<Actions\b[^>]*>([\s\S]*?)<\/Actions>/.exec(text)?.[1] ?? ''
+  const exec = /^\s*<Exec>([\s\S]*)<\/Exec>\s*$/.exec(actions)?.[1]
+  if (!exec || exec.includes('<Exec>')) return false
+  const command = /<Command>([^<]*)<\/Command>/.exec(exec)?.[1].trim() ?? ''
+  const args = /<Arguments>([^<]*)<\/Arguments>/.exec(exec)?.[1] ?? ''
+  return /powershell(\.exe)?$/i.test(command) && /app[\\/]bin[\\/]doc-sync\.js(?:'|&apos;|&#39;)?\s+run\b/i.test(args)
+}
+
 // UTF-16 LE с меткой порядка байтов (FF FE): в таком виде schtasks читает XML, объявленный как encoding="UTF-16".
 export const encodeTaskFile = (xml) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(String(xml).replace(/\r?\n/g, '\r\n'), 'utf16le')])
 

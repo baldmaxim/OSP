@@ -15,6 +15,12 @@
 // Папка установки помечена файлом osp-doc-sync.install: непустую папку без метки установщик не берёт, а удаление трогает
 // только известные ему имена внутри помеченной папки.
 //
+// Чужая обёртка: если задача «ОСП — выгрузка заявок» запускает не эту программу (или прочитать её действие не удалось),
+// установщик не пересоздаёт и не меняет задачу: останавливает, обновляет программу и запускает ту же задачу снова.
+//
+// «ИИ-анализ» (analysis-setup.js): сайдкар работает тем же node.exe, поэтому занятый node.exe не перезаписывается, а
+// отодвигается в сторону; uninstall убирает и sidecar.json, если тот запускает эту копию программы.
+//
 // Параметры (для автоматической установки и тестов): install --root <папка архива> --dir <папка установки>
 // --api-base <адрес> --proxy <адрес> --proxy-from-env --key-stdin; set-key --key-stdin; uninstall --dir <папка> --yes.
 // Ключ — только с клавиатуры (скрытый ввод) или из stdin; в аргументах командной строки его нет ни у этой программы,
@@ -25,7 +31,8 @@ import path from 'node:path'
 import { DEFAULT_ROOT, ConfigError, defaultConfig, loadConfig, resolvePaths, validateConfig } from './config.js'
 import { createLogger } from './log.js'
 import { normalizeKey } from './secret.js'
-import { encodeTaskFile, readTaskTemplate, renderTaskXml, taskArguments, taskScript, unsafePathProblem } from './task.js'
+import { sidecarFile } from './sidecar-config.js'
+import { encodeTaskFile, ownsTaskXml, readTaskTemplate, renderTaskXml, taskArguments, taskScript, unsafePathProblem } from './task.js'
 import { CorruptFileError, atomicWriteFile, readJsonFile } from './util.js'
 import { VERSION } from './version.js'
 import { cmdPath, isInteractive, oneLine, powerShellExe, readFirstLine } from './windows.js'
@@ -37,7 +44,8 @@ const MAX_KEY_ATTEMPTS = 3
 const INSTALL_MARKER = 'install.json'
 // Метка папки установки: установщик ставит и удаляет только то, что создал сам.
 export const LABEL_FILE = 'osp-doc-sync.install'
-export const LAUNCHERS = ['Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd']
+export const LAUNCHERS = ['Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd', 'ИИ-анализ.cmd', 'ИИ-анализ — проверка.cmd']
+const OLD_NODE_PREFIX = 'node.exe.old-'
 const APP_NAME = 'osp-doc-sync'
 const YES_RE = /^(д|да|y|yes)$/i
 
@@ -119,23 +127,32 @@ async function registerTask(ctx, { dest, paths, source }) {
   }
 }
 
-// Возвращает задачу в работу: после отключения для остановки её нужно включить (/Create /F включает сам).
-async function resumeTask(ctx) {
-  await ctx.scheduler.enable().catch(() => {})
+// Чья задача: 'none' — её нет, 'ours' — запускает эту программу, 'foreign' — чужая обёртка или действие не прочитано.
+async function taskKind(ctx) {
+  if (!(await ctx.scheduler.query()).exists) return 'none'
+  const described = await ctx.scheduler.xml().catch(() => null)
+  return described?.code === 0 && ownsTaskXml(described.stdout) ? 'ours' : 'foreign'
+}
+
+// Возвращает задачу в работу: после отключения для остановки её нужно включить (/Create /F включает сам). Чужую задачу
+// не отключали — её только запускают.
+async function resumeTask(ctx, { foreign = false } = {}) {
+  if (!foreign) await ctx.scheduler.enable().catch(() => {})
   return ctx.scheduler.run().catch((err) => ({ code: 1, stdout: '', stderr: err.message }))
 }
 
 // Останавливает программу. Задача сначала отключается — иначе её повтор каждые 15 минут может поднять программу посреди
-// замены файлов, — затем /End и остановка по каналу замка (stopProgram). Не вышло — задача возвращается в работу.
-async function stopTask(ctx, roots, taskExists, { expectedExe, statusFile }) {
+// замены файлов, — затем /End и остановка по каналу замка (stopProgram). Не вышло — задача возвращается в работу. Чужая
+// задача не отключается: только /End.
+async function stopTask(ctx, roots, taskExists, { expectedExe, statusFile, foreign = false }) {
   if (taskExists) {
-    await ctx.scheduler.disable()
+    if (!foreign) await ctx.scheduler.disable()
     await ctx.scheduler.end() // «не запущена» — обычный ненулевой код, не ошибка
   }
   try {
     await stopProgram(ctx, { roots, expectedExe, statusFile })
   } catch (err) {
-    if (taskExists) await resumeTask(ctx)
+    if (taskExists) await resumeTask(ctx, { foreign })
     throw err
   }
 }
@@ -160,13 +177,33 @@ async function copyProgram(ctx, { source, dest }) {
     throw err
   }
   await fsp.rm(backup, { recursive: true, force: true }).catch(() => {})
-  const nodeNew = path.join(dest, 'node.exe.new')
-  await fsp.copyFile(path.join(source.rootDir, 'node.exe'), nodeNew)
-  await withRetry(ctx, () => fsp.rename(nodeNew, path.join(dest, 'node.exe')))
+  await copyNode(ctx, { source, dest })
   for (const name of LAUNCHERS) {
     if (await exists(ctx, path.join(source.rootDir, name))) await withRetry(ctx, () => fsp.copyFile(path.join(source.rootDir, name), path.join(dest, name)))
   }
   return true
+}
+
+// node.exe может выполняться сайдкаром Antigravity: тот же файл не заменяется вовсе, а новый ставится на место
+// переименованного прежнего (выполняющийся exe Windows переименовать даёт, перезаписать — нет). Отодвинутые копии
+// убираются, когда освободятся.
+async function copyNode(ctx, { source, dest }) {
+  const { fsp } = ctx
+  const from = path.join(source.rootDir, 'node.exe')
+  const to = path.join(dest, 'node.exe')
+  await dropOldNode(ctx, dest)
+  const installed = await fsp.readFile(to).catch(() => null)
+  if (installed && installed.equals(await fsp.readFile(from))) return
+  const nodeNew = path.join(dest, 'node.exe.new')
+  await fsp.copyFile(from, nodeNew)
+  if (installed) await withRetry(ctx, () => fsp.rename(to, path.join(dest, `${OLD_NODE_PREFIX}${ctx.now().getTime()}`)))
+  await withRetry(ctx, () => fsp.rename(nodeNew, to))
+  await dropOldNode(ctx, dest)
+}
+
+async function dropOldNode(ctx, dest) {
+  const names = await ctx.fsp.readdir(dest).catch(() => [])
+  for (const name of names.filter((n) => n.startsWith(OLD_NODE_PREFIX))) await ctx.fsp.rm(path.join(dest, name), { force: true }).catch(() => {})
 }
 
 // Метка пишется после копирования: она подтверждает, что папку создал установщик.
@@ -310,13 +347,14 @@ export async function runInstall(options, ctx) {
   }
 
   // Остановка прежней задачи — только после всех проверок: при отказе всё продолжает работать.
-  const task = await ctx.scheduler.query()
-  const stopOptions = { expectedExe: path.join(previousDir ?? dest, 'node.exe'), statusFile: paths.statusFile }
+  const kind = await taskKind(ctx)
+  const foreign = kind === 'foreign'
+  const stopOptions = { expectedExe: path.join(previousDir ?? dest, 'node.exe'), statusFile: paths.statusFile, foreign }
   let stopped = false
   try {
     ctx.say('Останавливаю прежнюю задачу, если она запущена…')
-    await stopTask(ctx, [existing?.root, config.root], task.exists, stopOptions)
-    stopped = task.exists
+    await stopTask(ctx, [existing?.root, config.root], kind !== 'none', stopOptions)
+    stopped = kind !== 'none'
     ctx.say(`Копирую программу в «${dest}»…`)
     const copied = await copyProgram(ctx, { source: ctx.source, dest })
     if (!copied) ctx.say('Запуск идёт из папки установки: копирование не нужно.')
@@ -325,10 +363,10 @@ export async function runInstall(options, ctx) {
     await ctx.fsp.mkdir(paths.dataDir, { recursive: true })
     await atomicWriteFile(paths.configFile, `${JSON.stringify(config, null, 2)}\n`, { fsp: ctx.fsp })
     await atomicWriteFile(path.join(paths.dataDir, INSTALL_MARKER), `${JSON.stringify({ installDir: dest, version: VERSION, installedAt: ctx.now().toISOString() }, null, 2)}\n`, { fsp: ctx.fsp })
-    await registerTask(ctx, { dest, paths, source: ctx.source })
+    if (!foreign) await registerTask(ctx, { dest, paths, source: ctx.source })
   } catch (err) {
     // Прежняя задача была запущена, а обновление сорвалось — пробуем вернуть её в работу.
-    if (stopped) await resumeTask(ctx)
+    if (stopped) await resumeTask(ctx, { foreign })
     throw err
   }
   // Папка установки сменилась (--dir): прежняя копия удаляется по тем же правилам, что и при uninstall.
@@ -348,23 +386,32 @@ export async function runInstall(options, ctx) {
   ctx.say(`  Журнал:     ${paths.logDir}`)
   ctx.say(`  Архив:      ${config.root}`)
   ctx.say(`  Ключ:       ${describeKey(info)}`)
+  if (foreign) {
+    ctx.say(`  Задача:     «${ctx.scheduler.name}» запускает не эту программу (чужая обёртка): установщик её не пересоздавал и не менял — остановил на время обновления и запустил снова.`)
+    ctx.say('              Если обёртка больше не нужна, удалите задачу в Планировщике и запустите Установить.cmd ещё раз.')
+  }
+  if (await exists(ctx, sidecarFile({ env: ctx.env }))) ctx.say('  Сайдкар «ИИ-анализа» возьмёт новую версию после перезапуска Antigravity.')
+  if (started.code !== 0 && foreign) {
+    ctx.say(`Задача «${ctx.scheduler.name}» сразу не запустилась (${resultText(started)}). Проверьте её в Планировщике задач.`)
+    return 1
+  }
   if (started.code !== 0) {
     ctx.say(`Задача «${ctx.scheduler.name}» создана, но сразу не запустилась (${resultText(started)}). Она стартует при следующем входе в систему; проверить состояние можно через Проверка.cmd.`)
     return 1
   }
-  ctx.say(`  Задача:     «${ctx.scheduler.name}» запущена${update ? '' : '; начинается первая полная выгрузка (может идти несколько часов)'}.`)
+  if (!foreign) ctx.say(`  Задача:     «${ctx.scheduler.name}» запущена${update ? '' : '; начинается первая полная выгрузка (может идти несколько часов)'}.`)
   ctx.say('Ход выгрузки — Состояние.cmd; проверка связи — Проверка.cmd. Названия папок объектов: команда objects и поле objectFolders в config.json.')
   return 0
 }
 
 // ── Общее для set-key, restart и uninstall ───────────────────────────────────────────────────────────────────────
 // Папка установленной программы: параметр --dir, иначе запомненная меткой в папке данных, иначе стандартная.
-async function installedDir(ctx, paths, options) {
+export async function installedDir(ctx, paths, options) {
   const marker = await readJsonFile(path.join(paths.dataDir, INSTALL_MARKER), { fsp: ctx.fsp }).catch(() => null)
   return path.resolve(options.dir ?? marker?.installDir ?? defaultInstallDir(ctx.env))
 }
 
-async function loadInstalledConfig(ctx) {
+export async function loadInstalledConfig(ctx) {
   try {
     return await loadConfig({ env: ctx.env })
   } catch (err) {
@@ -373,12 +420,14 @@ async function loadInstalledConfig(ctx) {
   }
 }
 
-// Перезапуск задачи с остановкой по всем ступеням. Возвращает true — задача запущена, false — задачи нет.
-async function restartTask(ctx, { root, paths, dir }) {
-  const task = await ctx.scheduler.query()
-  if (!task.exists) return false
-  await stopTask(ctx, [root], true, { expectedExe: path.join(dir, 'node.exe'), statusFile: paths.statusFile })
-  await ctx.scheduler.enable()
+// Перезапуск задачи с остановкой по всем ступеням. Возвращает true — задача запущена, false — задачи нет. Чужую задачу
+// не отключает и не включает.
+export async function restartTask(ctx, { root, paths, dir }) {
+  const kind = await taskKind(ctx)
+  if (kind === 'none') return false
+  const foreign = kind === 'foreign'
+  await stopTask(ctx, [root], true, { expectedExe: path.join(dir, 'node.exe'), statusFile: paths.statusFile, foreign })
+  if (!foreign) await ctx.scheduler.enable()
   const started = await ctx.scheduler.run()
   if (started.code !== 0) throw new UserError(`Задача не запустилась: ${resultText(started)}. Она стартует при следующем входе в систему.`)
   return true
@@ -445,7 +494,8 @@ async function removeProgram(ctx, dest) {
   for (const name of ['app', 'app.new', 'app.old']) {
     if (await exists(ctx, path.join(dest, name)) && await isOurApp(ctx, path.join(dest, name))) await drop(name, { recursive: true })
   }
-  for (const name of ['node.exe', 'node.exe.new', ...LAUNCHERS]) await drop(name)
+  const old = (await fsp.readdir(dest).catch(() => [])).filter((n) => n.startsWith(OLD_NODE_PREFIX))
+  for (const name of ['node.exe', 'node.exe.new', ...old, ...LAUNCHERS]) await drop(name)
   if (!left.length) {
     await drop(LABEL_FILE)
     await fsp.rmdir(dest).catch(() => {})
@@ -464,6 +514,16 @@ function scheduleLeftovers(ctx, dest, left) {
   const line = leftoversCommand({ pid: ctx.deps.pid ?? process.pid, left, dest })
   const child = ctx.spawn(cmdPath(ctx.env), ['/d', '/c', line], { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true })
   child.unref?.()
+}
+
+// sidecar.json убирается, только если запускает node.exe из этой папки: чужой или чужой копии не трогаем.
+async function removeSidecarConfig(ctx, dest) {
+  const file = sidecarFile({ env: ctx.env })
+  const config = await readJsonFile(file, { fsp: ctx.fsp }).catch(() => null)
+  if (typeof config?.command !== 'string' || !samePath(path.dirname(config.command), dest)) return
+  await ctx.fsp.rm(file, { force: true })
+  await ctx.fsp.rmdir(path.dirname(file)).catch(() => {})
+  ctx.say('Описание сайдкара «ИИ-анализ» удалено из настроек Antigravity (перезапустите приложение).')
 }
 
 export async function runUninstall(options, ctx) {
@@ -505,6 +565,8 @@ export async function runUninstall(options, ctx) {
     ctx.say(`Настройки, ключ и журнал оставлены: ${paths.dataDir}. Чтобы удалить и их, запустите uninstall с параметром --yes.`)
   }
   ctx.say(`Архив${root ? ` «${root}»` : ''} и буфер .sync не тронуты.`)
+
+  await removeSidecarConfig(ctx, dest)
 
   // Программа — последней: занятый node.exe убирает помощник, который запускается самым последним.
   const program = await removeProgram(ctx, dest)

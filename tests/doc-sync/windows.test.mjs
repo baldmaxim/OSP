@@ -169,7 +169,7 @@ describe('Установка на Windows', () => {
     assert.equal(result.code, 0, result.err + result.out)
     assert.match(result.out, /Обновление программы/)
     assert.ok(sleeps >= 2, 'установщик ждал освобождения замка')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'], 'отключить → остановить → заменить (Create включает) → запустить')
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Run'], 'отключить → остановить → заменить (Create включает) → запустить')
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
     assert.ok(!fs.existsSync(path.join(world.installDir, 'app', 'lib', 'old-only.js')))
     assert.equal(fs.readFileSync(path.join(world.installDir, 'node.exe'), 'utf8'), 'MZ node версии 2')
@@ -270,7 +270,7 @@ describe('Установка на Windows', () => {
       result = await runCli(world, ['install'])
       assert.equal(result.code, 1)
       assert.match(result.err, /Программа не остановилась: архив/)
-      assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+      assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
       assert.ok(world.system.state.enabled && world.system.state.running)
       assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
     } finally {
@@ -288,7 +288,7 @@ describe('Установка на Windows', () => {
     result = await runCli(world, ['install'])
     assert.equal(result.code, 1)
     assert.match(result.err, /Планировщик задач не принял задачу: ОШИБКА: Отказано в доступе/)
-    assert.deepEqual(failing.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Change/ENABLE', 'Run'], 'прежняя задача включена и запущена снова')
+    assert.deepEqual(failing.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Change/ENABLE', 'Run'], 'прежняя задача включена и запущена снова')
     assert.ok(failing.state.enabled && failing.state.running)
   })
 
@@ -515,7 +515,7 @@ describe('Смена ключа', () => {
     assert.match(result.out, /отозвать прежний ключ на портале/)
     assert.notDeepEqual(fs.readFileSync(world.keyFile), before)
     assert.equal(fs.readFileSync(world.configFile, 'utf8'), config)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     assert.ok(world.system.state.running && world.system.state.enabled)
     // Сохранённый ключ читается обратно (проверка через настоящее хранилище с подменой PowerShell).
     const check = await runCli(world, ['check'])
@@ -1017,6 +1017,7 @@ describe('Файлы запуска .cmd', () => {
   const dir = path.join(CLIENT_DIR, 'windows')
   const expected = {
     'Установить.cmd': 'install', 'Состояние.cmd': 'status', 'Сменить ключ.cmd': 'set-key', 'Проверка.cmd': 'check',
+    'ИИ-анализ.cmd': 'analysis-setup', 'ИИ-анализ — проверка.cmd': 'analysis-check',
   }
 
   it('состав, ASCII-содержимое, CRLF, кодовая страница 65001, запуск node.exe рядом с app, pause', () => {
@@ -1119,7 +1120,7 @@ describe('Остановка программы: канал замка и зап
     assert.equal(holders[0].stops, 1, 'команда stop получена ровно один раз')
     assert.match(result.out, /посылаю ей команду остановки/)
     assert.deepEqual(world.system.state.killed, [])
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Run'])
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
   })
 
@@ -1154,7 +1155,7 @@ describe('Остановка программы: канал замка и зап
     assert.match(result.out, /Процесс 4242 не похож на программу выгрузки/)
     assert.match(result.err, /Программа не остановилась/)
     assert.deepEqual(world.system.state.killed, [])
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
   })
 
@@ -1185,7 +1186,7 @@ describe('Остановка программы: канал замка и зап
     assert.match(result.err, /Новый ключ уже сохранён, но программу перезапустить не удалось/)
     assert.match(result.err, /Прежний ключ на портале пока не отзывайте/)
     assert.notDeepEqual(fs.readFileSync(world.keyFile), before, 'ключ действительно сохранён')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
   })
 
   it('set-key через канал: задача отключена, остановлена по stop, включена и запущена', async () => {
@@ -1193,7 +1194,7 @@ describe('Остановка программы: канал замка и зап
     const result = await runCli(world, ['set-key', '--key-stdin'], { stdinText: `${NEW_KEY}\n`, deps: { sleep: realSleep } })
     assert.equal(result.code, 0, result.err)
     assert.equal(holders[0].stops, 1)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
   })
 
   it('uninstall через канал: программа остановлена командой stop до удаления задачи и файлов', async () => {
@@ -1211,7 +1212,7 @@ describe('Остановка программы: канал замка и зап
     assert.equal(result.code, 0, result.err)
     assert.match(result.out, /Задача перезапущена: настройки \(в том числе proxy\) прочитаны заново/)
     assert.equal(holders[0].stops, 1)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     world.system.state.exists = false
     const none = await runCli(world, ['restart'], { deps: { sleep: realSleep } })
     assert.equal(none.code, 1)
