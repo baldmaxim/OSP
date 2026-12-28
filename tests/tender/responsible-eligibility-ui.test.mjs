@@ -277,6 +277,8 @@ describe('Ответственные на стенде: /admin и /dc-requests',
       window.__fakeTouch('dc_requests')
       window.__navigate('/stand/none')
     }, [sto, swapped])
+    // Переход не мгновенный: пока прежняя таблица в документе, ожидание ниже нашло бы её, а не смонтированную заново.
+    await page.locator('.dcr-table').waitFor({ state: 'detached', timeout: 60000 })
     await page.evaluate(() => window.__navigate('/dc-requests'))
     await page.locator('.dcr-table td.ui-rownum').first().waitFor({ timeout: 60000 })
   }
