@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 // (App.css); без обвязки приложения — окно; у страницы с закреплённой шапкой — свой блок (ownBox — его селектор
 // внутри корня, например таблица «Заявок на ДС»), если он и правда прокручивается. Возвращает ref для корня страницы.
 // Человек успел прокрутить сам, пока грузилось, — положение не возвращаем.
+// paused — страница показывает другое (доска вместо реестра): положение не пишется, а при снятии паузы возвращается заново.
 const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '])
 
 function readTop(key) {
@@ -24,11 +25,19 @@ function scrollBoxOf(root, ownBox) {
   return root?.closest('.main-content') || null
 }
 
-export default function useScrollMemory(key, ready, ownBox = null) {
+export default function useScrollMemory(key, ready, ownBox = null, paused = false) {
   const rootRef = useRef(null)
   const [savedTop] = useState(() => readTop(key))
   // Положение, которое ещё предстоит вернуть (null — нечего или уже вернули).
   const pendingRef = useRef(savedTop)
+  const pausedRef = useRef(paused)
+
+  // До возврата положения ниже: снятая пауза снова ставит сохранённое в очередь.
+  useLayoutEffect(() => {
+    if (paused === pausedRef.current) return
+    pausedRef.current = paused
+    if (!paused) pendingRef.current = readTop(key)
+  }, [paused, key])
 
   useEffect(() => {
     const root = rootRef.current
@@ -43,7 +52,7 @@ export default function useScrollMemory(key, ready, ownBox = null) {
     // Страницу уже убрали (переход в другой раздел) — .main-content прокручивает чужое содержимое.
     const save = () => {
       timer = null
-      if (pendingRef.current == null && root.isConnected) writeTop(key, currentTop())
+      if (pendingRef.current == null && !pausedRef.current && root.isConnected) writeTop(key, currentTop())
     }
     const onScroll = () => { if (!timer) timer = setTimeout(save, 150) }
     const cancel = () => { pendingRef.current = null }
@@ -70,13 +79,13 @@ export default function useScrollMemory(key, ready, ownBox = null) {
 
   // До отрисовки — без мелькания верха страницы.
   useLayoutEffect(() => {
-    if (!ready || pendingRef.current == null) return
+    if (paused || !ready || pendingRef.current == null) return
     const top = pendingRef.current
     pendingRef.current = null
     const box = scrollBoxOf(rootRef.current, ownBox)
     if (box) box.scrollTop = top
     else window.scrollTo(0, top)
-  }, [ready, ownBox])
+  }, [ready, ownBox, paused])
 
   return rootRef
 }

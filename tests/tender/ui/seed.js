@@ -11,6 +11,12 @@ import './doc-check-md-fake.js'
 // «ИИ-анализ» заявки ДП/ДС (/api/doc-check-ai/*): подменяет fetch только при ?docCheckAi=… (см. doc-check-ai-fake.js).
 import './doc-check-ai-fake.js'
 const params = new URLSearchParams(window.location.search)
+// «Заявки на ДС» открываются доской; без ?dcBoard=1 в пустом хранилище — «Реестр», как проверяют прежние тесты реестра.
+if (params.get('dcBoard') !== '1') {
+  try {
+    if (!localStorage.getItem('dcRequests:view')) localStorage.setItem('dcRequests:view', '"list"')
+  } catch { /* приватный режим */ }
+}
 const ITEMS = Number(params.get('items') || 5000)
 const CPS = Number(params.get('cps') || 10)
 const DOCS = ['Корпус 1', 'Корпус 2', 'Паркинг']
@@ -1207,6 +1213,55 @@ if (params.get('dcStats') === '1') {
   window.__fakeDb.dc_request_audit_log = [
     { id: 'al-1', dc_request_id: 'd4', event_type: 'status_changed', new_value: 'completed', changed_at: iso(-2) },
   ]
+  // ?dcDone=N — ещё N завершённых заявок (доска показывает первые 20); «done1» — самая новая из них.
+  for (let i = 1; i <= Number(params.get('dcDone') || 0); i++) {
+    window.__fakeDb.dc_requests.push(base(`done${i}`, {
+      status: 'completed', check_status: 'matches', checked_at: iso(-60), created_at: new Date(Date.now() - (50 + i / 100) * 24 * 3600 * 1000).toISOString(),
+    }))
+  }
+  // ?dcSto=1 — колонки «Статуса СТО» (миграция 20270311): у всех «Не начато».
+  if (params.get('dcSto') === '1') {
+    for (const r of window.__fakeDb.dc_requests) Object.assign(r, { sto_status: 'not_started', sto_user_id: null, sto_name: null })
+  }
+  // ?dcOrder=1 — колонки места на доске (миграция 20270423) и триггер базы: статус сменили, а места в записи нет (или прислали прежнее) —
+  // наверх новой колонки по часам «сервера»; ?dcClock=<секунды> сдвигает их относительно браузера. Триггер ОКС выше — в цепочке.
+  if (params.get('dcOrder') === '1') {
+    const ORDER = { status: 'board_order_stage', sto_status: 'board_order_sto', submission_check: 'board_order_oks' }
+    for (const r of window.__fakeDb.dc_requests) for (const column of Object.values(ORDER)) r[column] = null
+    const seconds = (r) => new Date(r.created_at).getTime() / 1000
+    const shift = Number(params.get('dcClock') || 0)
+    const before = window.__fakeTriggers?.dc_requests
+    window.__fakeTriggers = { ...(window.__fakeTriggers || {}), dc_requests: (row, old) => {
+      before?.(row, old)
+      if (!old) return
+      for (const [field, column] of Object.entries(ORDER)) {
+        if (row[field] === old[field] || (row[column] ?? null) !== (old[column] ?? null)) continue
+        const others = window.__fakeDb.dc_requests.filter((r) => r.id !== row.id && !r.deleted_at && r[field] === row[field])
+        const top = others.reduce((max, r) => Math.max(max, r[column] ?? seconds(r)), -Infinity)
+        row[column] = Math.min(999999999999, Math.max(Date.now() / 1000 + shift, top + 1))
+      }
+    } }
+  }
+  // Что ушло в базу по заявкам: fake-supabase не запоминает условия записи и список .select(...) — обёртка: window.__dcWrites
+  // = [{ op, patch, filters: [[метод, колонка, значение]], select }].
+  window.__dcWrites = []
+  import('./fake-supabase.js').then(({ supabase }) => {
+    const from = supabase.from
+    supabase.from = (table) => {
+      const query = from(table)
+      if (table !== 'dc_requests') return query
+      const log = { op: 'select', patch: null, filters: [], select: null }
+      const spy = (name, note) => {
+        const real = query[name]
+        query[name] = (...args) => { note(...args); return real(...args) }
+      }
+      spy('update', (patch) => { log.op = 'update'; log.patch = patch; window.__dcWrites.push(log) })
+      spy('eq', (column, value) => log.filters.push(['eq', column, value]))
+      spy('is', (column, value) => log.filters.push(['is', column, value]))
+      spy('select', (columns) => { log.select = columns })
+      return query
+    }
+  })
   // Файлы заявок: у d2 — рабочие (PDF и docx) и отчёт по документам, у d4 — итоговый, у удалённой d6 — рабочий.
   const dcDoc = (id, ownerId, fileName, over) => ({
     id, owner_type: 'dc_request', owner_id: ownerId, doc_category: 'general', file_name: fileName,
