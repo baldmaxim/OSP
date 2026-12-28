@@ -1,18 +1,18 @@
 /* Окно «Расценка» реестра СУ-10 (SupplyRateDetailsDialog). Каркас окна и кнопки — KpRates.css (kpr-*). */
-.srd-modal { width: min(560px, 100%); }
-.srd-head { display: flex; flex-direction: column; gap: 0.25rem; }
-.srd-name {
+.sup-rate-modal { width: min(560px, 100%); }
+.sup-rate-head { display: flex; flex-direction: column; gap: 0.25rem; }
+.sup-rate-name {
   margin: 0;
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.srd-price { margin: 0; font-size: 0.875rem; color: var(--text-secondary); }
-.srd-money { color: var(--text-primary); font-variant-numeric: tabular-nums; }
-.srd-date { font-variant-numeric: tabular-nums; }
+.sup-rate-price { margin: 0; font-size: 0.875rem; color: var(--text-secondary); }
+.sup-rate-money { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.sup-rate-date { font-variant-numeric: tabular-nums; }
 
-.srd-list {
+.sup-rate-list {
   display: grid;
   grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
   gap: 0.5rem 1rem;
@@ -20,32 +20,32 @@
   font-size: 0.8125rem;
   line-height: 1.4;
 }
-.srd-list dt { color: var(--text-secondary); }
-.srd-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.srd-empty { color: var(--text-secondary); }
-.srd-file { display: block; color: var(--text-secondary); font-size: 0.75rem; }
-.srd-link { color: #0e7490; }
-[data-theme='dark'] .srd-link { color: var(--primary-color); }
-.srd-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; overflow-wrap: anywhere; }
-.srd-path-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; }
+.sup-rate-list dt { color: var(--text-secondary); }
+.sup-rate-list dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sup-rate-empty { color: var(--text-secondary); }
+.sup-rate-file { display: block; color: var(--text-secondary); font-size: 0.75rem; }
+.sup-rate-link { color: #0e7490; }
+[data-theme='dark'] .sup-rate-link { color: var(--primary-color); }
+.sup-rate-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; overflow-wrap: anywhere; }
+.sup-rate-path-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; }
 
-.srd-invoice { display: inline-flex; align-items: center; gap: 0.375rem; font-weight: 500; }
-.srd-invoice.is-linked { color: #15803d; }
-.srd-invoice.is-missing { color: #b91c1c; }
-[data-theme='dark'] .srd-invoice.is-linked { color: #4ade80; }
-[data-theme='dark'] .srd-invoice.is-missing { color: #f87171; }
+.sup-rate-invoice { display: inline-flex; align-items: center; gap: 0.375rem; font-weight: 500; }
+.sup-rate-invoice.is-linked { color: #15803d; }
+.sup-rate-invoice.is-missing { color: #b91c1c; }
+[data-theme='dark'] .sup-rate-invoice.is-linked { color: #4ade80; }
+[data-theme='dark'] .sup-rate-invoice.is-missing { color: #f87171; }
 
 /* Строка счёта / КП тендера (миграция 20270306): номер тендера, статус, «файл удалён из тендера». */
-.srd-tender-no { font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 0.375rem; }
-.srd-status { font-weight: 500; }
-.srd-status.is-applied { color: #15803d; }
-.srd-status.is-idle { color: #b45309; }
-.srd-deleted { color: #b91c1c; font-weight: 500; }
-[data-theme='dark'] .srd-status.is-applied { color: #4ade80; }
-[data-theme='dark'] .srd-status.is-idle { color: #fbbf24; }
-[data-theme='dark'] .srd-deleted { color: #f87171; }
+.sup-rate-tender-no { font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 0.375rem; }
+.sup-rate-status { font-weight: 500; }
+.sup-rate-status.is-applied { color: #15803d; }
+.sup-rate-status.is-idle { color: #b45309; }
+.sup-rate-deleted { color: #b91c1c; font-weight: 500; }
+[data-theme='dark'] .sup-rate-status.is-applied { color: #4ade80; }
+[data-theme='dark'] .sup-rate-status.is-idle { color: #fbbf24; }
+[data-theme='dark'] .sup-rate-deleted { color: #f87171; }
 
 @media (max-width: 640px) {
-  .srd-list { grid-template-columns: 1fr; gap: 0.125rem; }
-  .srd-list dd { margin-bottom: 0.5rem; }
+  .sup-rate-list { grid-template-columns: 1fr; gap: 0.125rem; }
+  .sup-rate-list dd { margin-bottom: 0.5rem; }
 }

@@ -19,7 +19,7 @@ function Field({ label, children, empty = 'Не указан' }) {
   return (
     <>
       <dt>{label}</dt>
-      <dd>{has ? children : <span className="srd-empty">{empty}</span>}</dd>
+      <dd>{has ? children : <span className="sup-rate-empty">{empty}</span>}</dd>
     </>
   )
 }
@@ -28,7 +28,7 @@ function Field({ label, children, empty = 'Не указан' }) {
 function SourceFile({ value }) {
   const [copied, setCopied] = useState(false)
   if (!value) return null
-  if (isWebLink(value)) return <a href={value} target="_blank" rel="noopener noreferrer" className="srd-path">{value}</a>
+  if (isWebLink(value)) return <a href={value} target="_blank" rel="noopener noreferrer" className="sup-rate-path">{value}</a>
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value)
@@ -37,8 +37,8 @@ function SourceFile({ value }) {
     } catch { /* без доступа к буферу — путь виден и выделяется */ }
   }
   return (
-    <span className="srd-path-row">
-      <span className="srd-path">{value}</span>
+    <span className="sup-rate-path-row">
+      <span className="sup-rate-path">{value}</span>
       <button type="button" className="kpr-link-btn" onClick={copy}>{copied ? 'Скопировано' : 'Скопировать'}</button>
     </span>
   )
@@ -97,25 +97,25 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
 
   return (
     <div className="kpr-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="kpr-modal srd-modal" role="dialog" aria-modal="true" aria-labelledby="srd-title">
+      <div className="kpr-modal sup-rate-modal" role="dialog" aria-modal="true" aria-labelledby="sup-rate-title">
         <div className="kpr-modal-head">
-          <h3 id="srd-title">Расценка</h3>
+          <h3 id="sup-rate-title">Расценка</h3>
           <button type="button" className="kpr-icon-btn" onClick={onClose} aria-label="Закрыть" autoFocus><IconClose size={16} /></button>
         </div>
         <div className="kpr-modal-body">
-          <div className="srd-head">
-            <p className="srd-name">{row.item_name}</p>
-            <p className="srd-price">
-              <b className="srd-money">{row.price != null ? `${fmtMoney(row.price)} ₽` : '—'}</b>
+          <div className="sup-rate-head">
+            <p className="sup-rate-name">{row.item_name}</p>
+            <p className="sup-rate-price">
+              <b className="sup-rate-money">{row.price != null ? `${fmtMoney(row.price)} ₽` : '—'}</b>
               <span> за {row.unit || 'ед.'}</span>
-              <span className="srd-date"> · {fmtMoscowDate(row.rate_date)}</span>
+              <span className="sup-rate-date"> · {fmtMoscowDate(row.rate_date)}</span>
             </p>
           </div>
 
-          <dl className="srd-list">
+          <dl className="sup-rate-list">
             <Field label="Поставщик">
               {fromDoc && row.doc_deleted_at ? (
-                <span className="srd-deleted">
+                <span className="sup-rate-deleted">
                   {row.source_name} — файл удалён из тендера {fmtMoscowDate(row.doc_deleted_at)}
                 </span>
               ) : (row.source_name || 'СУ-10')}
@@ -124,28 +124,28 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
               {(row.object_name || objectFromFile) && (
                 <>
                   {row.object_name || objectFromFile}
-                  {objectFromFile && row.object_name && <span className="srd-file">в файле: «{objectFromFile}»</span>}
+                  {objectFromFile && row.object_name && <span className="sup-rate-file">в файле: «{objectFromFile}»</span>}
                 </>
               )}
             </Field>
             <Field label="Тендер">
               {(row.tender_desc || tenderFromFile || tenderNo != null) && (
                 <>
-                  {tenderNo != null && <span className="srd-tender-no">№ {tenderNo}</span>}
+                  {tenderNo != null && <span className="sup-rate-tender-no">№ {tenderNo}</span>}
                   {row.tender_id && row.tender_desc
-                    ? <Link to={`/tenders/${row.tender_id}`} className="srd-link">{row.tender_desc}</Link>
+                    ? <Link to={`/tenders/${row.tender_id}`} className="sup-rate-link">{row.tender_desc}</Link>
                     : (row.tender_desc || tenderFromFile)}
-                  {tenderFromFile && row.tender_desc && <span className="srd-file">в файле: «{tenderFromFile}»</span>}
+                  {tenderFromFile && row.tender_desc && <span className="sup-rate-file">в файле: «{tenderFromFile}»</span>}
                 </>
               )}
             </Field>
             {fromDoc && (
               <Field label="Статус" empty={status === undefined ? 'Проверяем…' : 'Не удалось проверить'}>
-                {status === true ? <span className="srd-status is-applied">Применена в тендере</span>
+                {status === true ? <span className="sup-rate-status is-applied">Применена в тендере</span>
                   : status === false ? (
-                    <span className="srd-status is-idle">
+                    <span className="sup-rate-status is-idle">
                       Не применена в тендере
-                      <span className="srd-file">цена этой строки не стоит ни у одной позиции тендера</span>
+                      <span className="sup-rate-file">цена этой строки не стоит ни у одной позиции тендера</span>
                     </span>
                   ) : null}
               </Field>
@@ -153,12 +153,12 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
             {fromDoc && (
               <Field label="Документ">
                 {row.doc_deleted_at ? (
-                  <span className="srd-invoice is-missing">
+                  <span className="sup-rate-invoice is-missing">
                     <IconFileText size={16} /> «{row.source_file || 'без имени'}» — удалён из тендера {fmtMoscowDate(row.doc_deleted_at)}
                   </span>
                 ) : (
-                  <span className="srd-path-row">
-                    <span className="srd-invoice is-linked"><IconFileText size={16} /> «{row.source_file || 'без имени'}»</span>
+                  <span className="sup-rate-path-row">
+                    <span className="sup-rate-invoice is-linked"><IconFileText size={16} /> «{row.source_file || 'без имени'}»</span>
                     {onOpenFile && <button type="button" className="kpr-link-btn" onClick={onOpenFile}>Открыть</button>}
                   </span>
                 )}
@@ -174,11 +174,11 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
             )}
             {hasDetails && !fromDoc && <Field label="Счёт">
               {hasInvoice ? (
-                <a href={row.invoice_url} target="_blank" rel="noopener noreferrer" className="srd-invoice is-linked" title={row.invoice_url}>
+                <a href={row.invoice_url} target="_blank" rel="noopener noreferrer" className="sup-rate-invoice is-linked" title={row.invoice_url}>
                   <IconFileText size={16} /> Открыть счёт
                 </a>
               ) : (
-                <span className="srd-invoice is-missing"><IconFileText size={16} /> Ссылки на счёт нет</span>
+                <span className="sup-rate-invoice is-missing"><IconFileText size={16} /> Ссылки на счёт нет</span>
               )}
             </Field>}
             {imported && row.import_id && (
@@ -186,7 +186,7 @@ export default function SupplyRateDetailsDialog({ row, hasDetails = true, onClos
                 {info && (
                   <>
                     «{info.file_name}», {fmtStamp(info.created_at)}{info.created_by_name ? `, ${info.created_by_name}` : ''}
-                    {row.row_no ? <span className="srd-file">строка файла {row.row_no}</span> : null}
+                    {row.row_no ? <span className="sup-rate-file">строка файла {row.row_no}</span> : null}
                   </>
                 )}
               </Field>
