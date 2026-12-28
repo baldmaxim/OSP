@@ -16,6 +16,9 @@ export function setCabinetPreview(counterpartyId) {
     participation: new Map(), // tenderId → отметка участия («declined»)
     supply: new Map(), // tenderId → { status, requested_at, decided_at }
     kp: new Map(), // tenderId → подтверждение КП { confirmed_at?, items?, reset_at }
+    // Раздел «Договоры» (pages/contractor-contracts/model).
+    contracts: {}, // contractId → { acts, requests }: акты КС и заявки; объект не меняется, а заменяется
+    contractsData: new Map(), // прочитанные договоры, ПСДЦ и списки файлов: ключ → { status, value, error }
   }
 }
 

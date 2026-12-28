@@ -6,6 +6,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery'
 import ThemeToggle from './ThemeToggle'
 import BrandLogo from './BrandLogo'
 import { contractsEntry, isContractsPath } from '../utils/contractsHub'
+import { contractsVisible } from '../utils/contractorContractsAccess'
 import {
   IconGeneral,
   IconTasks,
@@ -133,7 +134,7 @@ function MenuIcon() {
 function Sidebar({ contractorMode = false }) {
   const location = useLocation()
   const navigate = useNavigate()
-  const { logout, canView, isAdmin, isSuperAdmin, isEmployee, role, roleLabels, scopedObjectIds, contractorInfo } = useRole()
+  const { logout, canView, isAdmin, isSuperAdmin, isEmployee, role, roleLabels, scopedObjectIds, contractorInfo, previewActive = false, previewSelfRegistered = false } = useRole()
   const { unreadCount, notifications } = useNotifications()
 
   // task 433: бейдж «Задачи» — мои задачи, которые горят (просрочены или на сегодня),
@@ -214,9 +215,12 @@ function Sidebar({ contractorMode = false }) {
     || location.pathname.startsWith('/vors')
     || location.pathname.startsWith('/kp-review')
 
-  // Кабинет подрядчика: «Тендеры» и «Моя компания» — один маршрут, различаются параметром ?tab=company
-  // (та же проверка, что в самой странице кабинета: любое другое значение — вкладка тендеров).
-  const companyTab = new URLSearchParams(location.search).get('tab') === 'company'
+  // Кабинет подрядчика: «Тендеры», «Договоры» и «Моя компания» — один маршрут, различаются параметром ?tab=
+  // (та же проверка, что в самой странице кабинета: неизвестное значение и ?tab=contracts без раздела — вкладка тендеров).
+  const cabinetTab = new URLSearchParams(location.search).get('tab')
+  const companyTab = cabinetTab === 'company'
+  const contractsShown = contractsVisible({ previewActive, selfRegistered: previewSelfRegistered })
+  const contractsTab = contractsShown && cabinetTab === 'contracts'
   const onCabinet = location.pathname === '/contractor' || location.pathname.startsWith('/contractor/')
   // Организация кабинета; в просмотре от имени подрядчика RoleContext подставляет организацию просмотра.
   const contractorOrgName = contractorMode ? String(contractorInfo?.name || '').trim() : ''
@@ -227,9 +231,17 @@ function Sidebar({ contractorMode = false }) {
       label: 'Тендеры',
       tone: 'rose',
       Icon: IconTenders,
-      active: onCabinet && !companyTab,
+      active: onCabinet && !companyTab && !contractsTab,
     },
-  ]
+    contractsShown && {
+      key: 'contracts',
+      to: '/contractor?tab=contracts',
+      label: 'Договоры',
+      tone: 'sand',
+      Icon: IconContracts,
+      active: onCabinet && contractsTab,
+    },
+  ].filter(Boolean)
 
   // Конфиг пунктов навигации. Порядок, маршруты и права доступа — как были;
   // visible повторяет прежние гейты один-в-один.

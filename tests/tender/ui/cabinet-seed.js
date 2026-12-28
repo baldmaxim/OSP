@@ -43,7 +43,11 @@
 //   Подтверждение приходит как из приложения: файлы ВОР (p_docs, p_priced, p_skipped) и отпечатки ключей (p_hashes).
 //   ?cardFail=1 — карточка компании (contractor_org_card) не читается.
 //   ?formDone=1 — анкета № 857 уже заполнена; ?vor2=missing|empty — вторая ведомость № 857, которая не скачивается или без позиций.
+//   Раздел «Договоры» (бета): договоры, ПСДЦ и их файлы — cabinet-contracts-seed.js (там же window.__contractsExtra). Просмотр от
+//   имени учётки с регистрации (&account=acc-alpha-site) несёт признак previewSelfRegistered, как окно «Права доступа»;
+//   &oldPreview=1 — просмотр, начатый до раздела: признака в нём нет. &employee=1 на странице кабинета — сотрудник вне просмотра.
 import * as XLSX from 'xlsx'
+import { seedContracts } from './cabinet-contracts-seed.js'
 import { readBidFileBytes, bidItemKey, bidUnitKey } from '../../../src/utils/bidVor'
 import { packConditions } from '../../../src/utils/bidNotes'
 import { kpHashes } from '../../../src/utils/bidKpReady'
@@ -78,11 +82,17 @@ window.__fakeRole = PAGE === 'admin' && EMPLOYEE
       role: 'admin', isAdmin: true, isSuperAdmin: false, isEmployee: true, isContractor: false, isLoggedIn: true,
       canEdit: () => true, canView: () => true, user: { id: 'admin-1' }, scopedObjectIds: [], userProfile: { full_name: 'Админов' },
     }
+  : EMPLOYEE
+  ? {
+      role: 'engineer', isAdmin: false, isSuperAdmin: false, isEmployee: true, isContractor: false, isLoggedIn: true,
+      canEdit: () => false, canView: () => false, user: { id: 'engineer-1' }, scopedObjectIds: [], userProfile: { full_name: 'Инженеров' },
+    }
   : {
       role: 'contractor', isAdmin: false, isSuperAdmin: false, isEmployee: false, isContractor: true, isLoggedIn: true,
       canEdit: () => false, canView: () => false, user: { id: 'contractor-1' }, scopedObjectIds: [],
       userProfile: { full_name: 'Альфин А. А.' }, contractorInfo: CP, logout: async () => { window.__loggedOut = (window.__loggedOut || 0) + 1 }, previewActive: PREVIEW,
       previewAccountId: PREVIEW ? params.get('account') || null : null,
+      previewSelfRegistered: PREVIEW && params.get('account') === 'acc-alpha-site' && params.get('oldPreview') !== '1',
     }
 
 function vorBook() {
@@ -788,3 +798,6 @@ if (params.get('kp') === 'none') {
       .map(([tender_id, s]) => ({ tender_id, counterparty_id: CP.id, ...stateRow(s) }))),
   })
 }
+
+// ── Раздел «Договоры» ───────────────────────────────────────────────────────────────────────────────
+seedContracts(db)
