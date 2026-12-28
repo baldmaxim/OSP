@@ -6,13 +6,16 @@ import { DC_NOTE_MAX, notePreview } from '../utils/dcRequestNotes'
 // договоров): заметки по ходу рассмотрения. Свёрнуто — текст одной строкой, раскрыто — поле: сохраняется при уходе
 // из поля и по Ctrl+Enter, Esc отменяет правку. Не сохранилось — текст остаётся в поле, повтор — при следующем уходе.
 // onSave(text) → { saved, text } — text отличается от написанного, если коллега успел изменить примечание.
-export default function DcRequestNote({ value, open, onToggle, canEdit, onSave }) {
-  const [unsaved, setUnsaved] = useState(null)
+// draft — несохранённый текст этой заявки со страницы ({ text, base } | null), onDraft — изменить его: он переживает снятие карточки.
+export default function DcRequestNote({ value, open, onToggle, canEdit, onSave, draft = null, onDraft }) {
+  const [unsaved, setUnsaved] = useState(draft?.text ?? null)
   const [saving, setSaving] = useState(false)
   const [merged, setMerged] = useState(false)
   const [resetKey, setResetKey] = useState(0)
   const [focusOnOpen, setFocusOnOpen] = useState(false)
   const cancelRef = useRef(false)
+  const typedRef = useRef(null) // набрано и ещё не ушло на запись; null — нечего писать
+  const baseRef = useRef(draft ? draft.base : null)
   const note = value || ''
   const shown = unsaved ?? note
   const preview = notePreview(shown)
@@ -20,29 +23,39 @@ export default function DcRequestNote({ value, open, onToggle, canEdit, onSave }
   const handleToggle = () => {
     // Пустое поле открывают, чтобы писать; заполненное — чаще чтобы прочитать.
     setFocusOnOpen(!open && canEdit && !preview)
+    // Касание кнопки не всегда уводит фокус из поля (iOS): поле снимется без blur — пишем здесь.
+    if (open && typedRef.current !== null) commit(typedRef.current)
     onToggle()
   }
 
-  const handleBlur = async (e) => {
-    setFocusOnOpen(false)
-    const typed = e.target.value
-    if (cancelRef.current) {
-      cancelRef.current = false
-      setUnsaved(null)
-      setResetKey(k => k + 1)
-      return
-    }
-    if (typed.trim() === note) { setUnsaved(null); return }
+  const commit = async (typed) => {
+    typedRef.current = null
+    if (typed.trim() === note) { setUnsaved(null); onDraft(null); return }
     setSaving(true)
     setMerged(false)
-    const result = await onSave(typed)
+    const result = await onSave(typed, baseRef.current)
     if (result.saved) {
       setUnsaved(null)
+      onDraft(null)
       setMerged((result.text || '') !== typed.trim())
     } else {
       setUnsaved(typed)
     }
     setSaving(false)
+  }
+
+  const handleBlur = (e) => {
+    setFocusOnOpen(false)
+    const typed = e.target.value
+    if (cancelRef.current) {
+      cancelRef.current = false
+      typedRef.current = null
+      onDraft(null)
+      setUnsaved(null)
+      setResetKey(k => k + 1)
+      return
+    }
+    commit(typed)
   }
 
   return (
@@ -73,6 +86,12 @@ export default function DcRequestNote({ value, open, onToggle, canEdit, onSave }
           placeholder="Заметки по ходу рассмотрения ДС"
           aria-label="Примечание к заявке"
           onBlur={handleBlur}
+          onInput={(e) => {
+            const typed = e.target.value
+            if (typedRef.current === null && unsaved === null) baseRef.current = value ?? null
+            typedRef.current = typed
+            onDraft(typed.trim() === note ? null : { text: typed, base: baseRef.current })
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Escape') { cancelRef.current = true; e.currentTarget.blur() }
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) e.currentTarget.blur()
@@ -87,33 +106,42 @@ export default function DcRequestNote({ value, open, onToggle, canEdit, onSave }
 
 // Примечание заявки на компьютере (03.12.2026: «как в тендерах») — раскрывается кнопкой под номером заявки, блоком как
 // «Примечание по тендеру»: заголовок и карандаш, правка — поле с «Сохранить» / «Отмена» (Ctrl+Enter — сохранить,
-// Esc — отмена). Не сохранилось — поле остаётся открытым с написанным. onSave(text) → { saved, text }.
-export function DcRequestNoteBlock({ value, canEdit, onSave }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+// Esc — отмена). Не сохранилось — поле остаётся открытым с написанным. onSave(text, base) → { saved, text }.
+// draft — несохранённый текст этой заявки со страницы ({ text, base } | null): блок сняли со страницы (свернули, фильтр, вкладка,
+// прокрутка) и вернули — поле открыто с ним и отметкой «Не сохранено». onDraft — изменить его; убирают только «Сохранить» и «Отмена».
+export function DcRequestNoteBlock({ value, canEdit, onSave, draft: kept = null, onDraft }) {
+  const [editing, setEditing] = useState(Boolean(kept))
+  const [draft, setDraft] = useState(kept?.text ?? '')
+  const [restored, setRestored] = useState(Boolean(kept))
+  // Фокус — только по карандашу: строка, вернувшаяся при прокрутке, не должна утягивать экран к себе.
+  const [focusField, setFocusField] = useState(false)
   const [saving, setSaving] = useState(false)
   const [merged, setMerged] = useState(false)
   const [failed, setFailed] = useState(false)
-  const typedRef = useRef('')
+  const typedRef = useRef(kept?.text ?? '')
+  const baseRef = useRef(kept ? kept.base : null)
   const note = value || ''
 
   const startEdit = () => {
     typedRef.current = note
+    baseRef.current = value ?? null
     setDraft(note)
+    setFocusField(true)
     setFailed(false)
     setMerged(false)
     setEditing(true)
   }
-  const cancel = () => { if (!saving) { setEditing(false); setFailed(false) } }
+  const close = () => { onDraft(null); setEditing(false); setFailed(false); setRestored(false) }
+  const cancel = () => { if (!saving) close() }
   const save = async () => {
     const typed = typedRef.current
-    if (typed.trim() === note) { setEditing(false); setFailed(false); return }
+    if (typed.trim() === note) { close(); return }
     setSaving(true)
     setFailed(false)
-    const result = await onSave(typed)
+    const result = await onSave(typed, baseRef.current)
     setSaving(false)
     if (result.saved) {
-      setEditing(false)
+      close()
       setMerged((result.text || '') !== typed.trim())
     } else {
       setDraft(typed)
@@ -126,7 +154,7 @@ export function DcRequestNoteBlock({ value, canEdit, onSave }) {
       <div className="dcr-note-block-head">
         <span className="dcr-note-block-title">Примечание</span>
         {saving ? <span className="dcr-note-status">Сохранение…</span>
-          : failed ? <span className="dcr-note-status is-error">Не сохранено</span>
+          : failed || (restored && canEdit) ? <span className="dcr-note-status is-error">Не сохранено</span>
             : merged ? <span className="dcr-note-status is-warn">Коллега изменил примечание, пока вы писали: сохранены оба текста</span>
               : null}
         {canEdit && !editing && (
@@ -144,7 +172,7 @@ export function DcRequestNoteBlock({ value, canEdit, onSave }) {
           </button>
         )}
       </div>
-      {editing ? (
+      {editing && canEdit ? (
         <div className="dcr-note-block-edit">
           <AutoGrowTextarea
             key={draft}
@@ -154,10 +182,14 @@ export function DcRequestNoteBlock({ value, canEdit, onSave }) {
             maxLength={DC_NOTE_MAX}
             defaultValue={draft}
             readOnly={saving}
-            autoFocus
+            autoFocus={focusField}
             placeholder="Заметки по ходу рассмотрения ДС"
             aria-label="Примечание к заявке"
-            onInput={(e) => { typedRef.current = e.target.value }}
+            onInput={(e) => {
+              const typed = e.target.value
+              typedRef.current = typed
+              onDraft(typed.trim() === note ? null : { text: typed, base: baseRef.current })
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') cancel()
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save() }

@@ -3503,6 +3503,20 @@ body.is-col-resizing .main-content > .dc-requests-page.ui-work.dcr-dense > .tabl
   border-color: var(--primary-color);
   color: var(--primary-color);
 }
+/* В свёрнутом примечании остался несохранённый текст — цвет предупреждений (как .dcr-note-status.is-warn) и точка в углу. */
+.dc-requests-page .dcr-note-expand.is-unsaved { position: relative; border-color: #d97706; color: #92400e; }
+.dc-requests-page .dcr-note-expand.is-unsaved::after {
+  content: '';
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: #d97706;
+}
+[data-theme='dark'] .dc-requests-page .dcr-note-expand.is-unsaved { border-color: #fbbf24; color: #fbbf24; }
+[data-theme='dark'] .dc-requests-page .dcr-note-expand.is-unsaved::after { background: #fbbf24; }
 .dc-requests-page .dcr-note-expand-chevron { display: block; font-size: 0.9375rem; line-height: 1; transition: transform 0.18s ease; }
 .dc-requests-page .dcr-note-expand.is-expanded .dcr-note-expand-chevron { transform: rotate(90deg); }
 

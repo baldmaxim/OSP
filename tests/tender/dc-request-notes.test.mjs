@@ -457,4 +457,148 @@ describe('Реестр заявок на ДС: примечание', { skip: !l
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
+
+  // Черновик: набранный и не сохранённый текст переживает снятие блока со страницы (решение владельца — карточка «Три дефекта портала…»).
+  const type = async (page, ds, text) => { const n = await openNote(page, ds); await (await startEdit(n)).fill(text); return n }
+  const draftKept = async (page, ds, text) => {
+    await noteOf(page, ds).locator('textarea').waitFor({ timeout: 5000 })
+    assert.equal(await noteOf(page, ds).locator('textarea').inputValue(), text)
+    assert.equal(await noteOf(page, ds).locator('.dcr-note-status').innerText(), 'Не сохранено')
+  }
+
+  it('несохранённый текст переживает сворачивание: на кнопке отметка, в базу ничего не ушло; «Отмена» и «Сохранить» её снимают', async () => {
+    const { page, errors, dialogs, close } = await open()
+    try {
+      const marked = () => toggleOf(page, 'd1').evaluate((el) => el.classList.contains('is-unsaved'))
+      await type(page, 'd1', 'Черновик')
+      await toggleOf(page, 'd1').click()
+      await page.waitForFunction(() => !document.querySelector('.dcr-note-row'))
+      assert.equal(await marked(), true)
+      assert.match(await toggleOf(page, 'd1').getAttribute('aria-label'), /несохранённый текст/)
+      assert.equal(await dbNote(page, 'd1'), null)
+      await toggleOf(page, 'd1').click()
+      await draftKept(page, 'd1', 'Черновик')
+      await noteOf(page, 'd1').getByRole('button', { name: 'Отмена', exact: true }).click()
+      await toggleOf(page, 'd1').click()
+      assert.equal(await marked(), false)
+
+      const d1 = await type(page, 'd1', 'Готово')
+      await toggleOf(page, 'd1').click()
+      await toggleOf(page, 'd1').click()
+      await save(d1)
+      await d1.locator('textarea').waitFor({ state: 'detached' })
+      assert.equal(await dbNote(page, 'd1'), 'Готово')
+      assert.equal(await d1.locator('.dcr-note-status').count(), 0)
+      await toggleOf(page, 'd1').click()
+      assert.equal(await marked(), false)
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('несохранённый текст переживает поиск, вкладку, другой раздел и обновление страницы', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await type(page, 'd1', 'Черновик')
+      const search = page.locator('.dcr-toolbar input').first()
+      await search.fill('ДС-d3')
+      await rowOf(page, 'd1').waitFor({ state: 'detached' })
+      await search.fill('')
+      await draftKept(page, 'd1', 'Черновик')
+      await page.locator('.status-tab', { hasText: 'Завершен' }).first().click()
+      await rowOf(page, 'd1').waitFor({ state: 'detached' })
+      await page.locator('.status-tab').first().click()
+      await draftKept(page, 'd1', 'Черновик')
+      await page.evaluate(() => window.__navigate('/general'))
+      await page.waitForFunction(() => !document.querySelector('.dc-requests-page'))
+      await page.evaluate(() => window.__navigate('/dc-requests'))
+      await draftKept(page, 'd1', 'Черновик')
+      await page.reload()
+      await rowOf(page, 'd1').waitFor({ timeout: 60000 })
+      await draftKept(page, 'd1', 'Черновик')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('длинный реестр: строка ушла за экран и вернулась — текст на месте, экран к полю не прыгает', async () => {
+    const { page, errors, close } = await open('&dcNotes=1&dcMany=150')
+    try {
+      const m1 = () => page.locator(ROWS).filter({ hasText: /ДС-m1(?![0-9])/ })
+      await m1().locator('.dcr-note-expand').click()
+      const field = page.locator('.dcr-note-row textarea')
+      await page.locator('.dcr-note-row').getByRole('button', { name: /примечание$/ }).click()
+      await field.fill('Черновик')
+      await page.mouse.move(900, 700)
+      const wheel = async (dy, done) => { for (let i = 0; i < 40 && !(await done()); i++) { await page.mouse.wheel(0, dy); await page.waitForTimeout(40) } }
+      await wheel(900, async () => (await m1().count()) === 0)
+      assert.equal(await m1().count(), 0, 'строка снята')
+      await wheel(-900, async () => (await field.count()) > 0)
+      assert.equal(await field.inputValue(), 'Черновик')
+      assert.equal(await field.evaluate((el) => document.activeElement === el), false, 'фокус поле себе не забирает')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('реестр перечитался во время правки — заметка коллеги не стирается', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const d2 = await type(page, 'd2', 'Ждём письмо заказчика\nСрок — до 15.11\nМоё')
+      await page.evaluate(() => { window.__fakeDb.dc_requests.find((x) => x.id === 'd2').notes += '\nКоллега' })
+      page.removeAllListeners('dialog')
+      page.on('dialog', (d) => d.accept())
+      await rowOf(page, 'd5').getByRole('button', { name: 'Удалить заявку' }).click()
+      await rowOf(page, 'd5').waitFor({ state: 'detached' })
+      await save(d2)
+      await d2.locator('textarea').waitFor({ state: 'detached' })
+      assert.equal(await dbNote(page, 'd2'), 'Ждём письмо заказчика\nСрок — до 15.11\nКоллега\nМоё')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('заявка в «Удаленных» — без отметки (примечание там не правят), после восстановления черновик на месте', async () => {
+    const { page, errors, close } = await open()
+    try {
+      const marked = () => toggleOf(page, 'd2').evaluate((el) => el.classList.contains('is-unsaved'))
+      await type(page, 'd2', 'Черновик')
+      await toggleOf(page, 'd2').click()
+      assert.equal(await marked(), true)
+      page.removeAllListeners('dialog')
+      page.on('dialog', (d) => d.accept())
+      await rowOf(page, 'd2').getByRole('button', { name: 'Удалить заявку' }).click()
+      await rowOf(page, 'd2').waitFor({ state: 'detached' })
+      await page.locator('.status-tab', { hasText: 'Удаленные' }).first().click()
+      await rowOf(page, 'd2').waitFor()
+      assert.equal(await marked(), false)
+      await rowOf(page, 'd2').getByRole('button', { name: /Восстановить/ }).click()
+      await rowOf(page, 'd2').waitFor({ state: 'detached' })
+      await page.locator('.status-tab').first().click()
+      assert.equal(await marked(), true)
+      await toggleOf(page, 'd2').click()
+      await draftKept(page, 'd2', 'Черновик')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон: свернули, а поле не потеряло фокус — текст записан; запись не удалась — текст переживает вкладку', async () => {
+    const { page, errors, close } = await open('&dcNotes=1', { width: 390 })
+    try {
+      const card = page.locator('.mcard', { hasText: 'ДС-d1' })
+      const toggle = card.locator('.dcr-note-toggle')
+      await toggle.click()
+      await card.locator('textarea').fill('С телефона')
+      await toggle.evaluate((el) => el.click()) // касание, которое фокус не уводит
+      await page.waitForFunction(() => window.__fakeDb.dc_requests.find((x) => x.id === 'd1').notes === 'С телефона', null, { timeout: 5000 })
+
+      await page.evaluate(() => { window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { error: { message: 'сеть' } } : {}) })
+      await toggle.click()
+      await card.locator('textarea').fill('С телефона, второе')
+      await card.locator('textarea').blur()
+      await card.locator('.dcr-note-status.is-error').waitFor()
+      await page.locator('.status-tab', { hasText: 'Завершен' }).first().click()
+      await card.waitFor({ state: 'detached' })
+      await page.locator('.status-tab').first().click()
+      assert.equal(await card.locator('textarea').inputValue(), 'С телефона, второе')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 })
