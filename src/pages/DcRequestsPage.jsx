@@ -454,6 +454,11 @@ function SubmissionCommentInput({ value, hint, missing, onSave }) {
   const [draft, setDraft] = useState(null)
   const [pending, setPending] = useState(null)
   const cancelRef = useRef(false)
+  // Строка ушла за край длинного списка или под фильтр с фокусом в поле — blur не приходит: пишем при снятии ячейки.
+  const typedRef = useRef(null)
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+  useEffect(() => () => { if (typedRef.current !== null) saveRef.current(typedRef.current) }, [])
   return (
     <textarea
       className={`dcr-sub-comment${missing ? ' is-missing' : ''}`}
@@ -464,9 +469,10 @@ function SubmissionCommentInput({ value, hint, missing, onSave }) {
       title={missing ? `Укажите в комментарии: ${hint.toLowerCase()}` : undefined}
       aria-label={hint ? `Комментарий к статусу ОКС: ${hint.toLowerCase()}` : 'Комментарий к статусу ОКС'}
       onFocus={() => { cancelRef.current = false; setDraft(value || '') }}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => { typedRef.current = e.target.value; setDraft(e.target.value) }}
       onBlur={async (e) => {
         const next = e.target.value
+        typedRef.current = null
         setDraft(null)
         if (cancelRef.current) return
         setPending(next)
