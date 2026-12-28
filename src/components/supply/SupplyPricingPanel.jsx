@@ -2921,6 +2921,7 @@ export default function SupplyPricingPanel({
   }
   const renderVorTree = () => (
     <DocTree
+      dense
       className="sp-vor-tree"
       label="ВОРы тендера"
       selected={docSelected}

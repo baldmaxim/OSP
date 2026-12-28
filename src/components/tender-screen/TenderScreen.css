@@ -10,25 +10,26 @@
 /* Путь крупнее общей шкалы (решение владельца 2026-12-24, № 10): 16/22, номер — 18/24; таких токенов в --ui-* нет. */
 .tsc { --tsc-crumb: 1rem; --tsc-crumb-lh: 1.375rem; --tsc-crumb-cur: 1.125rem; --tsc-crumb-cur-lh: 1.5rem; }
 
-/* ── Шапка ────────────────────────────────────────────────────────────────── */
-.tsc-head { margin-bottom: 0.75rem; padding: 0.625rem 1rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); }
-/* Шапка и карточка ПЗ — контейнеры: полоса сведений перестраивается по своей ширине, а не по окну (на ноутбуке с меню слева
-   столбцы дат иначе сжимаются до наложения). Внутри нет position: fixed — контейнер его не перехватит. */
+/* ── Шапка: название, работы и сведения — строками; вкладки — корешками у нижнего края, панель примыкает к ним ─────────── */
+.tsc-head { padding: 0.5rem 1rem 0; border: 1px solid var(--border-color); border-bottom: 0; border-radius: 8px 8px 0 0; background: var(--bg-tertiary); }
+/* Шапка и карточка ПЗ — контейнеры: строка вкладок и полоса сведений перестраиваются по своей ширине, а не по окну (меню слева
+   меняет место). Внутри нет position: fixed — контейнер его не перехватит. */
 .tsc-head, .tsc-pz { container-type: inline-size; }
-.tsc-top { display: flex; align-items: center; gap: 0.75rem; }
+.tsc-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.125rem 0.75rem; min-width: 0; }
+.tsc-title > :not(.tsc-crumbs, h1) { align-self: center; }
 .tsc-crumbs { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.375rem; min-width: 0; font-size: var(--tsc-crumb); line-height: var(--tsc-crumb-lh); color: var(--text-tertiary); }
 .tsc-crumb-tail { display: inline-flex; align-items: baseline; gap: 0.375rem; white-space: nowrap; }
 .tsc.ui-work .tsc-crumbs a { color: var(--text-secondary); }
 .tsc.ui-work .tsc-crumbs a:hover { color: var(--ui-link); }
 .tsc-crumbs .tsc-crumb-cur { color: var(--text-primary); font-size: var(--tsc-crumb-cur); line-height: var(--tsc-crumb-cur-lh); font-weight: var(--ui-semibold); }
-.tsc-created { margin-left: auto; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); white-space: nowrap; }
-.tsc-title { display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin-top: 0.375rem; }
-.tsc-title h1 { margin: 0; font-size: var(--ui-title); line-height: var(--ui-title-lh); font-weight: var(--ui-semibold); }
+.tsc-title h1 { min-width: 0; margin: 0; padding-left: 0.75rem; border-left: 1px solid var(--border-color-dark); font-size: var(--ui-title); line-height: var(--ui-title-lh); font-weight: var(--ui-semibold); overflow-wrap: anywhere; }
 .tsc.ui-work .tsc-title .status-badge { padding: 0.125rem 0.625rem; border-radius: 12px; font-size: var(--ui-th); line-height: var(--ui-th-lh); font-weight: var(--ui-medium); }
-.tsc-tools { margin-left: auto; display: inline-flex; gap: 0.25rem; }
+/* Плашки и значки — у правого края первой строки. */
+.tsc-side { display: inline-flex; align-items: center; gap: 0.75rem; margin-left: auto; }
+.tsc-tools { display: inline-flex; gap: 0.25rem; }
 /* Плашки документов («ПЗ ↗», «Сводная КП ↗») справа от названия; от значков ✎ ⟲ их отделяет черта. */
-.tsc-links { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
-.tsc-links + .tsc-tools { margin-left: 0; padding-left: 0.75rem; border-left: 1px solid var(--border-color); }
+.tsc-links { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; }
+.tsc-links + .tsc-tools { padding-left: 0.75rem; border-left: 1px solid var(--border-color); }
 .tsc-doclink { display: inline-flex; align-items: center; gap: 0.3125rem; height: 1.75rem; padding: 0 0.625rem; border: 1px solid var(--border-color);
   border-radius: var(--ui-radius); background: var(--bg-secondary); font-size: var(--ui-th); line-height: var(--ui-th-lh); font-weight: var(--ui-medium);
   white-space: nowrap; }
@@ -44,21 +45,37 @@
 .tsc-ibtn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 1.75rem; height: 1.75rem; padding: 0;
   border: 1px solid var(--border-color); border-radius: var(--ui-radius); background: var(--bg-secondary); color: var(--text-secondary); cursor: pointer; }
 .tsc-ibtn:hover { border-color: var(--border-color-dark); background: var(--hover-bg); color: var(--text-primary); }
-.tsc-addr { display: flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0 0; color: var(--text-secondary); }
+/* Адрес: в строке названия, пока ему есть хотя бы 16rem, иначе — второй строкой, вместе с плашками и значками справа. */
+.tsc-addr { display: flex; align-items: center; flex: 1 1 16rem; gap: 0.25rem; min-width: 0; margin: 0; color: var(--text-secondary); font-size: var(--ui-th); line-height: var(--ui-text-lh); }
+.tsc-addr > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tsc-pin { display: inline-flex; flex: none; }
 .tsc-soon { color: #b45309; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); font-weight: var(--ui-medium); white-space: nowrap; }
 [data-theme='dark'] .tsc-soon { color: #fbbf24; }
-/* Ответственный по тендеру — три строки: «Фамилия И. О.», телефон, почта. */
-.tsc-person, .tsc-phone, .tsc-mail { display: block; }
 .tsc-phone { white-space: nowrap; }
 .tsc-muted { color: var(--text-secondary); }
 .tsc-path { color: var(--text-secondary); word-break: break-all; }
 
-/* ── Выполняемые работы: своя строка над таблицей сведений, лёгкое выделение (черта акцента и подложка 6%, как у выбранной вкладки) ── */
-.tsc-works { margin-top: 0.625rem; padding: 0.375rem 0.75rem 0.4375rem; border-left: 3px solid var(--primary-color); border-radius: 0 6px 6px 0;
-  background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
-.tsc-works-label { font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
-.tsc-works-text { color: var(--text-primary); font-weight: var(--ui-medium); overflow-wrap: anywhere; }
+/* ── Выполняемые работы: строкой со значком вместо подписи ─────────────────── */
+.tsc-works { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; margin-top: 0.125rem; color: var(--text-primary); font-weight: var(--ui-medium); }
+.tsc-works > .ui-clamp { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 1.25rem); }
+.tsc-works > .ui-clamp-toggle { margin-left: 1.25rem; }
+/* Одна строка и переключатель рядом с ней, пока текст свёрнут. */
+@container (min-width: 48rem) {
+  .tsc-works > .ui-clamp:not(.is-expanded):has(+ .ui-clamp-toggle) { flex: 1 1 0; }
+  .tsc-works > .ui-clamp:not(.is-expanded) + .ui-clamp-toggle { margin-left: 0.5rem; }
+}
+
+/* ── Сведения шапки строкой (TenderFacts variant="line") ───────────────────── */
+.tsc-facts-line { display: flex; flex-wrap: wrap; gap: 0.125rem 0; margin: 0.25rem 0 0 calc(-1rem - 1px); font-size: var(--ui-th); line-height: var(--ui-text-lh);
+  /* черта — слева у каждого сведения; у первого в строке (и после переноса) она срезана */
+  clip-path: inset(0 0 0 calc(1rem + 1px)); }
+.tsc-facts-line > div { display: inline-flex; align-items: baseline; gap: 0.375rem; min-width: 0; padding: 0 1rem; border-left: 1px solid var(--border-color-dark); }
+.tsc-facts-line dt { flex: none; color: var(--text-secondary); white-space: nowrap; }
+.tsc-facts-line .tsc-fi { margin-right: 0.25rem; }
+.tsc-facts-line dd { min-width: 0; margin: 0; font-size: inherit; line-height: inherit; color: var(--text-primary); font-weight: var(--ui-medium); overflow-wrap: anywhere; }
+.tsc-facts-line .tsc-muted { font-weight: var(--ui-regular); }
+.tsc-facts-line dd > a + a { margin-left: 0.25rem; }
+.tsc-facts-line .ui-num { white-space: nowrap; }
 
 /* ── Таблица сведений ─────────────────────────────────────────────────────── */
 .tsc-facts { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; margin-top: 0.75rem; border: 1px solid var(--border-color);
@@ -84,38 +101,69 @@
 }
 .tsc-facts.is-inner { margin-top: 0.625rem; }
 .tsc-title h1, .tsc-facts td { color: var(--text-primary); }
-.tsc-winner { display: block; }
-.tsc-head .tender-notes { margin-top: 0.75rem; padding-top: 0; border-top: 0; }
-.tsc-head .tender-notes .info-label { display: inline-flex; align-items: center; gap: 0.375rem; text-transform: none; letter-spacing: 0; font-size: var(--ui-hint);
-  line-height: var(--ui-hint-lh); color: var(--text-secondary); }
+/* Примечание: пустое или свёрнуто — подпись и строка, заполнено — весь текст рядом с подписью, правка — поле целиком (TenderNotes). */
+.tsc-notes { position: relative; margin-top: 0.25rem; padding-right: 2rem; }
+.tsc-head .tender-notes { display: flex; align-items: center; gap: 0.25rem; margin: 0; padding: 0; border-top: 0; }
+.tsc-head .tender-notes-header { flex: none; margin: 0; }
+.tsc-head .tender-notes .info-label { display: inline-flex; align-items: center; gap: 0.25rem; margin: 0; text-transform: none; letter-spacing: 0; font-size: var(--ui-th);
+  line-height: var(--ui-text-lh); font-weight: var(--ui-regular); color: var(--text-secondary); }
 .tsc-head .tender-notes .info-label > svg { color: var(--text-tertiary); }
+.tsc-notes.is-open .tender-notes { align-items: flex-start; }
+.tsc-notes.is-open .tender-notes-header { padding-top: 0.25rem; }
+.tsc-notes.is-edit .tender-notes { flex-direction: column; align-items: stretch; gap: 0.25rem; }
+.tsc-notes-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; padding: 0; border: 0; border-radius: var(--ui-radius);
+  background: none; color: var(--text-secondary); cursor: pointer; }
+.tsc-notes-toggle:hover { background: var(--hover-bg); color: var(--text-primary); }
+.tsc-notes-toggle:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.tsc-notes.is-open .tsc-notes-toggle svg { transform: rotate(180deg); }
 /* Поле растёт по тексту (field-sizing) от 4 до 10 строк, дальше — прокрутка; где field-sizing нет — 4 строки и ручная высота. */
 .tsc.ui-work .tsc-head .tender-notes-textarea { display: block; field-sizing: content; min-height: calc(4 * var(--ui-text-lh) + 1.125rem);
   max-height: calc(10 * var(--ui-text-lh) + 1.125rem); padding: 0.5rem 0.75rem; overflow-y: auto; font-size: var(--ui-text); line-height: var(--ui-text-lh);
   background: var(--bg-secondary); border-color: var(--border-color-dark); }
+/* Раскрыто без правки: высота — по тексту, до 10 строк; рамка — при наведении. Где field-sizing нет — 4 строки (rows). */
+.tsc.ui-work .tsc-notes.is-open:not(.is-edit) .tender-notes-textarea { flex: 1 1 0; width: auto; min-width: 0; padding: 0.1875rem 0.5rem; font-size: var(--ui-th); resize: none; }
+@supports (field-sizing: content) {
+  .tsc.ui-work .tsc-notes.is-open:not(.is-edit) .tender-notes-textarea { min-height: 1.75rem; }
+}
+.tsc.ui-work .tsc-notes.is-open:not(.is-edit) .tender-notes-textarea:not(:hover, :disabled) { background: transparent; border-color: transparent; }
+/* Свёрнутое поле — одна строка без рамки; рамка — при наведении и в развёрнутом виде. */
+.tsc.ui-work .tsc-notes:not(.is-open) .tender-notes-textarea { flex: 1 1 0; width: auto; min-width: 0; field-sizing: fixed; height: 1.75rem; min-height: 1.75rem; max-height: 1.75rem;
+  padding: 0.1875rem 0.5rem; overflow: hidden; resize: none; white-space: nowrap; font-size: var(--ui-th); background: transparent; border-color: transparent; }
+.tsc.ui-work .tsc-notes:not(.is-open) .tender-notes-textarea:hover:not(:disabled) { background: var(--bg-secondary); border-color: var(--border-color-dark); }
 .tsc.ui-work .tsc-head .tender-notes-textarea:disabled { background: var(--bg-primary); border-color: var(--border-color); color: var(--text-primary);
   -webkit-text-fill-color: var(--text-primary); opacity: 1; }
 
-/* ── Вкладки-карточки со сводкой ──────────────────────────────────────────── */
-.tsc-tabs { container-type: inline-size; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 0.75rem; overflow: hidden; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); }
-.tsc-tab { display: flex; flex-direction: row; align-items: center; gap: 0.625rem; min-width: 0; padding: 0.625rem 0.875rem; border: 0; border-left: 1px solid var(--border-color);
-  background: none; box-shadow: inset 0 -2px 0 transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }
-.tsc-tab-txt { display: flex; flex-direction: column; align-items: flex-start; gap: 0.125rem; min-width: 0; }
-.tsc-tab-ic { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 2.25rem; height: 2.25rem; border-radius: 8px;
-  background: var(--bg-tertiary); color: var(--text-secondary); }
-.tsc-tab.active .tsc-tab-ic { background: color-mix(in srgb, var(--primary-color) 14%, var(--bg-secondary)); color: var(--ui-link); }
-.tsc-tab[aria-disabled="true"] .tsc-tab-ic { color: var(--text-tertiary); }
-/* Четыре карточки в полосе уже 56rem (окно с меню около 1100px и меньше): без плиток, чтобы заголовки не ломались по слогам.
-   На телефоне (полоса уже 30rem) карточки прокручиваются вбок по 12,5rem — плитки остаются. */
-@container (min-width: 30rem) and (max-width: 56rem) {
-  .tsc-tab-ic { display: none; }
-}
-.tsc-tab:first-child { border-left: 0; }
-.tsc-tab:hover { background: var(--hover-bg); }
-.tsc-tab b { font-weight: var(--ui-medium); color: var(--text-primary); }
-.tsc-tab small { font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
-.tsc-tab.active { background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); box-shadow: inset 0 -2px 0 var(--primary-color); }
+/* ── Вкладки корешками: у нижнего края шапки, выбранная — цвета панели и сливается с ней ─────────────────────────────── */
+.tsc-tabs { display: flex; gap: 0.25rem; margin: 0.5rem -1rem 0; padding: 0 0.75rem; box-shadow: inset 0 -1px 0 var(--border-color); }
+.tsc-tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; gap: 0.5rem; min-width: 0; padding: 0.5rem 0.875rem; border: 1px solid transparent; border-bottom: 0;
+  border-radius: 8px 8px 0 0; background: none; color: var(--text-secondary); text-align: left; cursor: pointer; }
+.tsc-tab-txt { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.tsc-tab-ic { display: inline-flex; flex: none; color: var(--text-secondary); }
+.tsc-tab-ic svg { width: 16px; height: 16px; }
+.tsc-tab b { font-weight: var(--ui-medium); color: var(--text-secondary); white-space: nowrap; }
+.tsc-tab small { padding: 0 0.4375rem; border-radius: 999px; background: var(--bg-secondary); font-size: var(--ui-hint); line-height: var(--ui-text-lh); color: var(--text-secondary); white-space: nowrap; }
+.tsc-tab:hover:not(.active) { background: var(--hover-bg); }
+/* Фон шапки темнее панели — ссылкам и отметке нужен запас контраста. */
+[data-theme='dark'] .tsc.ui-work .tsc-head :is(.tsc-phone, .tsc-mail, .ui-clamp-toggle) { color: color-mix(in srgb, var(--ui-link) 82%, #fff); }
+[data-theme='light'] .tsc-title .cab-chip.is-done { color: #166534; }
+.tsc-head .tsc-doclink.is-none { color: var(--text-secondary); }
+.tsc-tab.active { border-color: var(--border-color); background: var(--bg-secondary); box-shadow: inset 0 2px 0 var(--primary-color); }
 .tsc-tab.active b { font-weight: var(--ui-semibold); color: var(--text-primary); }
+.tsc-tab.active .tsc-tab-ic { color: var(--ui-link); }
+.tsc-tab.active small { background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-secondary)); }
+.tsc-tab[aria-disabled="true"] .tsc-tab-ic { color: var(--text-tertiary); }
+/* Больше двух вкладок и шапка уже 92rem — сводка второй строкой под названием. */
+@container (max-width: 92rem) {
+  .tsc-tabs.is-many .tsc-tab { padding-top: 0.375rem; padding-bottom: 0.3125rem; }
+  .tsc-tabs.is-many .tsc-tab-txt { flex-direction: column; gap: 0; }
+  .tsc-tabs.is-many .tsc-tab small, .tsc-tabs.is-many .tsc-tab.active small { padding: 0; background: none; line-height: var(--ui-hint-lh); }
+}
+/* Не помещаются и так — прокрутка вбок, без значков. */
+@container (max-width: 60rem) {
+  .tsc-tabs.is-many { overflow-x: auto; scrollbar-width: none; }
+  .tsc-tabs.is-many::-webkit-scrollbar { display: none; }
+  .tsc-tabs.is-many .tsc-tab-ic { display: none; }
+}
 .tsc-tab:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 /* Недоступная вкладка (экран подрядчика до заявки и т. п.): видна, серая, без подсветки при наведении; щелчок показывает причину */
 .tsc-tab[aria-disabled="true"] { cursor: not-allowed; }
@@ -126,12 +174,15 @@
 [data-theme='dark'] .tsc-n.is-bad { color: #fca5a5; }
 
 /* ── Панель вкладки: подвкладки, архив ────────────────────────────────────── */
-.tsc-panel { padding: 0.75rem 1rem 1rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); }
+.tsc-panel { padding: 0.625rem 1rem 1rem; border: 1px solid var(--border-color); border-top: 0; border-radius: 0 0 8px 8px; background: var(--bg-secondary); }
 .tsc-panel .section-header { padding: 0 0 0.75rem; border-bottom: 0; }
 .tsc-panel .table-container { padding: 0; }
 .tsc-panel .estimate-section { overflow: visible; }
+/* Содержимое вкладки — от края панели, как в «Сводных КП»: своих полей у раздела нет. */
+.tsc-panel .estimate-section:not(.fullscreen) { padding: 0; }
 .tsc-bar { display: flex; align-items: center; gap: 0.5rem 0.75rem; flex-wrap: wrap; }
 .tsc-pane { margin-top: 0.75rem; }
+.tsc-panel > .tsc-pane:first-child, .tsc-panel > .tsc-pane[hidden]:first-child + .tsc-pane { margin-top: 0; }
 .tsc-pane[hidden] { display: none; }
 .tsc-seg { display: inline-flex; max-width: 100%; }
 .tsc.ui-work .tsc-seg .btn-view-toggle { height: 2rem; min-height: 2rem; border-radius: 0; margin-left: -1px; }
@@ -214,17 +265,24 @@
 .tsc-hist-body { padding: 0 1.5rem 1.25rem; }
 
 @media (max-width: 768px) {
-  .tsc-head { padding: 0.625rem 0.75rem 0.75rem; }
-  .tsc-head .tender-notes { padding: 0; }
-  .tsc-created { display: none; }
-  .tsc-title { position: relative; padding-right: 3.75rem; }
-  .tsc-tools { position: absolute; top: 0.125rem; right: 0; }
-  .tsc-links { flex: 1 0 100%; margin-left: 0; }
+  .tsc-head { padding: 0.5rem 0.75rem 0; }
+  .tsc-facts-line { margin-left: 0; clip-path: none; gap: 0 0.75rem; }
+  .tsc-facts-line > div { padding: 0; border-left: 0; }
+  .tsc-facts-line .tsc-fi, .tsc-facts-line .tsc-created { display: none; }
+  /* Путь — своей строкой; значки ✎ ⟲ — справа от названия, плашки документов — под статусом. */
+  .tsc-title { gap: 0.125rem 0.5rem; }
+  .tsc-title .tsc-crumbs { flex: 1 0 100%; }
+  .tsc-title h1 { flex: 1 1 11rem; padding-left: 0; border-left: 0; }
+  .tsc-side { display: contents; }
+  .tsc-tools { order: 0; }
+  .tsc-title > .status-badge, .tsc-title > .tsc-side > .tsc-links { order: 1; }
   .tsc-links + .tsc-tools { padding-left: 0; border-left: 0; }
-  .tsc-tabs { display: flex; overflow-x: auto; scrollbar-width: none; }
-  .tsc-tabs::-webkit-scrollbar { display: none; }
-  .tsc-tab { flex: 0 0 12.5rem; padding: 0.5rem 0.75rem; }
-  .tsc-tab-ic { width: 2rem; height: 2rem; }
+  .tsc-title .tsc-addr { order: 2; flex: 1 0 100%; }
+  .tsc-notes.is-open .tender-notes { flex-direction: column; align-items: stretch; gap: 0; }
+  .tsc.ui-work .tsc-notes.is-open:not(.is-edit) .tender-notes-textarea { flex: none; width: calc(100% + 2rem); padding: 0; }
+  .tsc-notes.is-open .tender-notes-header { min-height: 1.75rem; }
+  .tsc-tabs { margin: 0.375rem -0.75rem 0; padding: 0; gap: 0; }
+  .tsc-tab { justify-content: center; min-height: 2.75rem; }
   .tsc-panel { padding: 0.5rem 0.5rem 0.75rem; }
   .tsc-seg { overflow-x: auto; scrollbar-width: none; }
   .tsc-arch-btn { margin-left: 0; }

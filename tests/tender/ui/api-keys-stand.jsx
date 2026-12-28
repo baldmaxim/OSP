@@ -22,6 +22,8 @@ const RESOURCES = [
     checkPath: '/api/doc-review/v1/me', examplePath: '/api/doc-review/v1/index' },
   { code: 'dc_requests', label: 'Заявки на ДС: полный доступ (служебный ключ)', path: '/api/db', hint: 'Всё, что раздел «Заявки на ДС» делает в веб-версии, кроме безвозвратного удаления',
     checkPath: '/api/dc-requests-api/v1/me', examplePath: '/api/db/dc_requests?select=id,request_number&deleted_at=is.null&order=created_at.desc,id&limit=10' },
+  { code: 'dc_requests_create', label: 'Заявки на ДС: только создание (клиентский ключ)', path: '/api/dc-requests-create/v1', hint: 'Подача новых заявок и файлов к ним, без чтения, правки и удаления',
+    checkPath: '/api/dc-requests-create/v1/me', examplePath: '/api/dc-requests-create/v1/objects?limit=10' },
   { code: 'counterparties_read', label: 'Контрагенты — чтение', path: '/api/counterparties/v1', hint: 'Поиск, список и карточка контрагента: наименование, ИНН, КПП, статус, адреса',
     checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1?limit=10' },
   { code: 'counterparties_focus_read', label: 'Отчёт Контур.Фокуса — чтение', path: '/api/counterparties/v1/{id}/focus', hint: 'Актуальный отчёт Контур.Фокуса по карточке контрагента: сведения, проверки, финансы, арбитраж',
@@ -29,7 +31,7 @@ const RESOURCES = [
   { code: 'counterparties_focus_import', label: 'Отчёт Контур.Фокуса — загрузка', path: '/api/counterparties/v1/imports', hint: 'Загрузка выгрузки XLSX и ход её обработки; приём файлов включается отдельно',
     checkPath: '/api/counterparties/v1/me', examplePath: '/api/counterparties/v1/me' },
 ]
-const DEDICATED = ['estimat', 'doc_review', 'dc_requests']
+const DEDICATED = ['estimat', 'doc_review', 'dc_requests', 'dc_requests_create']
 const COUNTERPARTIES = ['counterparties_read', 'counterparties_focus_read', 'counterparties_focus_import']
 // Тип ключа — как scopeFamily сервера: отдельный вид, «Контрагенты» или расценки; несколько типов сразу — null.
 const kindOf = (scopes) => DEDICATED.find((s) => scopes.includes(s)) || (scopes.some((s) => COUNTERPARTIES.includes(s)) ? 'counterparties' : 'rates')

@@ -767,6 +767,55 @@ describe('Общие UI-примитивы на стенде /__shared-ui', { sk
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
+
+  it('окно sheet: на телефоне — панель у нижнего края, свайп вниз закрывает; короче порога, прерванный или при busy — нет; на компьютере — обычное окно', async () => {
+    // Палец по шапке: from → шаги → отпустили (или жест прерван).
+    const swipe = (page, dy, end = 'touchend') => page.locator('.sh-dialog__head').evaluate((el, { dy, end }) => {
+      const at = (y) => [new Touch({ identifier: 1, target: el, clientX: 100, clientY: y })]
+      const fire = (type, y) => el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' || type === 'touchcancel' ? [] : at(y), changedTouches: at(y) }))
+      fire('touchstart', 300)
+      fire('touchmove', 300 + dy / 2)
+      fire('touchmove', 300 + dy)
+      const moved = el.parentElement.style.transform
+      fire(end, 300 + dy)
+      return moved
+    }, { dy, end })
+    const phone = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    try {
+      const { page, errors } = phone
+      const dialog = page.getByRole('dialog')
+      const button = page.locator('[data-dialog="sheet"]')
+      await button.click()
+      const box = await dialog.boundingBox()
+      assert.ok(Math.abs(box.y + box.height - 844) < 1, `панель у нижнего края: ${JSON.stringify(box)}`)
+      assert.ok(box.height < 844 * 0.85 + 1 && box.y > 100, `высота по содержимому: ${box.height}`)
+      assert.equal(await swipe(page, 60), 'translateY(60px)', 'панель идёт за пальцем')
+      assert.equal(await dialog.count(), 1, 'ниже порога — остаётся')
+      assert.equal(await dialog.evaluate((el) => el.style.transform), '', 'и возвращается на место')
+      await swipe(page, -120)
+      assert.equal(await dialog.count(), 1, 'вверх панель не тянется')
+      await swipe(page, 200, 'touchcancel')
+      assert.equal(await dialog.count(), 1, 'прерванный жест не закрывает')
+      assert.equal(await dialog.evaluate((el) => el.style.transform), '')
+      await swipe(page, 120)
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(await page.evaluate(() => document.activeElement?.dataset.dialog), 'sheet', 'фокус вернулся на кнопку')
+
+      await page.locator('[data-dialog="sheet-busy"]').click()
+      assert.equal(await swipe(page, 200), '', 'идёт операция — панель стоит')
+      assert.equal(await dialog.count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await phone.close() }
+    const desk = await open({ viewport: { width: 1366, height: 768 } })
+    try {
+      const { page } = desk
+      await page.locator('[data-dialog="sheet"]').click()
+      const box = await page.getByRole('dialog').boundingBox()
+      assert.ok(box.y > 20 && box.y + box.height < 748, `на компьютере — обычное окно: ${JSON.stringify(box)}`)
+      assert.equal(await swipe(page, 200), '', 'и не тянется')
+      assert.equal(await page.getByRole('dialog').count(), 1)
+    } finally { await desk.close() }
+  })
 })
 
 // ── Чип контакта `ContactChip` (волна 18.12.2026, реестр кабинета подрядчика) — отдельный блок ──────────────────────────────────

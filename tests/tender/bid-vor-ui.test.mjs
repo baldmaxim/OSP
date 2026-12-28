@@ -58,14 +58,15 @@ describe('Расценка подрядчика на общей таблице �
     await page.locator('.tsc-head').waitFor({ timeout: 60000 })
     if (book) await page.evaluate((url) => { window.__fakeFiles['tenders/t-open/vor.xlsx'] = url }, book)
     await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
-    await page.locator('.bid-tab', { hasText: 'Материалы' }).locator('.bid-tab-count', { hasText: String(count) }).waitFor({ timeout: 90000 })
+    await bidTab(page, 'Материалы').locator('.tender-tab-count', { hasText: new RegExp(` / ${count}$`) }).waitFor({ timeout: 90000 })
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
+  const bidTab = (page, name) => page.locator('.bid-tools [role="tab"]', { hasText: name })
   const saves = (page) => page.evaluate(() => window.__bidCalls.filter((c) => c.fn === 'bid_rates_save').flatMap((c) => c.rows))
   const price = (page, name) => page.getByRole('textbox', { name: `Цена за единицу: ${name}` })
   const focused = (page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label') || '')
   const waitFocus = (page, label) => page.waitForFunction((l) => document.activeElement?.getAttribute('aria-label') === l, label, { timeout: 10000 })
-  const saved = (page) => page.locator('.bid-save', { hasText: 'Все цены сохранены' }).waitFor({ timeout: 15000 })
+  const saved = (page) => page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 15000 })
   const total = (page) => page.locator('.bid-vor tfoot td.bid-col-sum')
   const noOverflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
 
@@ -105,11 +106,11 @@ describe('Расценка подрядчика на общей таблице �
     } finally { await close() }
   })
 
-  it('«только без цены» не убирает позицию после ввода; Esc возвращает цену и до записи, и после неё', async () => {
+  it('«Без цены» не убирает позицию после ввода; Esc возвращает цену и до записи, и после неё', async () => {
     const { page, errors, close } = await openOffer()
     try {
       const concrete = price(page, 'Бетон В25 W8')
-      await page.getByLabel('только без цены').check()
+      await page.getByLabel('Без цены').check()
       await concrete.fill('500')
       await page.keyboard.press('Escape')
       assert.equal(await concrete.inputValue(), '', 'до записи — поле снова пустое')
@@ -132,8 +133,8 @@ describe('Расценка подрядчика на общей таблице �
         return rows.at(-1)?.price === 700
       }, null, { timeout: 15000 })
       assert.match(await concrete.inputValue(), /^700/)
-      await page.getByLabel('только без цены').uncheck()
-      await page.getByLabel('только без цены').check()
+      await page.getByLabel('Без цены').uncheck()
+      await page.getByLabel('Без цены').check()
       assert.equal(await page.locator('.bid-vor tbody tr[data-vor-row]').count(), 1, 'после переключения фильтра — только без цены')
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -221,7 +222,7 @@ describe('Расценка подрядчика на общей таблице �
         assert.match(await page.locator('.bid-card-foot').textContent(), /1\s234\s560,00/)
         assert.ok(await noOverflow(page) <= 0, 'страница не шире окна')
 
-        await page.locator('.bid-tab', { hasText: 'Структура КП' }).click()
+        await bidTab(page, 'Структура').click()
         await page.locator('.bid-kp .vor-list').waitFor()
         assert.ok(await noOverflow(page) <= 0, 'структура на телефоне не шире окна')
         const work = page.locator('.bid-kp li.bid-kp-work')
@@ -238,7 +239,7 @@ describe('Расценка подрядчика на общей таблице �
       await price(page, 'Бетон В25 W8').fill('1000')
       await page.keyboard.press('Enter')
       await saved(page)
-      await page.locator('.bid-tab', { hasText: 'Структура КП' }).click()
+      await bidTab(page, 'Структура').click()
       const kp = page.locator('.bid-kp-table')
       await kp.waitFor()
       assert.equal(await kp.locator('thead tr').count(), 2)
@@ -269,8 +270,8 @@ describe('Расценка подрядчика на общей таблице �
   it('вкладки расценки с клавиатуры: стрелки, Home и End', async () => {
     const { page, errors, close } = await openOffer()
     try {
-      const selected = () => page.locator('.bid-tab[aria-selected="true"]').textContent()
-      await page.locator('.bid-tab', { hasText: 'Материалы' }).focus()
+      const selected = () => page.locator('.bid-tools [role="tab"][aria-selected="true"]').textContent()
+      await bidTab(page, 'Материалы').focus()
       await page.keyboard.press('ArrowRight')
       assert.match(await selected(), /Работы/)
       await page.keyboard.press('End')
@@ -281,7 +282,7 @@ describe('Расценка подрядчика на общей таблице �
       assert.equal(await selected(), last)
       await page.keyboard.press('Home')
       assert.match(await selected(), /Материалы/)
-      const panel = await page.locator('.bid-tab[aria-selected="true"]').getAttribute('aria-controls')
+      const panel = await page.locator('.bid-tools [role="tab"][aria-selected="true"]').getAttribute('aria-controls')
       assert.equal(await page.locator(`[role="tabpanel"][id="${panel}"]`).count(), 1)
       assert.deepEqual(errors, [])
     } finally { await close() }

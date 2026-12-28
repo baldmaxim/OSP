@@ -78,8 +78,11 @@ export const DOC_REVIEW_SCOPE = 'doc_review'
 export const TENDERS_SCOPE = 'tenders'
 export const DC_REQUESTS_SCOPE = 'dc_requests'
 export const SERVICE_SCOPES = [TENDERS_SCOPE, DC_REQUESTS_SCOPE]
+// Клиентский ключ «Заявки на ДС: только создание»: свои адреса, без шлюза данных (сервер: CLIENT_SCOPES, lib/dcRequestsCreateApi.js).
+export const DC_REQUESTS_CREATE_SCOPE = 'dc_requests_create'
+export const CLIENT_SCOPES = [DC_REQUESTS_CREATE_SCOPE]
 // Отдельные виды ключа: право одно, расценки с ними не сочетаются (сервер: DEDICATED_SCOPES в lib/apiKeys.js).
-export const DEDICATED_SCOPES = [ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, ...SERVICE_SCOPES]
+export const DEDICATED_SCOPES = [ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, ...SERVICE_SCOPES, ...CLIENT_SCOPES]
 // Семейство «Контрагенты» (внешний API /api/counterparties/v1): любое непустое подмножество трёх прав, с другими семействами
 // не смешивается (сервер: COUNTERPARTIES_SCOPES в lib/apiKeys.js).
 export const COUNTERPARTIES_KIND = 'counterparties'
@@ -101,6 +104,7 @@ export const KIND_LABELS = {
   [DOC_REVIEW_SCOPE]: 'Выгрузка заявок ДП/ДС',
   [TENDERS_SCOPE]: 'Тендеры',
   [DC_REQUESTS_SCOPE]: 'Заявки на ДС',
+  [DC_REQUESTS_CREATE_SCOPE]: 'Заявки на ДС: создание',
   [COUNTERPARTIES_KIND]: 'Контрагенты',
 }
 export const kindLabel = (scopes) => KIND_LABELS[scopeKind(scopes)] || ''
@@ -112,6 +116,7 @@ export const KEY_LIMITS = {
   [DOC_REVIEW_SCOPE]: 'до 300 запросов в минуту, до 4 скачиваний одновременно',
   [TENDERS_SCOPE]: 'до 600 запросов в минуту, до 8 запросов одновременно',
   [DC_REQUESTS_SCOPE]: 'до 600 запросов в минуту, до 8 запросов одновременно',
+  [DC_REQUESTS_CREATE_SCOPE]: 'не чаще 60 запросов в минуту, до 2 запросов одновременно',
   [COUNTERPARTIES_KIND]: 'не чаще 60 запросов в минуту, до 2 запросов одновременно',
 }
 export const keyLimits = (scopes) => KEY_LIMITS[scopeKind(scopes)] || ''
@@ -125,7 +130,7 @@ export function scopeChoiceAllowed(scopes, code, key = null) {
   return dedicated ? scopes.length === 0 : scopes.every((s) => kindOfScope(s) === kindOfScope(code))
 }
 
-const MIXED_SCOPES = 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок, «Тендеры», «Заявки на ДС» и «Контрагенты» — отдельные типы ключей'
+const MIXED_SCOPES = 'Права ключа не смешиваются: расценки, EstiMat, выгрузка заявок, «Тендеры», «Заявки на ДС» (полный доступ и только создание) и «Контрагенты» — отдельные типы ключей'
 
 function scopeError(scopes, originalScopes) {
   if (hasDedicatedScope(scopes) && scopes.length !== 1) return MIXED_SCOPES
@@ -156,14 +161,15 @@ export const resourceLabel = (resources, code) => resources.find((r) => r.code =
 export const keyResource = (resources, scopes) => resources.find((r) => r.code === scopes?.[0]) || null
 // Подпись ресурса вызова в журнале.
 // Служебные ключи пишут «<раздел>:<таблица>», «<раздел>:rpc/<функция>», «<раздел>:files:<действие>», «<раздел>:me»; раздел — tenders или
-// dc_requests.
+// dc_requests. Клиентский — «dc_requests_create:<адрес>» и «…:files:<действие>».
+const CLIENT_CALLS = { requests: 'новая заявка', objects: 'список объектов', counterparties: 'список контрагентов', files: 'файлы' }
 const serviceCallText = (resource) => {
-  const scope = typeof resource === 'string' ? SERVICE_SCOPES.find((s) => resource.startsWith(`${s}:`)) : null
+  const scope = typeof resource === 'string' ? [...SERVICE_SCOPES, ...CLIENT_SCOPES].find((s) => resource.startsWith(`${s}:`)) : null
   if (!scope) return ''
   const what = resource.slice(scope.length + 1)
   if (what === 'me') return `${KIND_LABELS[scope]}: проверка ключа`
   if (what.startsWith('files:')) return `${KIND_LABELS[scope]}: файлы — ${what.slice(6) || 'действие'}`
-  return `${KIND_LABELS[scope]}: ${what}`
+  return `${KIND_LABELS[scope]}: ${(CLIENT_SCOPES.includes(scope) && CLIENT_CALLS[what]) || what}`
 }
 export const callResourceText = (resources, resource) => CALL_RESOURCES[resource] || serviceCallText(resource) || resourceLabel(resources, resource)
 
@@ -214,8 +220,8 @@ export const exampleUrl = (origin, resource) => `${origin}${resource?.examplePat
 // ресурсов сервера: расценки, выгрузка заявок, «Тендеры», «Заявки на ДС» и «Контрагенты» передают ключ в X-API-Key, EstiMat — по своему контракту.
 // В примерах EstiMat, выгрузки заявок, «Тендеров», «Заявок на ДС» и «Контрагентов» настоящего ключа нет, только заполнитель (ТЗ выгрузки, п. 3).
 export function curlExample(origin, resource, secret = '<ключ>') {
-  // Выгрузка заявок, служебные ключи и «Контрагенты»: ключ только в заголовке, в примере — заполнитель.
-  if (resource?.code === DOC_REVIEW_SCOPE || SERVICE_SCOPES.includes(resource?.code) || COUNTERPARTIES_SCOPES.includes(resource?.code)) {
+  // Выгрузка заявок, служебные и клиентский ключи и «Контрагенты»: ключ только в заголовке, в примере — заполнитель.
+  if (resource?.code === DOC_REVIEW_SCOPE || SERVICE_SCOPES.includes(resource?.code) || CLIENT_SCOPES.includes(resource?.code) || COUNTERPARTIES_SCOPES.includes(resource?.code)) {
     return `curl -H "X-API-Key: <ключ>" "${exampleUrl(origin, resource)}"`
   }
   if (resource?.code === ESTIMAT_SCOPE) {

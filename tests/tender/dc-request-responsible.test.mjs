@@ -1,4 +1,4 @@
-// «Заявки на ДС»: ответственный заявки. В столбце «Статус и ответственный» — выбор с поиском прямо в строке (раньше только
+// «Заявки на ДС»: ответственный заявки. В столбце «Объект», под статусом, — выбор с поиском прямо в строке (раньше только
 // текст), в форме заявки — такой же выбор вместо системного списка, который раскрывался поверх всей формы.
 // Стенд tests/tender/ui: route=/dc-requests&dcStats=1&dcResp=1.
 import { describe, it, before, after } from 'node:test'
@@ -126,6 +126,7 @@ describe('Заявки на ДС: выбор ответственного', { sk
       const names = (await panel(page).locator('.fdrop-option').allInnerTexts()).map(n => n.replace('✓', '').trim())
       assert.equal(names[0], 'Не назначен')
       assert.equal(names[1], 'Абдуллаев Сотрудник 1')
+      assert.ok(!names.some(n => n.includes('Абакумов')), 'только инженеры ОСП')
       assert.equal(names.filter(n => n.includes('Архипов')).length, 1)
       assert.equal(names.at(-1), 'Сурова Екатерина Ивановна')
     } finally { await close() }

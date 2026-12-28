@@ -46,6 +46,9 @@ const DC_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270418_
 const DC_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270418_api_keys_dc_requests.check.sql'), 'utf8')
 const DC_BACKUP_CHECK = fs.readFileSync(path.join(ROOT, 'migration/backup/checks/20270418_api_keys_dc_requests.sql'), 'utf8')
 const DC_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270418_api_keys_dc_requests_rollback.sql'), 'utf8')
+const DCC_MIGRATION = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270419_api_keys_dc_requests_create.sql'), 'utf8')
+const DCC_CHECK = fs.readFileSync(path.join(ROOT, 'migration/yandex/20270419_api_keys_dc_requests_create.check.sql'), 'utf8')
+const DCC_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270419_api_keys_dc_requests_create_rollback.sql'), 'utf8')
 const CP_ROLLBACK = fs.readFileSync(path.join(ROOT, 'migration/rollback/20270331_api_keys_counterparties_rollback.sql'), 'utf8')
 
 // Последняя миграция, задающая api_keys_scopes_check: новый вид ключа меняет это ограничение новым файлом, и список прав
@@ -210,7 +213,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     for (const line of lines) assert.match(line, /^OK /, line)
     const listed = /scopes <@ ARRAY\[([^\]]+)\]/.exec(fs.readFileSync(MIGRATION, 'utf8'))[1].match(/'([a-z]+)'/g).map((s) => s.slice(1, -1))
     assert.deepEqual(listed, lib.RATE_RESOURCE_CODES, 'права прежних ключей расценок совпадают с прежним CHECK')
-    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review', 'tenders', 'dc_requests', ...lib.COUNTERPARTIES_SCOPES])
+    assert.deepEqual(lib.RESOURCE_CODES, [...lib.RATE_RESOURCE_CODES, 'estimat', 'doc_review', 'tenders', 'dc_requests', 'dc_requests_create', ...lib.COUNTERPARTIES_SCOPES])
     // Перечень сервера — по последней миграции ограничения (в имени раздела бывает «_»).
     const latest = latestScopesMigration()
     assert.deepEqual(latest.rates, lib.RATE_RESOURCE_CODES, latest.name)
@@ -511,7 +514,7 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     const state = await list()
     assert.ok(!JSON.stringify(state).includes(secret))
     const byCode = Object.fromEntries(state.resources.map((r) => [r.code, r]))
-    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders', 'dc_requests', ...lib.COUNTERPARTIES_SCOPES])
+    assert.deepEqual(Object.keys(byCode), ['kp', 'supply', 'larix', 'estimat', 'doc_review', 'tenders', 'dc_requests', 'dc_requests_create', ...lib.COUNTERPARTIES_SCOPES])
     assert.deepEqual([byCode.doc_review.label, byCode.doc_review.path, byCode.doc_review.checkPath, byCode.doc_review.examplePath],
       ['Заявки на проверку ДП/ДС: выгрузка', '/api/doc-review/v1', '/api/doc-review/v1/me', '/api/doc-review/v1/index'])
     for (const code of lib.RATE_RESOURCE_CODES) {
@@ -681,6 +684,41 @@ describe('ключи API на настоящей базе', { skip, timeout: 600
     const revoked = await app.apiKeys.resolveService(secret)
     assert.deepEqual([revoked.ok, revoked.reason, revoked.key.resources], [false, 'revoked', ['dc_requests']])
     assert.throws(() => sql(DC_ROLLBACK), /Откат запрещён.*dc_requests/)
+    verify()
+  })
+
+  it('миграция клиентского ключа 20270419: до применения выпуск отказывает; служебный допуск и чужие API ключ не открывает; после выпуска откат отказывает', async () => {
+    // Таблица заявок — на неё ссылается запись «какой ключ создал заявку»; полный путь — tests/osp-api/dc-requests-create.test.mjs.
+    sql('create table if not exists public.dc_requests (id uuid primary key)')
+    assert.match(sql(DCC_CHECK), /^FAIL .*права ключа/m, 'до миграции прав dc_requests_create нет')
+    const early = await adminPost('/api/admin/api-keys', { name: 'Клиент до миграции', scopes: ['dc_requests_create'] })
+    assert.equal(early.statusCode, 503, early.body)
+    assert.match(early.json().error, /20270419_api_keys_dc_requests_create/)
+    const full = await issue({ name: 'Полный «Заявки на ДС»', scopes: ['dc_requests'] })
+    sql(DCC_MIGRATION)
+    sql(DCC_ROLLBACK)
+    assert.doesNotMatch(sql(DC_CHECK), /^FAIL /m, 'после отката — состояние 20270418')
+    sql(DCC_MIGRATION)
+    const verify = () => { for (const check of [DCC_CHECK, DC_CHECK, CP_CHECK, TN_CHECK, DR_CHECK, SCOPE_CHECK]) assert.doesNotMatch(sql(check), /^FAIL /m) }
+    verify()
+    for (const other of ['kp', 'dc_requests', 'tenders', 'counterparties_read', 'dc_requests_create']) {
+      assert.equal((await adminPost('/api/admin/api-keys', { name: 'Смешанный', scopes: ['dc_requests_create', other] })).statusCode, 400, other)
+    }
+    const { key, secret } = await issue({ name: 'ООО «Клиент»', scopes: ['dc_requests_create'] })
+    assert.deepEqual([key.scopes, key.source, key.status], [['dc_requests_create'], 'portal', 'active'])
+    const own = await app.apiKeys.resolveService(secret, 'dc_requests_create')
+    assert.deepEqual([own.ok, own.key.id, own.key.resources], [true, key.id, ['dc_requests_create']])
+    // Шлюз данных спрашивает допуск без раздела: клиентский ключ его не получает.
+    for (const scope of [null, 'dc_requests', 'tenders']) {
+      const found = await app.apiKeys.resolveService(secret, scope)
+      assert.deepEqual([found.ok, found.reason], [false, 'forbidden_resource'], String(scope))
+    }
+    assert.equal((await app.apiKeys.resolveService(full.secret, 'dc_requests_create')).reason, 'forbidden_resource', 'полный ключ — другой тип')
+    assert.equal((await app.apiKeys.resolveDocReview(secret)).reason, 'forbidden_resource')
+    assert.equal((await app.apiKeys.resolveCounterparties(secret)).reason, 'forbidden_resource')
+    assert.equal((await rates('health', secret)).statusCode, 403)
+    assert.equal((await adminPost(`/api/admin/api-keys/${key.id}`, { scopes: ['dc_requests'] })).json().code, 'OSP_API_KEY_SCOPE_FAMILY')
+    assert.throws(() => sql(DCC_ROLLBACK), /Откат запрещён.*dc_requests_create/)
     verify()
   })
 

@@ -39,6 +39,8 @@ import { access, installAccess } from './lib/access.js'
 import { OPEN_ROUTES } from './open-routes.js'
 import { registerS3Presign } from './routes/s3Presign.js'
 import { createServiceApi } from './lib/serviceApi.js'
+import { createDcRequestsCreate } from './lib/dcRequestsCreate.js'
+import { registerDcRequestsCreate } from './routes/dcRequestsCreate.js'
 import { registerBidFiles } from './routes/bidFiles.js'
 import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
@@ -795,6 +797,9 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
     // Служебные ключи («Тендеры», «Заявки на ДС»): запросы на ключ в минуту и одновременно (шлюз /api/db и файлы).
     serviceApiRate: createRateLimit(limits.serviceApiPerKey || DEFAULT_LIMITS.serviceApiPerKey),
     serviceApiConcurrent: createConcurrency(limits.serviceApiConcurrentPerKey || DEFAULT_LIMITS.serviceApiConcurrentPerKey),
+    // Клиентский ключ «Заявки на ДС: только создание» (routes/dcRequestsCreate.js).
+    dcRequestsCreateRate: createRateLimit(limits.dcRequestsCreatePerKey || DEFAULT_LIMITS.dcRequestsCreatePerKey),
+    dcRequestsCreateConcurrent: createConcurrency(limits.dcRequestsCreateConcurrentPerKey || DEFAULT_LIMITS.dcRequestsCreateConcurrentPerKey),
     // Сверка с Signal: сверка по снимку — 60 в минуту на пользователя, решения и правки администратора — 30, ручной обход — 1.
     signalMatch: createRateLimit(limits.signalMatchPerUser || { max: 60, windowMs: 60_000 }),
     signalWrite: createRateLimit(limits.signalWritePerUser || { max: 30, windowMs: 60_000 }),
@@ -1042,11 +1047,13 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
 
   // Внешние API «Тендеры» и «Заявки на ДС» — служебный ключ в шлюзе и маршрутах файлов (src/lib/serviceApi.js); только своя база.
   const serviceApi = gatewayOn ? createServiceApi({ apiKeys, limiters }) : null
+  // Заявки на ДС, созданные клиентским ключом (src/lib/dcRequestsCreate.js): запись — своей базой, файлы сверяются с тем же хранилищем.
+  const dcRequestsCreate = gatewayOn && db ? createDcRequestsCreate({ db, isReadOnly }) : null
   const ctx = { signup, signupAdmin, pow, config, getS3, getAnthropic, getServiceClient, limiters, db,
     verifyUserToken, allow: deps.allow || ALLOW, mint, beforeGateway, gatewayOn, isReadOnly, loadStatus,
     principal, authService, sessions, isSuperadmin, apiKeys, coverThumbs: deps.coverThumbs, coverThumbWaitMs: deps.coverThumbWaitMs,
     oidc, identity, accessSync, orgs, orgAdmin, sectionRights, security, sectionMap: deps.sectionMap, contractorAllow: deps.contractorAllow, protectedColumns: deps.protectedColumns,
-    signal: signalCtx, estimat: estimatCtx, serviceApi }
+    signal: signalCtx, estimat: estimatCtx, serviceApi, dcRequestsCreate }
   registerAuth(app, ctx)
   registerOidc(app, ctx)
   registerIdentityAdmin(app, ctx)
@@ -1061,6 +1068,7 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerSignup(app, ctx)
   registerDbGateway(app, ctx)
   registerS3Presign(app, ctx)
+  registerDcRequestsCreate(app, ctx)
   registerBidFiles(app, ctx)
   registerAiAssist(app, ctx)
   registerRates(app, ctx)

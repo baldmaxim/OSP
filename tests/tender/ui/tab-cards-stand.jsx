@@ -1,5 +1,5 @@
 // Стенд общих частей экрана тендера без страницы и без сервера: вкладки-карточки с недоступными вкладками (TenderTabCards,
-// disabled / disabledReason / onDisabledSelect) и окошко под кнопкой (TenderPopover). Недоступные вкладки у экрана подрядчика
+// disabled / disabledReason / onDisabledSelect), окошко под кнопкой (TenderPopover) и дерево документов (DocTree: обычное, dense, single). Недоступные вкладки у экрана подрядчика
 // (src/pages/contractor-tender) проверяет contractor-tender-stand.html; здесь — сами общие части. ?route=/stand/tab-cards.
 // Журнал событий — window.__tabLog.
 import { useRef, useState } from 'react'
@@ -11,6 +11,7 @@ import '../../../src/components/tender-screen/TenderScreen.css'
 import '../../../src/styles/fonts.css'
 import '../../../src/styles/workUi.css'
 import TenderTabCards from '../../../src/components/tender-screen/TenderTabCards'
+import DocTree from '../../../src/components/DocTree'
 import TenderPopover from '../../../src/components/tender-screen/TenderPopover'
 
 const summary = (text) => ({ text, parts: [{ text, strong: true }] })
@@ -56,6 +57,28 @@ function PopoverDemo() {
   )
 }
 
+// Дерево документов: обычное (как у сотрудника до «плотного» вида), dense с действиями справа и single — один документ.
+const DOCS = [{ key: 'd1', label: 'Ведомость 1', meta: 'сведения 1' }, { key: 'd2', label: 'Ведомость 2 с названием подлиннее', meta: 'сведения 2' }]
+function DocTreeDemo() {
+  const [picked, setPicked] = useState({ plain: 'all', dense: 'all' })
+  const tree = (kind, props) => (
+    <div id={`tree-${kind}`} style={{ marginTop: '1rem' }}>
+      <DocTree label={`Документы ${kind}`} arrowKeys selected={picked[kind]} onSelect={(key) => { log({ tree: kind, key }); setPicked((p) => ({ ...p, [kind]: key })) }} {...props} />
+    </div>
+  )
+  const act = (name) => <button type="button" onClick={() => log({ act: name })}>{name}</button>
+  return (
+    <>
+      {tree('plain', { parent: { label: 'Все', count: 2, hint: 'сводка' }, items: DOCS })}
+      {tree('dense', {
+        dense: true, parent: { label: 'Все', count: 2, hint: 'сводка', action: act('Подтвердить всё') },
+        items: DOCS.map((d, i) => (i === 0 ? { ...d, action: act('Скачать 1') } : d)),
+      })}
+      {tree('single', { dense: true, single: true, parent: { label: 'Ведомость 1', hint: 'сводка', action: act('Подтвердить одну'), below: 'что изменилось' }, items: DOCS.slice(0, 1) })}
+    </>
+  )
+}
+
 export default function TabCardsStand() {
   const [mixed, setMixed] = useState('pkg')
   const [plain, setPlain] = useState('a')
@@ -74,6 +97,7 @@ export default function TabCardsStand() {
         <TenderTabCards tabs={PLAIN} active={plain} label="Обычные" onSelect={(k) => { log({ plainSelect: k }); setPlain(k) }} />
       </div>
       <PopoverDemo />
+      <DocTreeDemo />
     </div>
   )
 }

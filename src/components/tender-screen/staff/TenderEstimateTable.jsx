@@ -24,7 +24,7 @@ export const DocTabsTree = memo(function DocTabsTree({ docNames, estimateItems, 
     </button>
   )
   const selectedKey = selectedSlotId ? liveTreeKey(selectedSlotId) : selected
-  return <DocTree label="Документы ВОР" arrowKeys selected={selectedKey} onSelect={key => {
+  return <DocTree label="Документы ВОР" dense arrowKeys selected={selectedKey} onSelect={key => {
     const row = rows.find(r => r.key === key)
     if (row?.slot) onSelectSlot?.(row.slot.slotId, row.docName)
     else onSelect(key)

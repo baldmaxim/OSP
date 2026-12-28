@@ -179,4 +179,8 @@ export const DEFAULT_LIMITS = {
   // вкладке «Доступ к API» — KEY_LIMITS в src/utils/apiKeys.js.
   serviceApiPerKey: { max: 600, windowMs: 60_000 },
   serviceApiConcurrentPerKey: 8,
+  // Клиентский ключ «Заявки на ДС: только создание» (src/lib/dcRequestsCreateApi.js): ключ у внешнего клиента, пределы — как у «Контрагентов»,
+  // а не служебные; одна заявка с файлом — три запроса. Подпись — там же, KEY_LIMITS.
+  dcRequestsCreatePerKey: { max: 60, windowMs: 60_000 },
+  dcRequestsCreateConcurrentPerKey: 2,
 }

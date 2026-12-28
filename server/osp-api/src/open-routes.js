@@ -23,6 +23,7 @@ import {
   COUNTERPARTIES_IMPORTS_URL, COUNTERPARTIES_IMPORT_JOB_URL, COUNTERPARTIES_IMPORTS_REASON, COUNTERPARTIES_IMPORT_JOB_REASON,
 } from './routes/counterpartiesImports.js'
 import { SERVICE_PROFILES } from './lib/serviceApi.js'
+import { DC_REQUESTS_CREATE_ROUTES } from './lib/dcRequestsCreateApi.js'
 
 export const OPEN_ROUTES = [
   // В-доп.8: владелец утвердил отдельный scope/key, только собственная БД + шлюз.
@@ -66,6 +67,9 @@ export const OPEN_ROUTES = [
     { method: 'GET', url: p.meUrl, kind: 'apiKey', reason: p.meReason },
     { method: 'POST', url: p.filesUrl, kind: 'apiKey', reason: p.filesReason },
   ]),
+  // Клиентский ключ «Заявки на ДС: только создание» (решение владельца 28.12.2026): пять адресов, шлюза /api/db у ключа нет. Регистрируются
+  // всегда; без шлюза (прежний портал) — 503.
+  ...DC_REQUESTS_CREATE_ROUTES.map(({ method, url, reason }) => ({ method, url, kind: 'apiKey', reason })),
   {
     method: 'GET', url: '/api/health', kind: 'open',
     reason: 'Проверка «служба жива» для выкладки и мониторинга: отдаёт только признаки настройки, без данных',

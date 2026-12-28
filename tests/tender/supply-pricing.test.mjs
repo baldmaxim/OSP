@@ -15,6 +15,7 @@ import * as XLSX from 'xlsx'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { invoiceJpeg, jpegPdf } from '../supply/lib/scan-pdf.mjs'
 import { normName } from '../../src/utils/supplyRateHelpers.js'
+import { READER_VERSION } from '../../src/utils/supplyOffers.js'
 
 const launch = browserLaunchOptions()
 const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
@@ -2015,14 +2016,14 @@ describe('Расценка снабжением: таблица', { skip: !launc
       const notesOf = (id) => page.evaluate((x) => window.__fakeDb.s3_documents.find((d) => d.id === x).notes, id)
       await page.waitForFunction(() => JSON.parse(window.__fakeDb.s3_documents.find((d) => d.id === 'doc-1c').notes).lines.length > 0, null, { timeout: 60000 })
       const book = JSON.parse(await notesOf('doc-1c'))
-      assert.equal(book.rv, 3)
+      assert.equal(book.rv, READER_VERSION, 'прочитано нынешней версией чтения')
       assert.equal(book.date, '2026-11-02')
       assert.deepEqual(book.lines.map((l) => [l.n, l.u, l.p]), [['Хомут монтажный (75)', 'упак', 737.25]])
 
       await page.waitForFunction(() => JSON.parse(window.__fakeDb.s3_documents.find((d) => d.id === 'doc-scan').notes).lines.length > 0, null, { timeout: 240000 })
       const read = JSON.parse(await notesOf('doc-scan'))
       assert.equal(read.ocr, true)
-      assert.equal(read.rv, 3)
+      assert.equal(read.rv, READER_VERSION, 'прочитано нынешней версией чтения')
       assert.equal(read.date, '2026-11-02')
       assert.equal(read.total?.ok, true, 'итог сошёлся')
       const lines = read.lines.map((l) => [l.n.replace(/\s+/g, ' '), l.u, l.q, l.p, l.un ?? 0])

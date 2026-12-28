@@ -584,6 +584,69 @@
     "body": null
   },
   {
+    "method": "GET",
+    "url": "/api/dc-requests-create/v1/counterparties",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС: только создание»: список контрагентов для выбора — ID, название, ИНН; клиентский ключ API портала с разделом dc_requests_create в заголовке X-API-Key (решение владельца 28.12.2026)",
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/dc-requests-create/v1/files",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС: только создание»: загрузка файла к заявке, созданной этим же ключом; скачивания, списка, правки и удаления нет; клиентский ключ API портала с разделом dc_requests_create в заголовке X-API-Key (решение владельца 28.12.2026)",
+    "body": [
+      "action",
+      "file_name",
+      "mime_type",
+      "notes",
+      "operation_id",
+      "request_id",
+      "sha256",
+      "size_bytes"
+    ]
+  },
+  {
+    "method": "GET",
+    "url": "/api/dc-requests-create/v1/me",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС: только создание»: проверка ключа, без данных; клиентский ключ API портала с разделом dc_requests_create в заголовке X-API-Key (решение владельца 28.12.2026)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/dc-requests-create/v1/objects",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС: только создание»: список объектов для выбора — ID и название; клиентский ключ API портала с разделом dc_requests_create в заголовке X-API-Key (решение владельца 28.12.2026)",
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/dc-requests-create/v1/requests",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "Внешний API «Заявки на ДС: только создание»: создание заявки на ДС; в ответе — ID и номер созданной заявки; клиентский ключ API портала с разделом dc_requests_create в заголовке X-API-Key (решение владельца 28.12.2026)",
+    "body": [
+      "amount_before",
+      "amount_contractor",
+      "counterparty_id",
+      "division",
+      "ds_number",
+      "ds_type",
+      "expected_approval_date",
+      "id",
+      "material_type",
+      "notes",
+      "object_id",
+      "vor_amount_before",
+      "works_description"
+    ]
+  },
+  {
     "method": "DELETE",
     "url": "/api/doc-check-md/files/:sourceId",
     "kind": "user",

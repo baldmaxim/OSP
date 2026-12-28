@@ -5,7 +5,8 @@
 
 // «1 поле», «2 поля», «5 полей».
 const plural = (n, one, few, many) => (n % 100 > 10 && n % 100 < 15 ? many : n % 10 === 1 ? one : n % 10 > 1 && n % 10 < 5 ? few : many)
-export const fieldsText = (n) => `не заполнено ${n} ${plural(n, 'поле', 'поля', 'полей')}`
+export const fieldsCount = (n) => `${n} ${plural(n, 'поле', 'поля', 'полей')}`
+export const fieldsText = (n) => `не заполнено ${fieldsCount(n)}`
 
 // Поля анкеты без годного ответа: пусто или у «выбора из списка» — не из нынешних вариантов.
 export function blankFields(fields, answers) {

@@ -4,7 +4,6 @@ import VorTable from '../vor-table/VorTable'
 import { nameMatches, searchWords } from '../vor-table/vorRows'
 import { formatAmount, parseAmount } from '../../utils/money'
 import { positionKopecks } from '../../utils/bidSitePricing'
-import VatMissing from './VatMissing'
 import { IconEye } from '../icons/ActionIcons'
 
 // Список «Материалы» или «Работы» расценки подрядчика: уникальные позиции ведомостей тендера, цена за единицу с НДС и примечание.
@@ -16,7 +15,7 @@ import { IconEye } from '../icons/ActionIcons'
 // 25.11.2026): своя колонка «Счёт» рядом с «Ценой СУ-10», кнопка открывает окно просмотра (просьба пользователя 25.11.2026 «не вижу
 // столбец со счётом и возможностью его посмотреть»).
 // Таблица — общая основа ВОР (components/vor-table): слева закреплены № и наименование, справа — цена и сумма, комментарий крайний
-// справа; на телефоне — карточки. «Только без цены» держит показанные позиции на месте, пока фильтр не переключат. Enter и
+// справа; на телефоне — карточки. «Без цены» держит показанные позиции на месте, пока фильтр не переключат. Enter и
 // Shift+Enter переходят к следующей и предыдущей цене (и за пределами смонтированных строк), Esc возвращает цену до правки.
 
 const fmtVolume = (v) => (v == null ? '—' : Number(v).toLocaleString('ru-RU', { maximumFractionDigits: 4 }))
@@ -25,8 +24,10 @@ const priceFrom = (raw) => {
   return v == null || v < 0 ? null : Math.round(v * 100) / 100
 }
 
+// Отбор (filters: query, onlyEmpty, onlyChanged) держит рабочее место: поле поиска и плашки стоят в одной строке с видами расценки.
+
 // Изменения позиции по ведомостям: [{ id, title, op, oldVolume, oldUnit }] — только выбранной ведомости, если она выбрана.
-function changesOf(p, changes, vorId, titleOf) {
+export function changesOf(p, changes, vorId, titleOf) {
   if (!changes?.size) return []
   const out = []
   for (const id of vorId ? [vorId] : p.files) {
@@ -60,19 +61,15 @@ function ChangeMark({ c, withTitle, unit }) {
 }
 
 export default function BidPositionsTable({ blockedKeys,
-  kind, positions, rates, history, tenderNumbers, canEdit, vors, vorId = '', onVorChange, titleOf, changes = null,
-  supply = null, supplyDocs = null, onSupplyDoc, onTakeSupply, supplyBusy = false, vatText = '', vatMissing = false, onPickVat, onCommit,
+  kind, positions, rates, history, tenderNumbers, canEdit, vors, vorId = '', titleOf, changes = null, filters, tableRef,
+  supply = null, supplyDocs = null, onSupplyDoc, onTakeSupply, supplyBusy = false, vatText = '', vatMissing = false, onCommit,
   onEditStart, onRevert,
 }) {
-  const [query, setQuery] = useState('')
-  const [onlyEmpty, setOnlyEmpty] = useState(false)
-  const [onlyChanged, setOnlyChanged] = useState(false)
+  const { query, onlyEmpty, onlyChanged } = filters
   const [drafts, setDrafts] = useState(() => new Map())
-  const tableRef = useRef(null)
   // Позиции, уже показанные под «Только без цены»: получив цену, остаются на месте до переключения фильтра или ведомости.
   const held = useRef({ scope: '', keys: new Set() })
   const multi = vors.length > 1
-  const hasChanges = !!changes?.size && positions.some((p) => changesOf(p, changes, vorId, titleOf).length)
   const showSupply = kind === 'material' && !!supply
   // Колонка «Счёт» — пока счета загрузились (null — база раньше 20270302 или ответ не пришёл: колонки нет, как раньше ссылок).
   const showDocs = showSupply && !!supplyDocs
@@ -259,35 +256,10 @@ export default function BidPositionsTable({ blockedKeys,
     { key: 'sum', title: `Итого${vatPart}, ₽`, width: 9, pin: 'right', offset: 0, align: 'num', className: 'bid-col-sum' },
     { key: 'note', title: 'Комментарий контрагента', width: 15, align: 'left', className: 'bid-col-note' },
   ]
-  const missing = list.length - totals.priced
-  const incomplete = missing > 0 || totals.unknown > 0
   const totalText = totals.sum == null ? '—' : formatAmount(totals.sum)
-  const noun = kind === 'material' ? 'материал' : 'работу'
+  const totalLabel = `Итого${vatPart}${totals.unknown > 0 ? ` · без объёма ${totals.unknown}` : ''}`
   return (
     <div className="bid-table-block">
-      <div className="bid-filters">
-        <input type="search" className="bid-search" placeholder={`Найти ${noun}…`} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Поиск по наименованию" />
-        {multi && (
-          <select className="bid-select" value={vorId} onChange={(e) => onVorChange(e.target.value)} aria-label="Ведомость ВОР">
-            <option value="">Все ВОР ({vors.length})</option>
-            {vors.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
-          </select>
-        )}
-        {/* Плашками с подложкой (просьба пользователя 25.11.2026: «только без цены недостаточно выделено»). */}
-        <label className={`bid-chip is-missing${onlyEmpty ? ' is-on' : ''}`}>
-          <input type="checkbox" checked={onlyEmpty} onChange={(e) => setOnlyEmpty(e.target.checked)} /> только без цены
-        </label>
-        {hasChanges && (
-          <label className={`bid-chip is-changes${onlyChanged ? ' is-on' : ''}`}>
-            <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} /> только изменения ВОР
-          </label>
-        )}
-        <span className={`bid-filters-total${incomplete ? ' is-incomplete' : ''}`}>
-          с ценой {totals.priced} из {list.length}{missing > 0 ? ` · без цены ${missing}` : ''}{totals.unknown > 0 ? ` · без объёма ${totals.unknown}` : ''}
-          {totals.sum == null ? ' · суммы нет' : ` · ${formatAmount(totals.sum)} ₽`}
-        </span>
-        {vatMissing && <VatMissing onPick={onPickVat} />}
-      </div>
       {list.length === 0
         ? <div className="bid-state">{onlyEmpty && !searchWords(query).length && !onlyChanged ? 'Все позиции с ценой.' : 'Ничего не нашлось.'}</div>
         : (
@@ -299,8 +271,8 @@ export default function BidPositionsTable({ blockedKeys,
             rows={rows}
             cell={cell}
             phoneRow={phoneRow}
-            footerRows={[{ id: 'total', label: `Итого${vatPart}`, cells: { sum: totalText } }]}
-            phoneFooter={<div className="bid-card-foot"><span>Итого{vatPart}</span><span>{totalText} ₽</span></div>}
+            footerRows={[{ id: 'total', label: totalLabel, cells: { sum: totalText } }]}
+            phoneFooter={<div className="bid-card-foot"><span>{totalLabel}</span><span>{totalText} ₽</span></div>}
           />
         )}
     </div>

@@ -56,8 +56,10 @@ describe('Скачивание файла: без новой вкладки и �
   }
 
   const openKp = (flags = {}) => open('route=/kp-review&kpReview=1', '.kprv-table', flags)
+  // Word открывается в самом окне (13.11.2026), «Скачать» — в его шапке рядом с именем файла.
+  const PREVIEW_DOWNLOAD = '.s3-doc-preview .s3-doc-preview-name button:has-text("Скачать")'
   const openPreview = (flags = {}) => open(`route=${encodeURIComponent('/dc-requests?file=dcf-2')}&dcStats=1&shell=1`,
-    '.s3-doc-modal button.s3-doc-btn-primary', flags)
+    PREVIEW_DOWNLOAD, flags)
   const kpButton = async (page) => {
     await page.locator('.kprv-stage[data-stage="all"]').click()
     return page.locator('.kprv-kp[data-kp="kp-2"] .kprv-icon-btn[aria-label="Скачать КП"]')
@@ -95,7 +97,7 @@ describe('Скачивание файла: без новой вкладки и �
   it('окно просмотра: долгий файл — плашка внизу, повторное нажатие второй файл не качает', async () => {
     const { page, errors, dialogs, downloads, stayed, close } = await openPreview({ __fakeFileDelay: 1200 })
     try {
-      const btn = page.locator('.s3-doc-modal button.s3-doc-btn-primary')
+      const btn = page.locator(PREVIEW_DOWNLOAD)
       const first = page.waitForEvent('download')
       await btn.click()
       const toast = page.locator('.fdl-toast')
@@ -115,7 +117,7 @@ describe('Скачивание файла: без новой вкладки и �
   it('отмена на плашке: файла нет, сообщений нет', async () => {
     const { page, errors, dialogs, downloads, stayed, close } = await openPreview({ __fakeFileDelay: 5000 })
     try {
-      await page.locator('.s3-doc-modal button.s3-doc-btn-primary').click()
+      await page.locator(PREVIEW_DOWNLOAD).click()
       await page.locator('.fdl-toast').waitFor()
       await page.getByRole('button', { name: 'Отменить скачивание «Письмо.docx»' }).click()
       await page.locator('.fdl-toast').waitFor({ state: 'detached', timeout: 1000 })

@@ -91,6 +91,11 @@ describe('Реестр заявок на ДС: файлы и вид после �
   }
   const rowOf = (page, ds) => page.locator('.dcr-table tbody tr', { hasText: `ДС-${ds}` })
   const chip = (row, name) => row.locator('.dcr-doc-chip-desc', { hasText: name })
+  // Итоговые документы свёрнуты (03.12.2026): в заголовке — их число, список — по нажатию.
+  const openFinal = async (row) => {
+    await row.locator('.dcr-final-docs-toggle').click()
+    await row.locator('.dcr-final-docs.is-open').waitFor()
+  }
   // Прокручивается блок таблицы под закреплённой шапкой.
   const scrollTop = (page) => page.evaluate(() => document.querySelector('.dc-requests-page .table-container').scrollTop)
 
@@ -98,7 +103,9 @@ describe('Реестр заявок на ДС: файлы и вид после �
     const { page, errors, close } = await open('&maxRows=1000&dcOldFiles=1200')
     try {
       // 1200 старых файлов + 5 файлов реестра: файлы реестра — самые новые, с 1201-й строки.
-      await chip(rowOf(page, 'd4').locator('.dcr-final-docs'), 'ДС подписанное.pdf').waitFor({ timeout: 30000 })
+      await rowOf(page, 'd4').locator('.dcr-final-docs-count', { hasText: '1' }).waitFor({ timeout: 30000 })
+      await openFinal(rowOf(page, 'd4'))
+      await chip(rowOf(page, 'd4').locator('.dcr-final-docs'), 'ДС подписанное.pdf').waitFor()
       await chip(rowOf(page, 'd2').locator('.dcr-report-docs'), 'Отчёт.pdf').waitFor()
       assert.equal(await rowOf(page, 'd2').locator('.dcr-docs-summary').textContent(), 'Файлы: 2')
       const reads = await page.evaluate(() => window.__supabaseStats.requests
@@ -121,6 +128,8 @@ describe('Реестр заявок на ДС: файлы и вид после �
     })
     try {
       const d1 = rowOf(page, 'd1')
+      await openFinal(d1)
+      await openFinal(rowOf(page, 'd4'))
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), d1.getByRole('button', { name: '+ Итоговый документ' }).click()])
       await chooser.setFiles({ name: 'ДС №7 подписанное.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') })
       await page.locator('.dcr-doc-modal').getByRole('button', { name: 'Загрузить' }).click()

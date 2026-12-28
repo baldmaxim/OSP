@@ -1,7 +1,7 @@
 // «Администрирование» → «Доступ к API»: помощники и адаптер (без браузера) и вкладка в Chromium (стенд
 // tests/tender/ui, route=/stand/api-keys — «сервер» ключей в памяти). Сервер и база — tests/osp-api/api-keys.test.mjs.
 //   • список: права, срок, статус, использование, ключи из настроек сервера;
-//   • шесть типов ключа — расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры», «Заявки на ДС», «Контрагенты» (три права внутри семейства): у каждого свой адрес
+//   • семь типов ключа — расценки, EstiMat, выгрузка заявок ДП/ДС, «Тендеры», «Заявки на ДС» (полный и только создание), «Контрагенты» (три права внутри семейства): у каждого свой адрес
 //     проверки, пример запроса и пределы, права не смешиваются и тип после выпуска не меняется; подписи вызовов выгрузки и
 //     «Контрагентов» в журнале; список показывает тип ключа;
 //   • выпуск: проверка формы, ключ — в окне один раз, закрывается только кнопкой, в запросе ключа нет;
@@ -16,11 +16,11 @@ import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import {
   accessEditable, callReasonText, callResourceText, checkUrl, curlExample, exampleUrl, formatDate, keyFormError, keyLimits, keyPatch, keyResource,
-  kindLabel, resourceLabel, scopeChoiceAllowed, scopeKind, usageText, COUNTERPARTIES_SCOPES, SERVICE_SCOPES,
+  kindLabel, resourceLabel, scopeChoiceAllowed, scopeKind, usageText, CLIENT_SCOPES, COUNTERPARTIES_SCOPES, SERVICE_SCOPES,
 } from '../../src/utils/apiKeys.js'
 import { createApiKeysClient } from '../../src/api/apiKeysClient.js'
 // Список ресурсов — настоящий, с сервера: адреса проверки и примера у каждой записи.
-import { API_RESOURCES, COUNTERPARTIES_SCOPES as SERVER_COUNTERPARTIES_SCOPES, SERVICE_SCOPES as SERVER_SERVICE_SCOPES } from '../../server/osp-api/src/lib/apiKeys.js'
+import { API_RESOURCES, CLIENT_SCOPES as SERVER_CLIENT_SCOPES, COUNTERPARTIES_SCOPES as SERVER_COUNTERPARTIES_SCOPES, SERVICE_SCOPES as SERVER_SERVICE_SCOPES } from '../../server/osp-api/src/lib/apiKeys.js'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 
 const ORIGIN = 'https://portal.example.invalid'
@@ -174,6 +174,27 @@ describe('Доступ к API: помощники и адаптер', () => {
     }
     assert.deepEqual(['tenders:tenders', 'tenders:files:list', 'dc_requests:me', 'dc_requests:dc_requests', 'dc_requests:files:upload'].map((r) => callResourceText(API_RESOURCES, r)),
       ['Тендеры: tenders', 'Тендеры: файлы — list', 'Заявки на ДС: проверка ключа', 'Заявки на ДС: dc_requests', 'Заявки на ДС: файлы — upload'])
+  })
+
+  it('клиентский ключ «Заявки на ДС: только создание»: отдельный тип, адреса, пример без ключа, пределы как на сервере, подписи вызовов', () => {
+    assert.deepEqual(CLIENT_SCOPES, [...SERVER_CLIENT_SCOPES], 'клиентские ключи — те же, что на сервере')
+    const form = { name: 'ООО «Клиент»', scopes: ['dc_requests_create'], expiresOn: '', note: '' }
+    assert.equal(keyFormError(form, '2026-12-28'), '')
+    for (const other of ['kp', 'estimat', 'doc_review', 'tenders', 'dc_requests', 'counterparties_read']) {
+      assert.match(keyFormError({ ...form, scopes: ['dc_requests_create', other] }, '2026-12-28'), /отдельные типы/, other)
+      assert.equal(scopeChoiceAllowed(['dc_requests_create'], other), false, other)
+      assert.equal(scopeChoiceAllowed([other], 'dc_requests_create'), false, other)
+    }
+    assert.match(keyFormError(form, '2026-12-28', { originalScopes: ['dc_requests'] }), /Тип ключа/)
+    assert.equal(kindLabel(['dc_requests_create']), 'Заявки на ДС: создание')
+    const resource = resourceOf('dc_requests_create')
+    assert.equal(checkUrl(ORIGIN, resource), `${ORIGIN}/api/dc-requests-create/v1/me`)
+    assert.match(curlExample(ORIGIN, resource, 'synthetic'), /^curl -H "X-API-Key: <ключ>" "https:\/\/portal\.example\.invalid\/api\/dc-requests-create\/v1\//)
+    assert.equal(DEFAULT_LIMITS.dcRequestsCreatePerKey.windowMs, 60_000)
+    assert.equal(keyLimits(['dc_requests_create']),
+      `не чаще ${DEFAULT_LIMITS.dcRequestsCreatePerKey.max} запросов в минуту, до ${DEFAULT_LIMITS.dcRequestsCreateConcurrentPerKey} запросов одновременно`)
+    assert.deepEqual(['me', 'requests', 'objects', 'counterparties', 'files:upload'].map((r) => callResourceText(API_RESOURCES, `dc_requests_create:${r}`)),
+      ['проверка ключа', 'новая заявка', 'список объектов', 'список контрагентов', 'файлы — upload'].map((t) => `Заявки на ДС: создание: ${t}`))
   })
 
   it('«Контрагенты»: тип ключа, выбор прав внутри семейства без смешения, адреса, пример без ключа и пределы как на сервере', () => {
@@ -565,6 +586,38 @@ describe('Доступ к API: вкладка', { skip: !launch && 'Нет Chrom
       await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()
       await dialog.waitFor({ state: 'detached' })
       assert.deepEqual(await rowOf(page, 'Робот ДС').locator('.ak-chip').allInnerTexts(), ['Заявки на ДС: полный доступ (служебный ключ)'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('выпуск клиентского ключа «Заявки на ДС: только создание»: пояснение границ, адреса в окне ключа, тип в списке', async () => {
+    const { page, errors, close } = await open()
+    try {
+      await page.getByRole('button', { name: /Выпустить ключ/ }).click()
+      const drawer = page.getByRole('dialog', { name: 'Выпустить ключ доступа' })
+      await drawer.getByLabel(/Заявки на ДС: только создание/).check()
+      for (const label of [/Заявки на ДС: полный доступ/, /Расценки от подрядчиков/, /Контрагенты — чтение/]) {
+        assert.equal(await drawer.getByLabel(label).isDisabled(), true, String(label))
+      }
+      const about = await drawer.locator('.ak-scopes').innerText()
+      assert.match(about, /Изменить, удалить и прочитать заявку не может/)
+      assert.match(about, /названия и ИНН всех контрагентов/)
+      await drawer.getByLabel(/Название/).fill('ООО «Клиент»')
+      await drawer.getByRole('button', { name: 'Выпустить ключ' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Ключ выпущен' })
+      await dialog.waitFor()
+      const text = await dialog.innerText()
+      const origin = new URL(stand.url).origin
+      for (const url of ['requests', 'files', 'me']) assert.ok(text.includes(`${origin}/api/dc-requests-create/v1/${url}`), url)
+      assert.doesNotMatch(text, /\/api\/db|служебный ключ/, 'адресов полного ключа клиенту не показываем')
+      assert.match(text, /не чаще 60 запросов в минуту, до 2 запросов одновременно/)
+      const issue = (await requests(page)).find((r) => r.method === 'POST' && r.path === '/api/admin/api-keys')
+      assert.deepEqual(issue.body.scopes, ['dc_requests_create'])
+      await dialog.getByRole('button', { name: 'Я сохранил ключ' }).click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.deepEqual(await rowOf(page, 'ООО «Клиент»').locator('.ak-chip').allInnerTexts(), ['Заявки на ДС: только создание (клиентский ключ)'])
       assert.deepEqual(errors, [])
     } finally {
       await close()

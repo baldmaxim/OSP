@@ -180,6 +180,8 @@ describe('Ответственные на стенде: /admin и /dc-requests',
     for (const t of ['roles', 'user_roles', 'responsible_pickers', 'responsible_eligibility']) window.__fakeTouch?.(t)
   }
   const tableRow = (page, label) => page.locator('.rsp-table tbody tr', { hasText: label })
+  // Строки выборов из базы; первой в таблице стоит своя строка «Дежурный по тендерам» (24.12.2026).
+  const PICKER_ROWS = '.rsp-table tbody tr:not(.rsp-duty-row)'
 
   it('/admin: вкладка «Ответственные» — строка на выбор, роли, добавленные лично, сколько в списке; не админу вкладки нет', async () => {
     const { page, errors, close } = await open('route=/admin')
@@ -187,8 +189,10 @@ describe('Ответственные на стенде: /admin и /dc-requests',
       await page.locator('.admin-tab', { hasText: 'Пользователи' }).waitFor({ timeout: 120000 })
       await page.evaluate(ADMIN_DATA)
       await page.locator('.admin-tab', { hasText: 'Ответственные' }).click()
-      await page.locator('.rsp-table tbody tr').first().waitFor()
-      assert.equal(await page.locator('.rsp-table tbody tr').count(), 3)
+      await page.locator(PICKER_ROWS).first().waitFor()
+      assert.deepEqual(await page.locator('.rsp-table tbody .rsp-picker').allInnerTexts(),
+        ['Дежурный по тендерам', 'Ответственный заявки', 'Ответственный за статус ОКС', 'Ответственный СТО'])
+      assert.equal(await page.locator(PICKER_ROWS).count(), 3)
       const resp = tableRow(page, 'Ответственный заявки')
       assert.match(await resp.innerText(), /Заявки на ДС · \/dc-requests/)
       assert.match(await resp.locator('td[data-label="Добавлены лично"]').innerText(), /Инженерова И\. И\./)
@@ -235,7 +239,7 @@ describe('Ответственные на стенде: /admin и /dc-requests',
         .map(r => `${r.role || r.user_id}:${r.allow}`).sort())
       assert.deepEqual(saved, ['otiz:true', 'u-eng:true', 'u-eng2:true', 'u-otiz2:false'].sort())
       const resp = tableRow(page, 'Ответственный заявки')
-      await page.waitForFunction(() => /ОТИЗ/.test(document.querySelector('.rsp-table tbody tr')?.textContent || ''))
+      await page.waitForFunction((sel) => /ОТИЗ/.test(document.querySelector(sel)?.textContent || ''), PICKER_ROWS)
       assert.match(await resp.locator('td[data-label="Исключены"]').innerText(), /Бухова Б\. Б\./)
       assert.equal((await resp.locator('td[data-label="В списке"]').innerText()).trim(), '3')
       // Записи в базу — без лишних: строку «u-eng» не трогали.

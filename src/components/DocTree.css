@@ -64,13 +64,13 @@
   padding: 0 0.4375rem;
   border-radius: 9px;
   background: var(--bg-tertiary);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: 0.6875rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
-.doc-tree-tab.active .doc-tree-count { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.doc-tree-tab.active .doc-tree-count { background: rgba(15, 23, 42, 0.32); color: #fff; }
 
 /* «Объединённый»: крупнее, со значком и сводкой справа (на узком экране сводка переносится под название). */
 .doc-tree-parent { flex-wrap: wrap; row-gap: 0.125rem; padding: 0.5625rem 0.875rem; font-size: 0.875rem; font-weight: 600; }
@@ -88,7 +88,7 @@
 [data-theme='dark'] .doc-tree-icon { color: #cbd5e1; }
 .doc-tree-parent.active .doc-tree-icon { background: rgba(255, 255, 255, 0.22); color: #fff; }
 .doc-tree-hint { margin-left: auto; color: var(--text-tertiary); font-size: 0.75rem; font-style: italic; font-weight: 500; }
-.doc-tree-parent.active .doc-tree-hint { color: rgba(255, 255, 255, 0.78); }
+.doc-tree-parent.active .doc-tree-hint { color: #fff; }
 
 /* Кнопка вплотную справа от плашки (значок xlsx): общая рамка, у выбранной плашки — её цвет. */
 .doc-tree-plate.has-addon > .doc-tree-tab { border-radius: 4px 0 0 4px; }
@@ -118,6 +118,19 @@
 .doc-tree-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.125rem 0.75rem; min-width: 0; }
 .doc-tree-below { padding: 0.125rem 0 0.25rem 0.75rem; }
 
+/* ── Плотный вид: без рамки вокруг дерева, строки ниже, действия — своей колонкой ─────────────────── */
+.doc-tree.is-dense { --doc-tree-mid: calc(0.25rem + 0.5625rem + 1px); margin: 0 0 0.5rem; padding: 0; border: 0; background: none; }
+.is-dense .doc-tree-row { flex-wrap: nowrap; gap: 0.5rem; }
+.is-dense .doc-tree-row.is-parent > .doc-tree-plate { flex: 1 1 0; }
+.is-dense .doc-tree-parent { flex-wrap: nowrap; min-height: 2.5rem; padding: 0.1875rem 0.75rem; }
+.is-dense .doc-tree-child { padding: 0.25rem 0.625rem; }
+.is-dense .doc-tree-hint { font-style: normal; }
+.is-dense .doc-tree-meta { flex: 1 1 0; }
+.is-dense .doc-tree-action { display: flex; flex: 0 0 var(--doc-tree-act, 9rem); align-items: center; gap: 0.375rem; min-width: 0; }
+.is-single .doc-tree-tab { cursor: default; }
+.is-single .doc-tree-tab:hover { border-color: var(--border-color); }
+.is-single .doc-tree-label { color: var(--text-primary); }
+
 /* Телефон: длинные имена переносятся, а не обрезаются (подсказки при наведении там нет). */
 @media (max-width: 768px) {
   .doc-tree { padding: 0.625rem 0.625rem 0.75rem; }
@@ -125,4 +138,13 @@
   .doc-tree-node::before, .doc-tree-node::after { left: -0.6875rem; }
   .doc-tree-node::after { width: 0.6875rem; }
   .doc-tree-label { white-space: normal; overflow-wrap: anywhere; }
+  /* Плотный вид: сведения — под названием, действия — своей строкой под плашкой. */
+  .is-dense .doc-tree-row { flex-wrap: wrap; gap: 0.25rem; }
+  .is-dense .doc-tree-row.is-parent > .doc-tree-plate { flex: 1 1 100%; }
+  .is-dense .doc-tree-parent { flex-wrap: wrap; padding: 0.375rem 0.625rem; }
+  .is-dense .doc-tree-icon { display: none; }
+  .is-dense .doc-tree-hint { width: 100%; margin-left: 0; }
+  .is-dense .doc-tree-meta { flex: 1 1 100%; padding: 0 0.25rem; }
+  .is-dense .doc-tree-action { flex: 1 1 100%; }
+  .is-dense .doc-tree-action:empty { display: none; }
 }

@@ -107,8 +107,9 @@
 
 - **Устройство.** `src/pages/TenderDetailPage.jsx` остаётся страницей данных: загрузки, обработчики, права (`canEdit('tenders')`,
   `hideNotes` по охвату объекта — прежние). Разметку каркаса отдаёт `src/components/tender-screen/TenderScreen.jsx`:
-  `TenderCrumbs`, `TenderHead` (заголовок, статус, значки, адрес), `TenderFacts` (таблица сведений по конфигу столбцов),
-  `TenderTabCards` (вкладки-карточки), `TenderSubTabs`, `TenderArchive`, `TenderPopover`, `useTenderTabParam`. Разделы сотрудника
+  `TenderCrumbs`, `TenderHead` (путь, заголовок, статус, адрес, плашки и значки одной строкой), `TenderFacts` (сведения: `variant="line"` —
+  строкой в шапке, `table` — столбцами в «Плане затрат»), `TenderNotes` (примечание: `notesFilled` — раскрыто сразу, `alert` — состояние
+  записи под ним), `TenderTabCards` (вкладки корешками в шапке), `TenderSubTabs`, `TenderArchive`, `TenderPopover`, `useTenderTabParam`. Разделы сотрудника
   (`tender-screen/staff/`): `TenderPackageSection` (2.1), `TenderAnalysisSection` (+ `TenderMaterialsPane`, 2.2), `TenderProposalsSection`
   (2.3), `TenderParticipantsSection` (2.4), `TenderEstimateTable` (таблица и дерево ВОР, вынесены из страницы), `TenderHistoryDialog`.
   Разделы получают данные и обработчики пропами, сами к серверу не ходят (кроме встроенных таблиц документов, файлов и шифров РД).
