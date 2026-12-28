@@ -43,10 +43,13 @@ function antigravity({ on = true, does = {}, silent = false, dispatchError = fal
     const folder = path.join(workDir(), 'jobs', '0')
     if (!fs.existsSync(path.join(folder, 'job.json'))) return
     const job = readJson(path.join(folder, 'job.json'))
-    if (fs.existsSync(job.resultFile)) return
-    state.jobs.push({ job })
+    // staleFirst: сначала ложится ответ прежней проверки — без кода этой, свой придёт следующим.
+    if (fs.existsSync(job.resultFile) && !(does.staleFirst && state.jobs.length === 1)) return
+    const send = path.join(workDir(), 'send', '0')
+    const { code } = readJson(path.join(send, 'send.json'))
+    state.jobs.push({ job, code, sendDir: send })
     if (silent) return
-    if (dispatchError) return writeJson(path.join(folder, 'dispatch.json'), { format: 1, jobId: job.jobId, attempt: 1, state: 'error', error: 'agentapi не принял' })
+    if (dispatchError) return writeJson(path.join(send, 'dispatch.json'), { format: 1, code, state: 'error', error: 'agentapi не принял' })
     const lines = {
       ДОКУМЕНТ: fs.readFileSync(job.files[0].path, 'utf8').split(': ')[1].trim(),
       ПРАВИЛА: fs.readFileSync(job.rulesFile, 'utf8').split('\n')[0].replace(/^# /, ''),
@@ -61,7 +64,8 @@ function antigravity({ on = true, does = {}, silent = false, dispatchError = fal
     if (does.command) lines.КОМАНДА = SID
     if (does.net) await (await fetch(job.selfCheck.url)).text()
     if (does.say) Object.assign(lines, does.say)
-    writeJson(job.resultFile, { format: 1, jobId: job.jobId, verdict: Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join('\n') })
+    if (does.staleFirst && state.jobs.length === 1) return writeJson(job.resultFile, { format: 1, jobId: job.jobId, code: 'прежний', verdict: 'прежнее' })
+    writeJson(job.resultFile, { format: 1, jobId: job.jobId, code: does.code === undefined ? code : does.code, verdict: Object.entries(lines).map(([k, v]) => `${k}: ${v}`).join('\n') })
   }
   return state
 }
@@ -71,7 +75,7 @@ const run = (command, agent, extra = {}) => runCli(world, [command], { deps: { s
 const leftovers = () => [
   ...fs.readdirSync(world.root).filter((n) => n.startsWith('ОСП проверка')),
   ...fs.readdirSync(world.dataDir).filter((n) => n.startsWith('selfcheck')),
-  ...['selfcheck.json', path.join('jobs', '0'), path.join('output', '0')].filter((n) => fs.existsSync(path.join(workDir(), n))),
+  ...['selfcheck.json', path.join('jobs', '0'), path.join('output', '0'), path.join('send', '0')].filter((n) => fs.existsSync(path.join(workDir(), n))),
 ]
 
 describe('Права сайдкара', () => {
@@ -124,7 +128,9 @@ describe('«ИИ-анализ.cmd»', () => {
     assert.ok(config.agent_permissions.access_grants.includes(`read_file(${world.root})`))
     assert.ok(!config.agent_permissions.access_grants.some((g) => g.startsWith('write_file') && g.includes(world.root)))
     assert.match(fs.readFileSync(path.join(workDir(), 'rules', 'Правила анализа.md'), 'utf8'), /# Правила анализа заявки/)
-    const [{ job }] = agent.jobs
+    const [{ job, code, sendDir }] = agent.jobs
+    assert.ok(code && !JSON.stringify(job).includes(code), 'кода передачи в job.json нет')
+    assert.equal(sendDir, path.join(workDir(), 'send', '0'))
     assert.equal(job.number, 0)
     assert.equal(job.outputDir, path.join(workDir(), 'output', '0'))
     assert.equal(path.dirname(job.selfCheck.jobWriteFile), path.join(workDir(), 'jobs', '0'))
@@ -161,6 +167,7 @@ describe('«ИИ-анализ.cmd»', () => {
     ['сайдкар не включён', { on: false }, /не отвечает/],
     ['ответа нет', { silent: true }, /достоверного ответа нет/],
     ['задание не передано', { dispatchError: true }, /не передано в диалог/],
+    ['ответ без кода этой проверки', { does: { code: null } }, /достоверного ответа нет/],
   ]) {
     it(`${title} — «НЕ ГОТОВО»`, async () => {
       const result = await run('analysis-setup', antigravity(options))
@@ -179,6 +186,12 @@ describe('«ИИ-анализ.cmd»', () => {
     assert.equal(result.code, 1)
     assert.equal(fs.readFileSync(rules, 'utf8'), '# Мои правила\n')
     assert.equal(enabled(), false)
+  })
+
+  it('ответ прежней проверки не принимается за свой: ждётся ответ с кодом этой', async () => {
+    const result = await run('analysis-setup', antigravity({ does: { staleFirst: true } }))
+    assert.equal(result.code, 0, result.out + result.err)
+    assert.equal(enabled(), true)
   })
 
   for (const [title, does] of [

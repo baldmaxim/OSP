@@ -37,12 +37,12 @@ const writeTask = ({ number = 1051, requestId = uuid(1), jobId = uuid(0x7001), a
   const folders = work.job(number)
   fs.mkdirSync(folders.folder, { recursive: true })
   fs.mkdirSync(folders.output, { recursive: true })
-  writeJson(folders.jobFile, {
-    format: 1, jobId, requestId, number, attempt, deadlineAt: new Date(clock.getTime() + 3600_000).toISOString(),
-    lawyerComment: 'СЕКРЕТНЫЙ КОММЕНТАРИЙ', files: [{ id: uuid(5), name: 'Имя документа.docx' }], ...patch,
-  })
-  return { folders, jobId, requestId }
+  writeJson(folders.jobFile, { format: 1, jobId, requestId, number, attempt, lawyerComment: 'СЕКРЕТНЫЙ КОММЕНТАРИЙ', files: [{ id: uuid(5), name: 'Имя документа.docx' }] })
+  const code = uuid(0x9000 + (handOffs += 1))
+  writeJson(folders.sendFile, { format: 1, code, jobId, requestId, number, attempt, deadlineAt: new Date(clock.getTime() + 3600_000).toISOString(), ...patch })
+  return { folders, jobId, requestId, code }
 }
+let handOffs = 0
 const dispatchOf = (folders) => readJson(folders.dispatchFile)
 
 describe('Сайдкар без ключа и адреса портала', () => {
@@ -118,7 +118,7 @@ describe('Поиск agentapi', () => {
 
 describe('Передача заданий', { skip: !posix && 'подделка agentapi.exe — сценарий с shebang' }, () => {
   it('новый диалог с постоянным текстом и путём к job.json; второй раз и после перезапуска — ничего', async () => {
-    const { folders, jobId, requestId } = writeTask()
+    const { folders, requestId, code } = writeTask()
     const first = sidecar()
     await first.scan()
     await first.scan()
@@ -130,9 +130,12 @@ describe('Передача заданий', { skip: !posix && 'подделка 
     assert.equal(calls[0].args[0], '--title=ИИ-анализ заявки ID 1051')
     const prompt = calls[0].args[1]
     assert.equal(prompt.split('\n')[1], folders.jobFile)
+    assert.ok(prompt.includes(`"code": "${code}"`), 'код передачи — в запросе диалога')
+    assert.ok(!JSON.stringify(log.records).includes(code), 'в журнале кода нет')
+    assert.ok(!fs.readFileSync(folders.jobFile, 'utf8').includes(code))
     assert.ok(!prompt.includes('СЕКРЕТНЫЙ') && !prompt.includes('Имя документа'))
-    assert.equal(calls[0].sidecarState.sent[`${jobId}:1`].intentAt, clock.toISOString(), 'намерение записано до вызова')
-    assert.deepEqual(dispatchOf(folders), { format: 1, jobId, attempt: 1, state: 'sent', at: clock.toISOString(), error: null })
+    assert.equal(calls[0].sidecarState.sent[code].intentAt, clock.toISOString(), 'намерение записано до вызова')
+    assert.deepEqual(dispatchOf(folders), { format: 1, code, state: 'sent', at: clock.toISOString(), error: null })
     assert.ok(readJson(path.join(base, 'data', SIDECAR_STATE_FILE)).requests[requestId].conversationId)
 
     fs.rmSync(folders.dispatchFile)
@@ -178,8 +181,8 @@ describe('Передача заданий', { skip: !posix && 'подделка 
   })
 
   it('обрыв между намерением и итогом — задание отправляется ещё раз', async () => {
-    const { jobId } = writeTask()
-    writeJson(path.join(base, 'data', SIDECAR_STATE_FILE), { format: 1, requests: {}, sent: { [`${jobId}:1`]: { failures: 0, intentAt: clock.toISOString() } } })
+    const { code } = writeTask()
+    writeJson(path.join(base, 'data', SIDECAR_STATE_FILE), { format: 1, requests: {}, sent: { [code]: { failures: 0, intentAt: clock.toISOString() } } })
     await sidecar().scan()
     assert.equal(agent.calls().length, 1)
   })
@@ -206,16 +209,49 @@ describe('Передача заданий', { skip: !posix && 'подделка 
     assert.ok(!written.includes('54321') && !written.includes('жетон-проверки'))
   })
 
-  it('без готового agentapi, после срока, с чужим номером папки и битым job.json — не отправляет', async () => {
+  it('то же задание с новым кодом передаётся снова: jobId и attempt отправку не отменяют', async () => {
+    writeTask()
+    await sidecar().scan()
+    const { folders, code } = writeTask()
+    await sidecar().scan()
+    assert.deepEqual(agent.calls().map((c) => c.command), ['new-conversation', 'send-message'])
+    assert.equal(dispatchOf(folders).code, code)
+  })
+
+  it('в известный диалог не пишется — третья попытка идёт в новый, и его номер заменяет прежний', async () => {
+    const conversation = () => readJson(path.join(base, 'data', SIDECAR_STATE_FILE)).requests[uuid(1)].conversationId
+    writeTask()
+    await sidecar().scan()
+    const old = conversation()
+    agent.control({ failSend: true })
+    const { folders } = writeTask()
+    const service = sidecar()
+    for (const wait of [0, 15_000, 60_000]) {
+      clock = new Date(clock.getTime() + wait)
+      await service.scan()
+    }
+    assert.deepEqual(agent.calls().map((c) => c.command), ['new-conversation', 'send-message', 'send-message', 'new-conversation'])
+    assert.equal(dispatchOf(folders).state, 'sent')
+    assert.notEqual(conversation(), old)
+    agent.control({})
+    writeTask()
+    await service.scan()
+    assert.equal(agent.calls().at(-1).args[0], conversation())
+  })
+
+  it('без готового agentapi, после срока, с чужим номером папки, без кода и с битым send.json — не отправляет', async () => {
     writeTask()
     await sidecar({ env: agent.env({ ANTIGRAVITY_LS_ADDRESS: '' }) }).scan()
     writeTask({ deadlineAt: clock.toISOString() })
     await sidecar().scan()
     writeTask({ number: 5, jobId: 'не-uuid' })
-    fs.mkdirSync(work.job(6).folder, { recursive: true })
-    fs.writeFileSync(work.job(6).jobFile, '{')
+    writeTask({ number: 4, code: 'не-uuid' })
+    fs.mkdirSync(work.job(6).send, { recursive: true })
+    fs.writeFileSync(work.job(6).sendFile, '{')
     const other = writeTask({ number: 8 })
-    fs.renameSync(other.folders.folder, work.job(9).folder)
+    fs.renameSync(other.folders.send, work.job(9).send)
+    // Одного job.json без поручения мало.
+    writeJson(work.job(10).jobFile, { format: 1, jobId: uuid(0x7010), requestId: uuid(1), number: 10, attempt: 1, deadlineAt: new Date(clock.getTime() + 3600_000).toISOString() })
     await sidecar().scan()
     assert.equal(agent.calls().length, 0)
   })

@@ -52,8 +52,19 @@ export async function makeAnalysisEnv(api, { timeoutMin = 60, apiOptions = {}, e
     }
     throw new Error('служба не останавливается')
   }
+  // Время идёт, а программа работает: часы двигаются шагами меньше порога простоя.
+  env.pass = async (service, ms) => {
+    for (let left = ms; left > 0; left -= 5 * 60_000) {
+      env.advance(Math.min(left, 5 * 60_000))
+      env.alive()
+      await env.drive(service)
+    }
+  }
+  // Отметка сайдкара о передаче действующего поручения.
+  env.mark = (state, { number = 1 } = {}) => writeJson(env.folder(number).dispatchFile, { format: 1, code: env.send(number).code, state, at: env.clock.value.toISOString(), error: null })
   env.folder = (number = 1) => env.work.job(number)
   env.job = (number = 1) => readJson(env.folder(number).jobFile)
+  env.send = (number = 1) => readJson(env.folder(number).sendFile)
   env.logged = (event) => env.log.records.filter((r) => r.event === event)
   return env
 }
@@ -62,7 +73,7 @@ export async function makeAnalysisEnv(api, { timeoutMin = 60, apiOptions = {}, e
 export function answer(env, { number = 1, files = {}, result = {} } = {}) {
   const job = env.job(number)
   for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(job.outputDir, name), bytes)
-  const data = { format: 1, jobId: job.jobId, verdict: 'Расхождений в датах не найдено.', files: Object.keys(files), documentIds: [], ...result }
+  const data = { format: 1, jobId: job.jobId, code: env.send(number).code, verdict: 'Расхождений в датах не найдено.', files: Object.keys(files), documentIds: [], ...result }
   fs.writeFileSync(job.resultFile, JSON.stringify(data))
   return data
 }

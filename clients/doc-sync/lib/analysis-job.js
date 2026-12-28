@@ -43,7 +43,8 @@ async function verified({ file, size, sha256, mtimeMs = null }, fsp) {
 }
 
 async function locate(root, rec, fsp) {
-  if (!rec || rec.unlinked || rec.state !== 'ok' || !rec.sha256) return null
+  // Удалённый или заменённый на портале файл лежит в «9. Редакции»: документом заявки он больше не является.
+  if (!rec || rec.unlinked || rec.goneAt || rec.state !== 'ok' || !rec.sha256) return null
   const at = (rel) => relToAbs(root, rel)
   if (!rec.modifiedOnPc && rec.path) {
     const own = await verified({ file: at(rec.path), size: rec.size, sha256: rec.sha256, mtimeMs: rec.mtimeMs }, fsp)
@@ -66,7 +67,8 @@ export async function acceptedCorpus(buffer, requestId) {
 
 // Пути файлов корпуса на диске. items — элементы корпуса { id, section, recordId, name }.
 // -> { ready: true, files, stats } | { ready: false, gone, reason }. gone — файла нет в хранилище портала: ждать нечего.
-export async function collectFiles({ root, buffer, requestId, items, fsp = fs.promises }) {
+// partial — повторная передача того же задания: чего не найти, в список не входит, ждать этого не нужно.
+export async function collectFiles({ root, buffer, requestId, items, fsp = fs.promises, partial = false }) {
   const layout = normalizeLayout(await buffer.readLayout('request', requestId))
   if (!layout.folder) return { ready: false, gone: false, reason: 'папки заявки ещё нет' }
   const files = []
@@ -75,10 +77,10 @@ export async function collectFiles({ root, buffer, requestId, items, fsp = fs.pr
   const pairs = new Map(Object.values(layout.files).filter((rec) => rec.pairOf && !rec.goneAt).map((rec) => [rec.pairOf, rec]))
   for (const item of items) {
     const rec = layout.files[item.id]
-    if (rec?.state === 'missing-in-storage') return { ready: false, gone: true, reason: 'файла нет в хранилище портала' }
+    if (rec?.state === 'missing-in-storage' && !partial) return { ready: false, gone: true, reason: 'файла нет в хранилище портала' }
     const found = await locate(root, rec, fsp)
     if (!found) {
-      waiting ??= 'не все файлы выгружены'
+      if (!partial) waiting ??= 'не все файлы выгружены'
       continue
     }
     const md = pairs.has(item.id) ? await locate(root, pairs.get(item.id), fsp) : null

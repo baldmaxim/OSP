@@ -57,6 +57,7 @@ export class ApiError extends Error {
     this.code = extra.code ?? null
     this.serverMessage = extra.serverMessage ?? null
     this.retryAfterMs = extra.retryAfterMs ?? null
+    this.documentIds = extra.documentIds ?? null
     this.attempts = extra.attempts ?? null
   }
 }
@@ -209,6 +210,8 @@ export function createApiClient({
         portal: typeof parsed?.error === 'string',
         serverMessage: typeof parsed?.error === 'string' ? redact(parsed.error).slice(0, 500) : null,
         code: typeof parsed?.code === 'string' ? parsed.code.slice(0, 80) : null,
+        // Отказ записи результата анализа называет документы, которых у заявки больше нет.
+        documentIds: Array.isArray(parsed?.documentIds) ? parsed.documentIds.filter((id) => UUID_RE.test(String(id))) : null,
       }
     } catch {
       return { portal: false, serverMessage: null, code: null }
@@ -242,7 +245,7 @@ export function createApiClient({
         const { status } = res
         if (accept.includes(status)) return finish(res, mode, method)
         const info = errorInfo(res.text)
-        const extra = { status, code: info.code, serverMessage: info.serverMessage }
+        const extra = { status, code: info.code, serverMessage: info.serverMessage, documentIds: info.documentIds }
         const codeText = info.code ? `, ${info.code}` : ''
         if (isKeyDenial(status, info)) {
           throw new ApiAuthError(info.serverMessage || `Ключ API не принят порталом (HTTP ${status}${codeText})`, extra)

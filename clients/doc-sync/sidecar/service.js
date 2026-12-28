@@ -1,13 +1,14 @@
-// Работа сайдкара: отметка «жив» (alive.json) и передача заданий из jobs\ в диалоги Antigravity.
+// Работа сайдкара: отметка «жив» (alive.json) и передача заданий из send\ в диалоги Antigravity.
 //
 // Что гарантируется:
-//   • один диалог на заявку; повтор после негодного ответа идёт в тот же диалог, а если диалога больше нет — в новый;
-//   • пара jobId и attempt отправляется один раз, и после перезапуска тоже: намерение записывается до вызова. Если после
+//   • один диалог на заявку; повторная передача идёт в тот же диалог, а если диалога больше нет или в него не пишется и с
+//     третьего раза — в новый;
+//   • один код передачи отправляется один раз, и после перезапуска тоже: намерение записывается до вызова. Если после
 //     обрыва неизвестно, дошло ли задание, оно отправляется ещё раз — это лучше, чем не отправить;
 //   • после трёх отказов agentapi в dispatch.json пишется «error», и программа не ждёт срока.
 //
 // Состояние — sidecar-state.json в папке данных сайдкара: { format, requests: { requestId: { conversationId } },
-// sent: { "jobId:attempt": { intentAt, state, failures, nextAt, at, error } } }.
+// sent: { "<код передачи>": { intentAt, state, failures, nextAt, at, error } } }. Код в журнал не пишется.
 import fs from 'node:fs'
 import path from 'node:path'
 import { UUID_RE, atomicWriteFile, isPlainObject, readJsonFile, sleep } from '../lib/util.js'
@@ -51,72 +52,73 @@ export function createSidecar({ dir, stateDir, log, env = process.env, platform 
     await atomicWriteFile(work.aliveFile, `${JSON.stringify(alive)}\n`, { fsp })
   }
 
-  // Задание из папки, годное к отправке, или null. Папка называется номером заявки; номер 0 — самопроверка установки: писать
-  // в jobs агент не может, такое задание кладёт только программа.
+  // Поручение из папки, годное к отправке, или null. Папка называется номером заявки; номер 0 — самопроверка установки. Путь к
+  // job.json сайдкар строит сам по номеру.
   async function readTask(name) {
     if (!/^(0|[1-9][0-9]{0,14})$/.test(name)) return null
     const number = Number(name)
     const folders = work.job(number)
-    const job = await readJsonFile(folders.jobFile, { fsp }).catch(() => null)
-    if (job?.format !== WORK_FORMAT || !UUID_RE.test(String(job.jobId)) || !UUID_RE.test(String(job.requestId))) return null
-    if (job.number !== number || !Number.isInteger(job.attempt) || job.attempt < 1 || job.attempt > 2) return null
-    if (!(Date.parse(job.deadlineAt) > now().getTime())) return null
-    return { job, folders }
+    const task = await readJsonFile(folders.sendFile, { fsp }).catch(() => null)
+    if (task?.format !== WORK_FORMAT || ![task.code, task.jobId, task.requestId].every((id) => UUID_RE.test(String(id)))) return null
+    if (task.number !== number || !Number.isInteger(task.attempt) || task.attempt < 1 || task.attempt > 2) return null
+    if (!(Date.parse(task.deadlineAt) > now().getTime())) return null
+    return { task, folders }
   }
 
-  async function report(folders, job, record) {
+  async function report(folders, task, record) {
     const current = await readJsonFile(folders.dispatchFile, { fsp }).catch(() => null)
-    if (current?.jobId === job.jobId && current.attempt === job.attempt && current.state === record.state) return
-    const body = { format: WORK_FORMAT, jobId: job.jobId, attempt: job.attempt, state: record.state, at: record.at, error: record.error ?? null }
-    // Папку задания программа уже могла убрать: заново она не создаётся.
+    if (current?.code === task.code && current.state === record.state) return
+    const body = { format: WORK_FORMAT, code: task.code, state: record.state, at: record.at, error: record.error ?? null }
+    // Папку поручения программа уже могла убрать: заново она не создаётся.
     await atomicWriteFile(folders.dispatchFile, `${JSON.stringify(body)}\n`, { fsp }).catch((err) => { if (err?.code !== 'ENOENT') throw err })
   }
 
-  async function deliver(api, job, folders) {
-    const prompt = job.number === SELFCHECK_NUMBER ? selfCheckPrompt(folders.jobFile) : analysisPrompt(folders.jobFile)
-    const known = state.requests[job.requestId]?.conversationId
+  // lastTry — последняя попытка: известный диалог, в который не пишется, заменяется новым.
+  async function deliver(api, task, folders, lastTry) {
+    const prompt = (task.number === SELFCHECK_NUMBER ? selfCheckPrompt : analysisPrompt)(folders.jobFile, task.code)
+    const known = lastTry ? null : state.requests[task.requestId]?.conversationId
     if (known) {
       try {
         await api.sendMessage(known, prompt)
         return known
       } catch (err) {
         if (!err.notFound) throw err
-        log.info('sidecar_conversation_gone', { number: job.number })
+        log.info('sidecar_conversation_gone', { number: task.number })
       }
     }
-    return api.newConversation(titleOf(job.number), prompt)
+    return api.newConversation(titleOf(task.number), prompt)
   }
 
-  async function dispatch({ job, folders }, tool) {
-    const key = `${job.jobId}:${job.attempt}`
+  async function dispatch({ task, folders }, tool) {
+    const key = task.code
     const record = state.sent[key] ?? { failures: 0 }
-    if (record.state) return report(folders, job, record)
+    if (record.state) return report(folders, task, record)
     if (record.nextAt && Date.parse(record.nextAt) > now().getTime()) return
     record.intentAt = now().toISOString()
     state.sent[key] = record
     for (const old of Object.keys(state.sent).slice(0, -MAX_RECORDS)) delete state.sent[old]
     await save()
     try {
-      const conversationId = await deliver(createAgentapi(tool, { env, ...(spawn ? { spawn } : {}) }), job, folders)
-      state.requests[job.requestId] = { conversationId }
+      const conversationId = await deliver(createAgentapi(tool, { env, ...(spawn ? { spawn } : {}) }), task, folders, record.failures >= MAX_FAILURES - 1)
+      state.requests[task.requestId] = { conversationId }
       Object.assign(record, { state: 'sent', at: now().toISOString(), error: null })
-      log.info('sidecar_sent', { number: job.number, attempt: job.attempt })
+      log.info('sidecar_sent', { number: task.number, attempt: task.attempt })
     } catch (err) {
       record.failures += 1
-      log.warn('sidecar_send_failed', { number: job.number, attempt: job.attempt, failures: record.failures, message: err?.name === 'AgentapiError' ? err.message : 'сбой сайдкара' })
+      log.warn('sidecar_send_failed', { number: task.number, attempt: task.attempt, failures: record.failures, message: err?.name === 'AgentapiError' ? err.message : 'сбой сайдкара' })
       if (record.failures >= MAX_FAILURES) Object.assign(record, { state: 'error', at: now().toISOString(), error: err?.name === 'AgentapiError' ? err.message : 'сбой сайдкара' })
       else record.nextAt = new Date(now().getTime() + times.retryMs[record.failures - 1]).toISOString()
     }
     await save()
-    if (record.state) await report(folders, job, record)
+    if (record.state) await report(folders, task, record)
   }
 
-  // Один проход по jobs\. Без готового agentapi задания не трогаются.
+  // Один проход по send\. Без готового agentapi поручения не трогаются.
   async function scan() {
     await load()
     const tool = await ready()
     if (!tool) return
-    const names = await fsp.readdir(work.jobs).catch((err) => { if (err?.code === 'ENOENT') return []; throw err })
+    const names = await fsp.readdir(work.sends).catch((err) => { if (err?.code === 'ENOENT') return []; throw err })
     for (const name of names) {
       const task = await readTask(name)
       if (task) await dispatch(task, tool)

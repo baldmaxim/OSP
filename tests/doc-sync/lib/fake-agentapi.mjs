@@ -16,6 +16,7 @@ const sidecarState = state ? read(state.file, null) : null
 fs.appendFileSync(path.join(home, 'calls.jsonl'), JSON.stringify({ first, command, args: rest, sidecarState }) + '\\n')
 const fail = (error) => { process.stdout.write(JSON.stringify({ response: {}, error })); process.stderr.write(String(process.env.ANTIGRAVITY_CSRF_TOKEN)); process.exit(1) }
 if (control.fail) fail(control.leak ? 'сбой ' + process.env.ANTIGRAVITY_LS_ADDRESS + ' ' + process.env.ANTIGRAVITY_CSRF_TOKEN : 'сбой')
+if (command === 'send-message' && control.failSend) fail('rpc error: code = Unavailable')
 if (command === 'send-message' && control.notFound) fail('rpc error: code = NotFound desc = not_found: trajectory not found')
 const prompt = rest[rest.length - 1]
 const jobFile = prompt.split('\\n')[1]
@@ -23,7 +24,7 @@ if (control.answer) {
   const job = read(jobFile, null)
   if (job) {
     fs.writeFileSync(path.join(job.outputDir, 'Отчёт.md'), '# Отчёт\\n')
-    const data = { format: 1, jobId: job.jobId, verdict: 'Проверено документов: ' + job.files.length, files: ['Отчёт.md'], documentIds: [job.files[0].id] }
+    const data = { format: 1, jobId: job.jobId, code: /"code": "([^"]+)"/.exec(prompt)?.[1], verdict: 'Проверено документов: ' + job.files.length, files: ['Отчёт.md'], documentIds: [job.files[0].id] }
     fs.writeFileSync(job.resultFile + '.tmp', JSON.stringify(data))
     fs.renameSync(job.resultFile + '.tmp', job.resultFile)
   }

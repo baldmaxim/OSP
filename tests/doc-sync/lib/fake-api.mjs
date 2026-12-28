@@ -163,6 +163,8 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
         }
         if (fault.noCode) return sendJson(res, fault.status, { error: fault.error ?? 'Ошибка' }, headers)
         if (fault.plainJson) return sendJson(res, fault.status, { message: fault.error ?? 'Ошибка' }, headers)
+        // body: дополнительные поля отказа (documentIds у OSP_FILE_UNAVAILABLE).
+        if (fault.body) return sendJson(res, fault.status, { error: fault.error ?? 'Ошибка', code: fault.code ?? 'OSP_ERROR', ...fault.body }, headers)
         return sendError(res, fault.status, fault.code ?? 'OSP_ERROR', fault.error ?? 'Ошибка', headers)
       }
       if (fault.redirect) {
@@ -319,7 +321,7 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
         return sendJson(res, 200, { schema: 1, created: false, file: { id: fileId, name, size: body.length, sha256: sha256(body) } })
       }
       if (!/\.(pdf|docx|xlsx|md|txt|png|jpe?g)$/i.test(name)) return refuse(415, 'OSP_UNSUPPORTED_MEDIA_TYPE')
-      if (job.files.size >= 20) return refuse(409, 'OSP_ANALYSIS_FILE_LIMIT')
+      if (job.files.size >= 60) return refuse(409, 'OSP_ANALYSIS_FILE_LIMIT')
       job.files.set(fileId, { name, bytes: body, mime: req.headers['content-type'] ?? null })
       return sendJson(res, 201, { schema: 1, created: true, file: { id: fileId, name, size: body.length, sha256: sha256(body) } })
     }
@@ -330,9 +332,14 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
       if (job.state === 'failed') return refuse(409, 'OSP_ANALYSIS_CONFLICT')
       if (!leased) return refuse(409, 'OSP_ANALYSIS_LEASE')
       if (typeof data.verdict !== 'string' || !data.verdict || data.verdict !== data.verdict.trim() || [...data.verdict].length > 20000 || data.fileIds.length + data.documentIds.length > 20) return refuse(400, 'OSP_BAD_REQUEST')
-      if (data.fileIds.some((id) => !job.files.has(id))) return refuse(409, 'OSP_FILE_UNAVAILABLE')
+      // Отказ называет документы, которых у заявки нет (docs/DOC_CHECK_AI.md, разд. 3).
+      const unavailable = (documentIds) => {
+        entry.code = 'OSP_FILE_UNAVAILABLE'
+        return sendJson(res, 409, { error: 'Файл недоступен', code: 'OSP_FILE_UNAVAILABLE', documentIds })
+      }
       const corpus = corpusFromPackages(state.requests.get(job.requestId), (id) => state.contracts.get(id))
-      if (data.documentIds.some((id) => !corpus.files.some((f) => f.id === id))) return refuse(409, 'OSP_FILE_UNAVAILABLE')
+      const missing = data.documentIds.filter((id) => !corpus.files.some((f) => f.id === id))
+      if (missing.length || data.fileIds.some((id) => !job.files.has(id))) return unavailable(missing)
       job.state = 'done'
       job.result = data
       job.resultPayload = payload

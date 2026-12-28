@@ -4,19 +4,23 @@
 // исключение на время раскладки файлов.
 //
 // ── Состояние (.sync/analysis.json) ──────────────────────────────────────────────────────────────────────────────────
-//   { "format": 1,
+//   { "format": 1, "savedAt": "<когда записано>",
 //     "job": null | { jobId, requestId, number, corpusHash, firstSeenAt, stage, leaseUntil, comment, attempt, errors,
-//                     items, task, stats, upload, failure },
+//                     items, task, codeHash, keep, moved, stats, upload, failure },
 //     "seen": { "<jobId>": "<когда задание впервые увидено в очереди>" },
-//     "finished": [ "<jobId>" ],          чтобы поздний ответ прежнего задания не принять за негодный ответ нового
+//     "codes": [ "<SHA-256 кода передачи>" ],  ответ с кодом прежней передачи — опоздавший
 //     "lastFailure": null | { at, number, code, text },  "lastDone": null | { at, number } }
+// Самих кодов здесь нет: .sync лежит в архиве, который агент читает. Код — только в send/<номер>/send.json.
 // Шаг (stage) записывается ДО действия, поэтому после перезапуска работа продолжается с него; каждое действие можно
 // повторить без вреда:
 //   claim    взять задание (аренда 30 минут, её продлевает отдельный таймер каждые 5);
-//   prepare  собрать пути и записать jobs/<номер>/job.json (копия задания остаётся здесь — по ней сверяется ответ);
-//   wait     ждать output/<номер>/result.json или срок; негодный ответ — один повтор (снова prepare с attempt 2 и причинами);
+//   prepare  собрать пути и записать jobs/<номер>/job.json, затем поручение сайдкару с новым кодом передачи;
+//   wait     ждать output/<номер>/result.json с этим кодом или срок; негодный ответ — один повтор (снова prepare с attempt 2
+//            и причинами); переехавшие файлы задания — одна повторная передача с новыми путями;
 //   send     файлы (их копии и ID записаны в .sync/analysis-out до первой отправки), затем результат;
 //   fail     сообщить код сбоя.
+// В сроки входит только время работы: после простоя (программа не работала или компьютер спал) ожидание файлов начинается
+// заново, а задание без ответа передаётся снова.
 // Отозванное или заменённое задание (409 OSP_ANALYSIS_GONE, 404) убирается молча: папка, копии и состояние, одна строка
 // в журнале.
 import crypto from 'node:crypto'
@@ -37,8 +41,9 @@ export const TIMINGS = {
   filesWaitMs: 2 * 3600_000, // сколько ждать выгрузки файлов с первого появления задания в очереди
   takenSkipMs: 5 * 60_000,
   settleMs: 10_000, // только что изменённый нечитаемый result.json — ещё пишется
+  gapMs: 10 * 60_000, // пауза между шагами дольше этой — простой, а не работа
 }
-const MAX_FINISHED = 50
+const MAX_CODES = 100
 const MAX_STEP_FAULTS = 5
 const STAGES = ['claim', 'prepare', 'wait', 'send', 'fail']
 
@@ -53,7 +58,9 @@ export const FAILURE_TEXT = {
 }
 
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex')
-const emptyState = () => ({ format: 1, job: null, seen: {}, finished: [], lastFailure: null, lastDone: null })
+const codeHash = (code) => (typeof code === 'string' ? sha256(code) : null)
+const emptyState = () => ({ format: 1, savedAt: null, job: null, seen: {}, codes: [], lastFailure: null, lastDone: null })
+const MOVED_TEXT = 'файлы заявки перемещены или изменены, пока шёл анализ: прочитай задание заново'
 
 function normalizeState(raw) {
   const state = emptyState()
@@ -61,7 +68,8 @@ function normalizeState(raw) {
   const job = raw.job
   if (isPlainObject(job) && UUID_RE.test(String(job.jobId)) && UUID_RE.test(String(job.requestId)) && Number.isInteger(job.number) && job.number > 0 && STAGES.includes(job.stage)) state.job = job
   if (isPlainObject(raw.seen)) state.seen = raw.seen
-  if (Array.isArray(raw.finished)) state.finished = raw.finished.slice(-MAX_FINISHED)
+  if (Array.isArray(raw.codes)) state.codes = raw.codes.slice(-MAX_CODES)
+  if (typeof raw.savedAt === 'string') state.savedAt = raw.savedAt
   state.lastFailure = isPlainObject(raw.lastFailure) ? raw.lastFailure : null
   state.lastDone = isPlainObject(raw.lastDone) ? raw.lastDone : null
   return state
@@ -93,6 +101,8 @@ export function createAnalysisService({
   let controller = null
   let loops = []
   let faults = 0
+  let stepEndedAt = null // когда кончился прошлый шаг
+  let idle = false // был простой, а сроки ещё не перенесены
   const skip = new Map()
   const logged = new Set()
   const logOnce = (key, level, event, fields) => {
@@ -112,12 +122,16 @@ export function createAnalysisService({
         log.warn('analysis_state_corrupt', { message: err?.message ?? String(err) })
       }
       state = normalizeState(raw)
+      idle = now().getTime() - Date.parse(state.savedAt) > times.gapMs
     })()
     return loading
   }
   // Записи идут по очереди и берут состояние на момент записи: продление аренды и очередной шаг не затирают друг друга.
   const save = () => {
-    const next = saving.then(() => atomicWriteFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { fsp }))
+    const next = saving.then(() => {
+      state.savedAt = nowIso()
+      return atomicWriteFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { fsp })
+    })
     saving = next.catch(() => {})
     publish()
     return next
@@ -144,12 +158,11 @@ export function createAnalysisService({
     return sidecar
   }
 
-  const remember = (jobId) => { state.finished = [...state.finished.filter((id) => id !== jobId), jobId].slice(-MAX_FINISHED) }
   // Занятый файл (открыт в другой программе) не должен мешать закрыть задание: остаток уберётся при следующей подготовке
   // папки с этим номером.
   async function removeFolders(job) {
-    const { folder, output } = work.job(job.number)
-    for (const dir of [folder, output, stagingOf(job.jobId)]) {
+    const { folder, output, send } = work.job(job.number)
+    for (const dir of [folder, output, send, stagingOf(job.jobId)]) {
       await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         .catch((err) => log.warn('analysis_cleanup_failed', { number: job.number, code: err?.code ?? null }))
     }
@@ -160,10 +173,7 @@ export function createAnalysisService({
     if (!job) return
     await removeFolders(job)
     // После смены версии документов то же задание вернётся из очереди: срок ожидания файлов считается с первого раза.
-    if (reason !== 'corpus_changed') {
-      delete state.seen[job.jobId]
-      remember(job.jobId)
-    }
+    if (reason !== 'corpus_changed') delete state.seen[job.jobId]
     state.job = null
     await save()
     log.info('analysis_dropped', { number: job.number, reason })
@@ -175,7 +185,6 @@ export function createAnalysisService({
     if (failure) state.lastFailure = { at: nowIso(), number: job.number, code: failure, text: FAILURE_TEXT[failure] }
     else state.lastDone = { at: nowIso(), number: job.number }
     delete state.seen[job.jobId]
-    remember(job.jobId)
     state.job = null
     await save()
     if (failure) log.warn('analysis_failed', { number: job.number, code: failure })
@@ -193,13 +202,15 @@ export function createAnalysisService({
     const job = state.job
     log.warn('analysis_answer_rejected', { number: job.number, attempt: job.attempt, errors })
     if (job.attempt >= 2) return failWith('invalid_result')
-    Object.assign(job, { attempt: 2, errors, stage: 'prepare', upload: null })
+    Object.assign(job, { attempt: 2, errors, stage: 'prepare', upload: null, keep: true })
     await save()
     return 'now'
   }
 
   // ── Очередь ───────────────────────────────────────────────────────────────────────────────────────────────────────
   async function pick() {
+    // Пока заявки ждут выгрузки, отметка времени записи держится свежей: короткий перезапуск — не простой.
+    if (Object.keys(state.seen).length && now().getTime() - Date.parse(state.savedAt) >= times.renewMs) await save()
     await readSidecar()
     publish()
     // Сайдкар не готов — заявку не берём: на портале она остаётся «в очереди».
@@ -240,9 +251,9 @@ export function createAnalysisService({
       }
       state.job = {
         jobId: item.jobId, requestId: item.requestId, number: item.number, corpusHash: item.corpusHash, firstSeenAt: state.seen[item.jobId],
-        stage: 'claim', failure, items: look.items ?? [], attempt: 1, errors: [], leaseUntil: null, comment: null, task: null, stats: null, upload: null,
+        stage: 'claim', failure, items: look.items ?? [], attempt: 1, errors: [], leaseUntil: null, comment: null,
+        task: null, codeHash: null, keep: false, moved: false, stats: null, upload: null,
       }
-      faults = 0
       await save()
       return 'now'
     }
@@ -281,8 +292,10 @@ export function createAnalysisService({
 
   async function prepare() {
     const job = state.job
+    // Повторная передача не ждёт: документа, которого уже нет, в ней не будет.
+    const partial = job.task !== null
     const collected = await exclusive(async () => {
-      const found = await collectFiles({ root, buffer, requestId: job.requestId, items: job.items, fsp })
+      const found = await collectFiles({ root, buffer, requestId: job.requestId, items: job.items, fsp, partial })
       return found.ready ? { ...found, paths: await requestPaths({ root, buffer, requestId: job.requestId, fsp }) } : found
     })
     if (!collected.ready) {
@@ -292,50 +305,81 @@ export function createAnalysisService({
       return 'idle'
     }
     const folders = work.job(job.number)
-    // Остатки прежней заявки с тем же номером убираются до нового задания.
-    for (const dir of [folders.folder, folders.output]) await fsp.rm(dir, { recursive: true, force: true })
+    // Первая передача, новый захват и передача после простоя начинаются с пустой папки ответа (в ней могло остаться чужое);
+    // повтор оставляет файлы ИИ и убирает только ответ.
+    const answerFiles = job.keep ? [folders.resultFile, `${folders.resultFile}.tmp`] : [folders.output]
+    for (const stale of [folders.send, folders.folder, ...answerFiles]) await fsp.rm(stale, { recursive: true, force: true })
     for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
-    job.task = taskOf(job, collected, collected.paths)
-    job.stats = collected.stats
-    job.stage = 'wait'
+    Object.assign(job, { task: taskOf(job, collected, collected.paths), stats: collected.stats, codeHash: null, keep: false, stage: 'wait' })
     await save()
-    await ensureJobFile()
+    await handOff()
     log.info('analysis_job_written', { number: job.number, attempt: job.attempt, files: collected.files.length })
     return 'poll'
   }
 
-  // job.json может не появиться (обрыв между записью состояния и файла) — пишется из копии.
-  async function ensureJobFile() {
+  // job.json и поручение сайдкару. Чего из них нет (в том числе после обрыва между записью состояния и файлов), пишется из копии
+  // задания. send.json — последним; прежний код нигде больше не записан, поэтому без send.json код новый.
+  async function handOff() {
     const job = state.job
     const folders = work.job(job.number)
     const present = await readJsonFile(folders.jobFile, { fsp }).catch(() => null)
-    if (present?.jobId === job.jobId && present.attempt === job.attempt) return
-    for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
-    await atomicWriteFile(folders.jobFile, `${JSON.stringify(job.task, null, 2)}\n`, { fsp })
+    if (present?.jobId !== job.jobId || present.attempt !== job.attempt) {
+      for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
+      await atomicWriteFile(folders.jobFile, `${JSON.stringify(job.task, null, 2)}\n`, { fsp })
+    }
+    const sent = await readJsonFile(folders.sendFile, { fsp }).catch(() => null)
+    if (job.codeHash && codeHash(sent?.code) === job.codeHash) return
+    const code = randomUUID()
+    job.codeHash = codeHash(code)
+    state.codes = [...state.codes, job.codeHash].slice(-MAX_CODES)
+    await save()
+    await fsp.mkdir(folders.send, { recursive: true })
+    const task = {
+      format: WORK_FORMAT, code, jobId: job.jobId, requestId: job.requestId, number: job.number, attempt: job.attempt,
+      deadlineAt: job.task.deadlineAt,
+    }
+    await atomicWriteFile(folders.sendFile, `${JSON.stringify(task)}\n`, { fsp })
   }
+
+  // Ответ на прежнюю передачу: его не проверяют и ждут дальше.
+  function isLate(answer) {
+    if (answer.state !== 'ok') return false
+    const hash = codeHash(answer.data.code)
+    return hash !== state.job.codeHash && state.codes.includes(hash)
+  }
+
+  // Файлы задания переехали или изменены, а все документы на месте: задание стоит передать ещё раз с новыми путями.
+  const movedFiles = (job) => exclusive(async () => !(await unchangedFiles(job.stats, fsp))
+    && (await collectFiles({ root, buffer, requestId: job.requestId, items: job.items, fsp })).ready)
 
   async function wait() {
     const job = state.job
     const folders = work.job(job.number)
-    await ensureJobFile()
+    await handOff()
     const dispatch = await readJsonFile(folders.dispatchFile, { fsp }).catch(() => null)
-    if (dispatch?.jobId === job.jobId && dispatch.attempt === job.attempt && dispatch.state === 'error') return failWith('agent_unavailable')
+    const mark = codeHash(dispatch?.code) === job.codeHash ? dispatch.state : null
+    if (mark === 'error') return failWith('agent_unavailable')
     const answer = await readAnswer(folders.resultFile, { fsp })
     const expired = now().getTime() >= Date.parse(job.task.deadlineAt)
-    const late = answer.state === 'ok' && answer.data.jobId !== job.jobId && state.finished.includes(answer.data.jobId)
-    if (late) logOnce(`late:${answer.data.jobId}`, 'info', 'analysis_late_answer', { number: job.number })
-    if (answer.state === 'none' || late) return expired ? failWith('timeout') : 'poll'
+    const late = isLate(answer)
+    if (late) logOnce(`late:${job.codeHash}`, 'info', 'analysis_late_answer', { number: job.number })
+    // Срок вышел: сайдкар задание так и не передал либо ИИ не ответил.
+    if (answer.state === 'none' || late) return expired ? failWith(mark === 'sent' ? 'timeout' : 'agent_unavailable') : 'poll'
     if (answer.state === 'unreadable' && !expired && now().getTime() - answer.mtimeMs < times.settleMs) return 'poll'
     if (answer.state === 'unreadable') return invalid(['result.json не читается как объект JSON'])
 
+    // Ссылаться можно на любой документ захваченной версии, в том числе на тот, которого на диске уже нет.
     const checked = await checkAnswer({
-      data: answer.data, jobId: job.jobId, documentIds: job.task.files.map((f) => f.id), output: folders.output, key: getKey(), fsp,
+      data: answer.data, jobId: job.jobId, documentIds: job.items.map((i) => i.id), output: folders.output, key: getKey(), fsp,
     })
-    const errors = [...checked.errors]
-    if (!errors.length && !(await exclusive(() => unchangedFiles(job.stats, fsp)))) {
-      errors.push('файлы заявки перемещены или изменены, пока шёл анализ: прочитай задание заново')
+    const noCode = codeHash(answer.data.code) === job.codeHash ? [] : ['в code не тот код, что в запросе']
+    if (noCode.length || checked.errors.length) return invalid([...noCode, ...checked.errors])
+    if (!job.moved && (await movedFiles(job))) {
+      Object.assign(job, { moved: true, keep: true, errors: [...job.errors, MOVED_TEXT], stage: 'prepare' })
+      await save()
+      log.info('analysis_files_moved', { number: job.number })
+      return 'now'
     }
-    if (errors.length) return invalid(errors)
 
     // Копии проверенных байтов — вне папки, в которую пишет агент; они и отправляются.
     const staging = stagingOf(job.jobId)
@@ -419,16 +463,41 @@ export function createAnalysisService({
       log.warn('analysis_retry_later', { number: job.number, stage: job.stage, http: err.status, code: err.code, kind: err.kind })
       return 'idle'
     }
+    // Документ, на который ссылается ответ, удалили или заменили, пока шёл анализ: ссылка убирается, вывод отправляется снова.
+    if (job.stage === 'send' && err.code === 'OSP_FILE_UNAVAILABLE') {
+      const kept = job.upload.documentIds.filter((id) => !err.documentIds?.includes(id))
+      if (kept.length < job.upload.documentIds.length) {
+        log.info('analysis_documents_gone', { number: job.number, count: job.upload.documentIds.length - kept.length })
+        job.upload.documentIds = kept
+        await save()
+        return 'now'
+      }
+    }
     // Отказ по существу, который повтором не исправить.
     log.error('analysis_refused', { number: job.number, stage: job.stage, http: err.status, code: err.code })
     if (job.stage === 'send' && err.code === 'OSP_UNSUPPORTED_MEDIA_TYPE') return invalid(['портал не принял тип приложенного файла'])
-    if (job.stage === 'send' && err.code === 'OSP_FILE_UNAVAILABLE') return failWith('invalid_result')
     if (job.stage === 'claim' || job.stage === 'fail') {
       skip.set(job.jobId, now().getTime() + times.takenSkipMs)
       await drop('refused')
       return 'idle'
     }
     return failWith('internal')
+  }
+
+  // Простой в сроки не входит: ожидание файлов начинается заново, задание без ответа передаётся снова — с новым кодом, новым
+  // сроком и пустой папкой ответа. Уже лежащий ответ проверяется как обычно.
+  async function resume() {
+    const job = state.job
+    if (job?.stage === 'wait') {
+      const answer = await readAnswer(work.job(job.number).resultFile, { fsp })
+      if (answer.state === 'none' || isLate(answer)) Object.assign(job, { stage: 'prepare', keep: false })
+    }
+    const at = nowIso()
+    for (const id of Object.keys(state.seen)) state.seen[id] = at
+    if (job) job.firstSeenAt = at
+    await save()
+    idle = false
+    if (job) log.info('analysis_resumed_after_idle', { number: job.number, stage: job.stage })
   }
 
   // Один шаг. Возвращает, когда делать следующий: 'now', 'poll' или 'idle'.
@@ -444,13 +513,24 @@ export function createAnalysisService({
       }
     }
     try {
-      if (!state.job) return await pick()
-      // Готовность сайдкара видна в статусе и пока задание в работе.
-      await readSidecar()
-      const next = await STEPS[state.job.stage]()
+      if (idle || (stepEndedAt !== null && now().getTime() - stepEndedAt > times.gapMs)) {
+        idle = true
+        await resume()
+      }
+      let next
+      if (!state.job) next = await pick()
+      else {
+        // Готовность сайдкара видна в статусе и пока задание в работе.
+        await readSidecar()
+        next = await STEPS[state.job.stage]()
+      }
+      faults = 0
       return next
     } catch (err) {
-      return onError(err)
+      return await onError(err)
+    } finally {
+      // Долгий шаг (отправка, ожидание раскладки файлов) простоем не считается: отсчёт — от его конца.
+      stepEndedAt = now().getTime()
     }
   }
 
@@ -459,11 +539,12 @@ export function createAnalysisService({
     if (isStopped()) return
     await load()
     const job = state.job
-    if (!job || job.stage === 'claim') return
+    if (!job) return
     try {
-      const res = await claimCall(job)
-      job.leaseUntil = res.body?.leaseUntil ?? job.leaseUntil
-      if (state.job === job) await save()
+      if (job.stage !== 'claim') {
+        const res = await claimCall(job)
+        job.leaseUntil = res.body?.leaseUntil ?? job.leaseUntil
+      }
     } catch (err) {
       if (err instanceof AbortedError) throw err
       const reason = !(err instanceof ApiError) ? null
@@ -472,6 +553,8 @@ export function createAnalysisService({
       if (reason) lost = { jobId: job.jobId, reason }
       else log.warn('analysis_renew_failed', { number: job.number, message: err?.message ?? String(err) })
     }
+    // Состояние записывается при каждом продлении, удачном и нет: по времени записи виден простой.
+    if (state.job === job) await save()
   }
 
   async function loop(step, delayOf, abort) {
