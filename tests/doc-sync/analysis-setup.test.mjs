@@ -284,6 +284,14 @@ describe('Обновление и описание сайдкара', () => {
     assert.doesNotMatch(again.out, /Выключите и снова включите/)
   })
 
+  it('описание переписать не удалось — только предупреждение, без обещания новой версии после перезапуска', async () => {
+    assert.equal((await run('analysis-setup', antigravity())).code, 0)
+    const result = await runCli(world, ['install', '--root', path.join(world.base, 'архив (2)')])
+    assert.equal(result.code, 0, result.err)
+    assert.match(result.out, /описание сайдкара «ИИ-анализа» не обновлено/)
+    assert.doesNotMatch(result.out, /возьмёт новую версию|Выключите и снова включите/)
+  })
+
   it('чужой sidecar.json обновление не меняет', async () => {
     assert.equal((await run('analysis-setup', antigravity())).code, 0)
     writeJson(sidecarJson(), { command: path.join(world.base, 'другая копия', 'node.exe') })

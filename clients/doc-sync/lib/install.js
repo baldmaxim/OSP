@@ -394,7 +394,7 @@ export async function runInstall(options, ctx) {
     ctx.say('              Если обёртка больше не нужна, удалите задачу в Планировщике и запустите Установить.cmd ещё раз.')
   }
   if (sidecarChanged) ctx.say(`  Сайдкар «ИИ-анализа»: описание переписано под новые папки. Выключите и снова включите сайдкар «${SIDECAR_NAME}» в Antigravity, затем запустите ИИ-анализ.cmd — он проверит права.`)
-  else if (await exists(ctx, sidecarFile({ env: ctx.env }))) ctx.say('  Сайдкар «ИИ-анализа» возьмёт новую версию после перезапуска Antigravity.')
+  else if (sidecarChanged === false && await exists(ctx, sidecarFile({ env: ctx.env }))) ctx.say('  Сайдкар «ИИ-анализа» возьмёт новую версию после перезапуска Antigravity.')
   if (started.code !== 0 && foreign) {
     ctx.say(`Задача «${ctx.scheduler.name}» сразу не запустилась (${resultText(started)}). Проверьте её в Планировщике задач.`)
     return 1
@@ -531,7 +531,8 @@ async function ownSidecar(ctx, dirs) {
   return typeof command === 'string' && dirs.some((dir) => dir && samePath(path.dirname(command), dir)) ? { file, config } : null
 }
 
-// Обновление: свой sidecar.json переписывается под новые папки программы и архива. -> true — содержимое изменилось.
+// Обновление: свой sidecar.json переписывается под новые папки программы и архива. -> true — содержимое изменилось,
+// false — переписывать нечего, null — не удалось (об этом уже сказано).
 async function refreshSidecarConfig(ctx, { dirs, dest, dir, root }) {
   const own = await ownSidecar(ctx, dirs)
   if (!own) return false
@@ -542,7 +543,7 @@ async function refreshSidecarConfig(ctx, { dirs, dest, dir, root }) {
     return true
   } catch (err) {
     ctx.warn(`описание сайдкара «ИИ-анализа» не обновлено (${err.message}): запустите ИИ-анализ.cmd.`)
-    return false
+    return null
   }
 }
 

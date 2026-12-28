@@ -67,7 +67,8 @@ export async function acceptedCorpus(buffer, requestId) {
 
 // Пути файлов корпуса на диске. items — элементы корпуса { id, section, recordId, name }.
 // -> { ready: true, files, stats, removed } | { ready: false, gone, reason }. gone — файла нет в хранилище портала: ждать нечего.
-// repeat — повторная передача того же задания: документы, которых на портале больше нет, в список не входят и названы в removed.
+// repeat — повторная передача того же задания: документы, которых на портале больше нет, в files не входят и перечислены в
+// removed: [{ id, name }].
 // Остальное (занят, изменён на ПК, не докачан) ждётся, как при первой передаче.
 export async function collectFiles({ root, buffer, requestId, items, fsp = fs.promises, repeat = false }) {
   const layout = normalizeLayout(await buffer.readLayout('request', requestId))
@@ -80,7 +81,7 @@ export async function collectFiles({ root, buffer, requestId, items, fsp = fs.pr
   for (const item of items) {
     const rec = layout.files[item.id]
     if (repeat && (!rec || rec.unlinked || rec.goneAt || rec.state === 'missing-in-storage')) {
-      removed.push(item.name)
+      removed.push({ id: item.id, name: item.name })
       continue
     }
     if (rec?.state === 'missing-in-storage') return { ready: false, gone: true, reason: 'файла нет в хранилище портала' }

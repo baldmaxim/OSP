@@ -6,7 +6,7 @@
 // ── Состояние (.sync/analysis.json) ──────────────────────────────────────────────────────────────────────────────────
 //   { "format": 1, "savedAt": "<когда записано>",
 //     "job": null | { jobId, requestId, number, corpusHash, stage, leaseUntil, comment, attempt, errors, items, task,
-//                     codeHash, sends, stats, upload, failure },
+//                     codeHash, sends, moved, stats, upload, failure },
 //     "waited": { "<jobId>": { ms, at } },  сколько программа сама видела папку неготовой и когда смотрела в прошлый раз
 //     "codes": [ "<SHA-256 кода передачи>" ],  ответ с кодом прежней передачи — опоздавший
 //     "lastFailure": null | { at, number, code, text },  "lastDone": null | { at, number } }
@@ -21,7 +21,8 @@
 //   send     файлы (их копии и ID записаны в .sync/analysis-out до первой отправки), затем результат;
 //   fail     сообщить код сбоя.
 // Ожидание файлов — только наблюдаемое: сон, выключенный компьютер и неготовый сайдкар в него не входят. После простоя
-// (программа не работала или компьютер спал) задание без ответа снова берётся у портала и передаётся агенту ещё раз.
+// (программа не работала или компьютер спал) задание снова берётся у портала и, если ответа всё ещё нет, передаётся агенту ещё
+// раз.
 // Отозванное или заменённое задание (409 OSP_ANALYSIS_GONE, 404) убирается молча: папка, копии и состояние, одна строка
 // в журнале.
 import crypto from 'node:crypto'
@@ -63,6 +64,8 @@ const sha256 = (data) => crypto.createHash('sha256').update(data).digest('hex')
 const codeHash = (code) => (typeof code === 'string' ? sha256(code) : null)
 const emptyState = () => ({ format: 1, savedAt: null, job: null, waited: {}, codes: [], lastFailure: null, lastDone: null })
 const MOVED_TEXT = 'файлы заявки перемещены или изменены, пока шёл анализ: прочитай задание заново'
+// Имён документов здесь нет: их задаёт подрядчик, а errors агент обязан исполнить.
+const REMOVED_TEXT = 'часть документов удалена с портала: они перечислены в removedFiles, в files их нет'
 
 function normalizeState(raw) {
   const state = emptyState()
@@ -220,7 +223,7 @@ export function createAnalysisService({
     const job = state.job
     log.warn('analysis_answer_rejected', { number: job.number, attempt: job.attempt, errors })
     if (job.attempt >= 2) return failWith('invalid_result')
-    Object.assign(job, { attempt: 2, errors, stage: 'prepare', upload: null })
+    Object.assign(job, { attempt: 2, errors, stage: 'prepare', upload: null, codeHash: null })
     await save()
     return 'now'
   }
@@ -272,7 +275,7 @@ export function createAnalysisService({
       state.job = {
         jobId: item.jobId, requestId: item.requestId, number: item.number, corpusHash: item.corpusHash,
         stage: 'claim', failure, items: look.items ?? [], attempt: 1, errors: [], leaseUntil: null, comment: null,
-        task: null, codeHash: null, sends: 0, stats: null, upload: null,
+        task: null, codeHash: null, sends: 0, moved: false, stats: null, upload: null,
       }
       await save()
       return 'now'
@@ -296,7 +299,7 @@ export function createAnalysisService({
     return 'now'
   }
 
-  function taskOf(job, collected, paths, errors) {
+  function taskOf(job, collected, paths) {
     const at = now()
     const folders = work.job(job.number)
     return {
@@ -305,13 +308,24 @@ export function createAnalysisService({
       rulesFile: work.rulesFile, outputDir: folders.output, resultFile: folders.resultFile,
       ...paths,
       files: collected.files,
+      removedFiles: collected.removed,
       lawyerComment: job.comment,
-      errors,
+      errors: collected.removed.length ? [...job.errors, REMOVED_TEXT] : job.errors,
     }
   }
 
   async function prepare() {
     const job = state.job
+    // Ответ на действующую передачу, лежащий после простоя (в том числе пришедший, пока задание бралось у портала или ждало
+    // файлы), принимается без новой передачи. Когда ответ отвергнут или файлы переехали, codeHash снят: result.json тогда прежний.
+    if (job.codeHash) {
+      const answer = await readAnswer(work.job(job.number).resultFile, { fsp })
+      if (answer.state !== 'none' && !isLate(answer)) {
+        job.stage = 'wait'
+        await save()
+        return 'now'
+      }
+    }
     if (job.sends >= MAX_HANDOFFS) return failWith('timeout')
     // Первая передача задания начинается с пустой папки ответа (в ней могло остаться чужое); любая повторная оставляет файлы
     // ИИ, убирает только прежний ответ и не ждёт документы, которых на портале больше нет.
@@ -333,8 +347,7 @@ export function createAnalysisService({
     const answerFiles = first ? [folders.output] : [folders.resultFile, `${folders.resultFile}.tmp`]
     for (const stale of [folders.send, folders.folder, ...answerFiles]) await fsp.rm(stale, { recursive: true, force: true })
     for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
-    const gone = collected.removed.length ? [`документов больше нет на портале, в задании их нет: ${collected.removed.join(', ')}`] : []
-    Object.assign(job, { task: taskOf(job, collected, collected.paths, [...job.errors, ...gone]), stats: collected.stats, codeHash: null, stage: 'wait' })
+    Object.assign(job, { task: taskOf(job, collected, collected.paths), stats: collected.stats, codeHash: null, stage: 'wait' })
     await save()
     await handOff()
     log.info('analysis_job_written', { number: job.number, attempt: job.attempt, files: collected.files.length })
@@ -401,8 +414,9 @@ export function createAnalysisService({
     })
     const noCode = codeHash(answer.data.code) === job.codeHash ? [] : ['в code не тот код, что в запросе']
     if (noCode.length || checked.errors.length) return invalid([...noCode, ...checked.errors])
-    if (!job.errors.includes(MOVED_TEXT) && (await movedFiles(job))) {
-      Object.assign(job, { errors: [...job.errors, MOVED_TEXT], stage: 'prepare' })
+    // Передачи исчерпаны — ответ принимается как есть: новые пути передать уже нечем.
+    if (!job.moved && job.sends < MAX_HANDOFFS && (await movedFiles(job))) {
+      Object.assign(job, { moved: true, errors: [...job.errors, MOVED_TEXT], stage: 'prepare', codeHash: null })
       await save()
       log.info('analysis_files_moved', { number: job.number })
       return 'now'
@@ -511,17 +525,14 @@ export function createAnalysisService({
     return failWith('internal')
   }
 
-  // После простоя задание без ответа сначала снова берётся у портала (за это время его могли отозвать или изменить), затем
-  // передаётся агенту ещё раз. Уже лежащий ответ проверяется как обычно.
+  // После простоя задание, ещё не переданное или ждущее ответа, сначала снова берётся у портала: за это время его могли
+  // отозвать или изменить. Передавать ли его ещё раз, решает prepare.
   async function resume() {
     const job = state.job
-    if (job?.stage === 'wait') {
-      const answer = await readAnswer(work.job(job.number).resultFile, { fsp })
-      if (answer.state === 'none' || isLate(answer)) {
-        job.stage = 'claim'
-        await save()
-        log.info('analysis_resumed_after_idle', { number: job.number })
-      }
+    if (job?.stage === 'prepare' || job?.stage === 'wait') {
+      job.stage = 'claim'
+      await save()
+      log.info('analysis_resumed_after_idle', { number: job.number })
     }
     idle = false
   }
