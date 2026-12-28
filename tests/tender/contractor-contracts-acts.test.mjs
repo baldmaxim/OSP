@@ -541,8 +541,22 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await button(dialog(page), 'Предъявить').tap()
     await head(page).getByText('Предъявлен', { exact: true }).waitFor({ timeout: WAIT })
     assert.equal(await sideways(page), 0)
+    // В предъявленном акте на краю карточки количество и сумма — отдельными строками.
+    const side = page.locator('.vor-phone li[data-vor-row="t-4"] .vor-row-side')
+    assert.deepEqual((await side.innerText()).trim().split('\n').map(plain), ['7 м2', '3 500,00'])
     await toList(page)
     await listRows(page).first().waitFor()
+    assert.equal(await sideways(page), 0)
+    // С черновиком в списке «Новый акт» недоступен, и почему — написано под кнопкой: подсказку наведением с телефона не увидеть.
+    await button(page, 'Новый акт').tap()
+    await toList(page)
+    assert.equal(await button(page, 'Новый акт').isDisabled(), true)
+    const reason = await page.locator('.bid-vs-wrap .kp-left').evaluate((el) => {
+      const [text, above] = [el, el.previousElementSibling].map((node) => node.getBoundingClientRect())
+      return { shown: text.width > 100 && text.height > 10, under: text.top >= above.bottom - 1 }
+    })
+    assert.deepEqual(reason, { shown: true, under: true })
+    await has(page.locator('.bid-vs-wrap .kp-left'), 'Сначала предъявите или удалите черновик акта № 2')
     assert.equal(await sideways(page), 0)
     await done()
   })

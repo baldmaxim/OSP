@@ -123,6 +123,14 @@ describe('Раздел «Договоры»: материалы и заявки'
     .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1 && !el.closest('.vor-scroll, .sh-registry-scroll'))
     .map((el) => `${el.tagName} ${el.getAttribute('class') || ''}`).slice(0, 3))
 
+  // Причина недоступной кнопки — видимым текстом под ней: текст «только для диктора» занимает 1 px.
+  const reasonBox = (page) => page.locator('.bid-vs-wrap .kp-left').evaluate((el) => {
+    const [text, button] = [el, el.previousElementSibling].map((node) => node.getBoundingClientRect())
+    return { shown: text.width > 100 && text.height > 10, under: text.top >= button.bottom - 1 }
+  })
+  // Край карточки только для чтения: количество и сумма — отдельными строками.
+  const sideLines = async (card) => (await card.locator('.vor-row-side').innerText()).trim().split('\n').map(plain)
+
   async function download(page, click) {
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: WAIT }), click()])
     return { name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path()) }
@@ -560,6 +568,7 @@ describe('Раздел «Договоры»: материалы и заявки'
     await page.locator('.kp-bar').getByRole('button', { name: 'Отправить заявку' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Отправить', exact: true }).click()
     await page.locator('[data-block="request"]').waitFor()
+    assert.deepEqual(await sideLines(page.locator('.vor-phone li[data-vor-row="a-glue"]')), ['5 кг', '500,00'])
     assert.ok(await sideways(page) <= 0, `отправленная: вбок ${await sideways(page)} px`)
     assert.deepEqual(await clipped(page), [])
     await toList(page)
@@ -567,6 +576,20 @@ describe('Раздел «Договоры»: материалы и заявки'
     assert.ok(await sideways(page) <= 0, `список: вбок ${await sideways(page)} px`)
     assert.deepEqual(await clipped(page), [])
     await done()
+  })
+
+  it('390 px: почему «Новая заявка» недоступна, видно под кнопкой, на компьютере — в подсказке', async () => {
+    const phone = await open('&contract=c-mat4&view=requests', { viewport: { width: 390, height: 844 } })
+    await phone.page.locator('.ccn-list').waitFor({ timeout: WAIT })
+    assert.deepEqual(await reasonBox(phone.page), { shown: true, under: true })
+    await has(hintOf(phone.page), 'Заявки — после подписания договора')
+    assert.ok(await sideways(phone.page) <= 0)
+    assert.deepEqual(await clipped(phone.page), [])
+    await phone.done()
+    const desktop = await open('&contract=c-mat4&view=requests')
+    await desktop.page.locator('.ccn-list').waitFor({ timeout: WAIT })
+    assert.equal((await reasonBox(desktop.page)).shown, false)
+    await desktop.done()
   })
 
   // Порог — с запасом на загруженную машину и сборку разработки; замер пишется в вывод теста.

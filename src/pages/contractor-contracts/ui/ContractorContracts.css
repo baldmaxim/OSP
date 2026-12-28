@@ -114,6 +114,9 @@
   .ccn-screen .doc-tree-action .sh-action-button { min-height: 2.5rem; }
   /* Действие шага — в нижней панели; в сводке оно не повторяется. */
   .ccn-screen .bid-ws:has(.kp-bar) .doc-tree-action { display: none; }
+  /* В списках актов и заявок панели шагов нет, а подсказку наведением с телефона не увидеть: причина — текстом под кнопкой. */
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-confirm { flex-direction: column; }
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-left { position: static; width: auto; height: auto; margin-top: 0.25rem; clip-path: none; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
   .ccn-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
   .ccn-screen .tsc-title h1 { flex: 1 1 100%; }
   /* Пять вкладок со сводками в телефон не входят: остаются названия, сводка есть внутри вкладки. */

@@ -93,7 +93,9 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
     { key: 'own', title: spec.own, width: 7, align: 'num', className: 'bid-col-own' },
     { key: 'rest', title: 'Остаток', width: 5.75, align: 'num' },
     { key: 'price', title: moneyTitle(spec.price, mode, currency), width: 6.5, align: 'num' },
+    // Две колонки края карточки — VorTable ставит их друг под другом: в одной количество слипалось бы с суммой.
     { key: 'side', phoneOnly: true, mobile: 'side' },
+    { key: 'sideSum', phoneOnly: true, mobile: 'side' },
     { key: 'total', title: moneyTitle(spec.total, mode, currency), width: 7.75, align: 'num', className: 'bid-col-sum', mobile: 'hidden' },
   ]
   const cell = ({ r }, { key }) => {
@@ -108,7 +110,8 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
       case 'rest': return left(f)
       case 'price': return money(f.price)
       case 'total': return sumOf(f)
-      case 'side': return <><b>{qty(f.value)} {r.unit}</b>{sumOf(f)}</>
+      case 'side': return <b>{qty(f.value)} {r.unit}</b>
+      case 'sideSum': return sumOf(f)
       default: return null
     }
   }
