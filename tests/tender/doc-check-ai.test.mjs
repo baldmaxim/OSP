@@ -250,14 +250,29 @@ describe('«ИИ-анализ» в карточке заявки: браузер
       await visibility(page, 'hidden')
       await page.clock.runFor(65000)
       assert.equal(await gets(page), opened + 3, 'скрытая вкладка не спрашивает')
-      // Вернулись — спрашивает сразу, не дожидаясь 20 с (ещё один запрос — перечитывание самой карточки по refreshKey).
       await visibility(page, 'visible')
-      await page.clock.runFor(100)
-      assert.ok(await gets(page) > opened + 3)
       await settle(page)
-      const back = await gets(page)
+      // Ещё раз ушли и сразу вернулись: саму карточку страница так часто не перечитывает, а окно спрашивает тут же.
+      await visibility(page, 'hidden')
+      const away = await gets(page)
+      await visibility(page, 'visible')
+      await settle(page)
+      assert.equal(await gets(page), away + 1, 'вернулись — запрос сразу, не через 20 с')
       await tick(page)
-      assert.equal(await gets(page), back + 1, 'и дальше — по одному раз в 20 с')
+      assert.equal(await gets(page), away + 2, 'и дальше — по одному раз в 20 с')
+
+      // Вкладку скрыли, пока ответ был в пути: после него новый запрос не назначается.
+      await page.evaluate(() => window.__docAi.hold('GET'))
+      await page.clock.runFor(20500)
+      await held(page)
+      await visibility(page, 'hidden')
+      await release(page)
+      await settle(page)
+      const hidden = await gets(page)
+      await page.clock.runFor(65000)
+      assert.equal(await gets(page), hidden, 'ответ пришёл на скрытой вкладке')
+      await visibility(page, 'visible')
+      await settle(page)
 
       // Анализ окончен — опрос прекращается.
       await set(page, 'dcr-4', { job: null })
