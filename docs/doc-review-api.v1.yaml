@@ -1894,6 +1894,7 @@ components:
         - { value: file_moved, title: Файл перенесён в другую часть }
         - { value: file_replaced, title: Файл заменён }
         - { value: contract_created, title: Внесена в реестр договоров }
+        - { value: registry_party_kept, title: Контрагент в реестре не сменился }
         - { value: registry_skipped, title: Не внесена в реестр }
     HistoryField:
       type: string
