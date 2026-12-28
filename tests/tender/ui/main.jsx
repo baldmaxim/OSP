@@ -37,7 +37,8 @@
 //             dcComments=N — длинная переписка у dcr-3; dcBadLink=1 — не адрес вместо письма; dcNoChat=1 — нет
 //             миграции 20270216: ни файлов в переписке, ни ПСДЦ, история — от страницы; dcChatFiles=1 — у dcr-3
 //             сообщение с файлом; dcTalkSince=<мс> — отметки «прочитано» вошедшего уже в «базе»; docCheckMd=1 — маршруты
-//             «.md» к PDF заявки, =missing — 503, см. doc-check-md-fake.js),
+//             «.md» к PDF заявки, =missing — 503, см. doc-check-md-fake.js; docCheckAi=1 — «ИИ-анализ» в карточке,
+//             =missing / notfound / forbidden / offline — отказы, см. doc-check-ai-fake.js),
 //             /stand/api-keys («Администрирование» → «Доступ к API»; apiKeys=missing — раздела у сервера нет,
 //             apiKeysMany=N — ещё N ключей),
 //             /stand/su10-orgs («Администрирование» → «Организации СУ-10», заявки, карточка контрагента, карточка пользователя;

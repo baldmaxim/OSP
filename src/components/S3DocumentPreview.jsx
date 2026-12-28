@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { renameDocument, requestDownloadUrl } from '../services/s3'
 import { composeFileName, fileNameProblem, splitFileName } from '../utils/fileRename'
 import { previewKind } from '../utils/filePreview'
-import { downloadS3File } from './FileDownload'
+import { downloadS3File, downloadSignedFile } from './FileDownload'
 import { releaseTransformFor } from '../utils/estimatReleaseView'
 import { IconDownload, IconPencil } from './icons/ActionIcons'
 import './S3DocumentList.css'
@@ -20,8 +20,10 @@ const SheetPreview = lazy(() => import('./SheetPreview'))
 // «Переименовать», и родитель обновляет имя у себя. Меняется только подпись файла, просмотр не перезагружается.
 // page — необязательный номер страницы PDF (с 1): окно открывается сразу на ней (#page=N в ссылке; вкладка «ГПР» — «Открыть лист N»).
 // У прочих файлов и без page ссылка прежняя.
+// source — необязательный источник для файла без ключа хранилища (файлы «ИИ-анализа»): { url({ download }) → Promise<ссылка>,
+// bytes() → Promise<байты> }; объект не должен меняться, пока открыт файл. Без source всё идёт по doc.s3_key.
 
-export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null }) {
+export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null, source = null }) {
   const [url, setUrl] = useState(null)
   const [error, setError] = useState(null)
   const [fileName, setFileName] = useState(doc.file_name)
@@ -46,11 +48,14 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null
     setUrl(null)
     setError(null)
     if (office) return undefined
-    requestDownloadUrl(doc.s3_key, linkName ? { fileName: linkName, download: true } : {})
-      .then(({ presigned_url }) => { if (!cancelled) setUrl(presigned_url) })
+    const link = source
+      ? source.url(linkName ? { download: true } : {})
+      : requestDownloadUrl(doc.s3_key, linkName ? { fileName: linkName, download: true } : {}).then((res) => res.presigned_url)
+    link
+      .then((next) => { if (!cancelled) setUrl(next) })
       .catch(e => { if (!cancelled) setError(e.message || 'Не удалось получить ссылку') })
     return () => { cancelled = true }
-  }, [doc.s3_key, linkName, office])
+  }, [doc.s3_key, linkName, office, source])
 
   useEffect(() => {
     setFileName(doc.file_name)
@@ -61,7 +66,10 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null
   // Скачать — не уходя со страницы (FileDownload): прежняя ссылка открывала вкладку, и окно мигало.
   // Ссылка — свежая: полученная при открытии могла истечь, пока окно было открыто.
   const download = () => {
-    downloadS3File(doc.s3_key, fileName, releaseTransformFor(doc)).catch(e => setError(e.message || 'Не удалось скачать файл'))
+    const run = source
+      ? downloadSignedFile(`source:${doc.id}`, fileName, async () => ({ presigned_url: await source.url({ download: true }), file_name: fileName }))
+      : downloadS3File(doc.s3_key, fileName, releaseTransformFor(doc))
+    run.catch(e => setError(e.message || 'Не удалось скачать файл'))
   }
 
   const startRename = () => {
@@ -177,7 +185,9 @@ export default function S3DocumentPreview({ doc, onClose, onRenamed, page = null
           {error && <div className="s3-doc-error" style={{ margin: 'auto' }}>Ошибка: {error}</div>}
           {office && (
             <Suspense fallback={<div className="s3-doc-empty" style={{ margin: 'auto' }}>Открываем…</div>}>
-              {kind === 'docx' ? <DocxPreview s3Key={doc.s3_key} /> : <SheetPreview s3Key={doc.s3_key} releaseView={releaseTransformFor(doc) != null} />}
+              {kind === 'docx'
+                ? <DocxPreview s3Key={doc.s3_key} loadBytes={source?.bytes} />
+                : <SheetPreview s3Key={doc.s3_key} loadBytes={source?.bytes} releaseView={releaseTransformFor(doc) != null} />}
             </Suspense>
           )}
           {!office && !url && !error && <div className="s3-doc-empty" style={{ margin: 'auto' }}>Получение ссылки…</div>}

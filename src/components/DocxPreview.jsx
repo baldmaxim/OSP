@@ -11,7 +11,8 @@ const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/\s+/g, ' '
 // containerRef, чтобы родитель мог читать выделение (window.getSelection) внутри него.
 // highlights — массив { text, status } разногласий: совпавшие абзацы подсвечиваются
 // цветом по статусу (open/in_review — жёлтый, agreed — зелёный, rejected — серый).
-function DocxPreview({ s3Key, containerRef, highlights = [], onParagraphs }) {
+// loadBytes — когда ключа хранилища нет (файл «ИИ-анализа»): () → байты файла; меняется только вместе с файлом.
+function DocxPreview({ s3Key, loadBytes, containerRef, highlights = [], onParagraphs }) {
   const localRef = useRef(null)
   const styleRef = useRef(null)
   const onParagraphsRef = useRef(onParagraphs)
@@ -26,14 +27,19 @@ function DocxPreview({ s3Key, containerRef, highlights = [], onParagraphs }) {
     if (containerRef) containerRef.current = bodyEl
 
     async function run() {
-      if (!s3Key || !bodyEl) return
+      if ((!s3Key && !loadBytes) || !bodyEl) return
       setStatus('loading')
       setErrorMsg('')
       try {
-        const { presigned_url } = await requestDownloadUrl(s3Key)
-        const resp = await fetch(presigned_url)
-        if (!resp.ok) throw new Error(`Не удалось получить файл (${resp.status})`)
-        const blob = await resp.blob()
+        let blob
+        if (loadBytes) {
+          blob = new Blob([await loadBytes()])
+        } else {
+          const { presigned_url } = await requestDownloadUrl(s3Key)
+          const resp = await fetch(presigned_url)
+          if (!resp.ok) throw new Error(`Не удалось получить файл (${resp.status})`)
+          blob = await resp.blob()
+        }
         if (cancelled) return
         bodyEl.innerHTML = ''
         // Разбор и отрисовка — раздельно: между ними модель чистится от того, что библиотека перенесла бы в страницу
@@ -65,7 +71,7 @@ function DocxPreview({ s3Key, containerRef, highlights = [], onParagraphs }) {
     }
     run()
     return () => { cancelled = true }
-  }, [s3Key, containerRef])
+  }, [s3Key, loadBytes, containerRef])
 
   // Подсветка абзацев, вынесенных в протокол. Абзац красим, если его текст целиком
   // входит в текст разногласия (выделяли пункт целиком) либо разногласие целиком
