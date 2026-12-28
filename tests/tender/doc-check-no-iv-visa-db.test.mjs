@@ -1,6 +1,6 @@
 // Заявки на проверку ДП/ДС: колонка «Нет визы ИВ» (статус no_iv_visa, миграция 20270407, решение пользователя 22.12.2026) —
-// самая левая на доске. Первый блок — файлы: тела миграций обеих баз совпадают, перечень статусов базы — это колонки доски
-// (DOC_CHECK_STATUSES) в том же порядке, откат возвращает прежние семь. Второй — слепок схемы прода (Supabase): статус
+// перед «Новыми заявками» (с 28.12.2026 левее неё — «Отмена заявки», 20270421: doc-check-cancelled-db.test.mjs). Первый блок — файлы: тела миграций обеих баз совпадают, перечень статусов базы — колонки доски
+// (DOC_CHECK_STATUSES) без «Отмены заявки», в том же порядке, откат возвращает прежние семь. Второй — слепок схемы прода (Supabase): статус
 // записывается, чужой — нет, заявки не тронуты, проверка миграции, повтор, откат отказывает, пока в колонке есть заявки.
 // Нужны Docker и psql. Страница — doc-check-board.test.mjs.
 import { describe, it, before, after } from 'node:test'
@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
-import { DOC_CHECK_STATUSES, NO_IV_VISA } from '../../src/utils/docCheckHelpers.js'
+import { CANCELLED, DOC_CHECK_STATUSES, NO_IV_VISA } from '../../src/utils/docCheckHelpers.js'
 
 const NAME = '20270407_doc_check_no_iv_visa'
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations')
@@ -35,11 +35,12 @@ describe('«Нет визы ИВ» в базе: файлы', () => {
     assert.ok(fs.existsSync(YANDEX_CHECK))
   })
 
-  it('перечень статусов базы — колонки доски в том же порядке; «Нет визы ИВ» первая; откат — прежние семь', () => {
+  it('перечень статусов базы — колонки доски в том же порядке, без поздней «Отмены заявки»; «Нет визы ИВ» первая; откат — прежние семь', () => {
     assert.equal(NO_IV_VISA, 'no_iv_visa')
-    assert.deepEqual(statusList(read(YANDEX)), [DOC_CHECK_STATUSES.map((s) => s.value)])
-    assert.equal(DOC_CHECK_STATUSES[0].value, NO_IV_VISA)
-    assert.equal(DOC_CHECK_STATUSES[0].label, 'Нет визы ИВ')
+    const columns = DOC_CHECK_STATUSES.filter((s) => s.value !== CANCELLED)
+    assert.deepEqual(statusList(read(YANDEX)), [columns.map((s) => s.value)])
+    assert.equal(columns[0].value, NO_IV_VISA)
+    assert.equal(columns[0].label, 'Нет визы ИВ')
     assert.deepEqual(statusList(read(ROLLBACK)), [BEFORE])
     assert.deepEqual(statusList(read(PREVIOUS)), [BEFORE], 'до миграции — семь статусов 20270202')
   })

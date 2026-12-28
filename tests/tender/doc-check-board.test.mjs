@@ -27,9 +27,9 @@ const day = (n) => {
 }
 
 describe('Заявки на проверку ДП/ДС: правила без браузера', () => {
-  it('колонки: как на прежней доске, без «Сводки по ДП» и «Проверки документов» (10.11.2026); «Нет визы ИВ» — самая левая (22.12.2026)', () => {
+  it('колонки: как на прежней доске, без «Сводки по ДП» и «Проверки документов» (10.11.2026); слева — «Отмена заявки» (28.12.2026) и «Нет визы ИВ» (22.12.2026)', () => {
     const labels = [
-      'Нет визы ИВ', 'Новые заявки', 'В работе', 'Выгрузка по ЭДО', 'Загрузка в Signal и Larix', 'Загрузка в 1С', 'Завершено',
+      'Отмена заявки', 'Нет визы ИВ', 'Новые заявки', 'В работе', 'Выгрузка по ЭДО', 'Загрузка в Signal и Larix', 'Загрузка в 1С', 'Завершено',
       'Ожидаем скан ДП/ДС, подписанного в бумажном виде',
     ]
     assert.deepEqual(boardColumns(true).map(c => c.label), labels)
@@ -178,7 +178,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.ok(!titles.some((t) => /Проверка документов|налогов/.test(t)), titles.join())
       // Архивная и удалённая — не на доске.
       assert.deepEqual(await counts(page), {
-        no_iv_visa: 0, new: 1, in_progress: 2, edo: 0, signal: 0, accounting: 0, done: 2, awaiting_scan: 1, legacy: 1,
+        cancelled: 0, no_iv_visa: 0, new: 1, in_progress: 2, edo: 0, signal: 0, accounting: 0, done: 2, awaiting_scan: 1, legacy: 1,
       })
       assert.equal(await page.locator('.dc-column[data-status="summary"], .dc-column[data-status="tax_clause"], .dc-card-status').count(), 0)
       // В колонку чужого статуса не добавляют и не бросают.
@@ -270,11 +270,11 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     }
   })
 
-  it('«Нет визы ИВ» — самая левая колонка; «Скрыть «Нет визы ИВ»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
+  it('«Нет визы ИВ» — вторая слева, после «Отмены заявки»; «Скрыть «Нет визы ИВ»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
     const { page, errors, close } = await openPage()
     try {
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
-      assert.equal(await page.locator('.dc-column-title').first().textContent(), 'Нет визы ИВ')
+      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'no_iv_visa')
+      assert.equal(await page.locator('.dc-column-title').nth(1).textContent(), 'Нет визы ИВ')
       assert.equal(await column(page, 'no_iv_visa').getAttribute('data-droppable'), 'true')
       assert.equal(await column(page, 'no_iv_visa').locator('.dc-column-add').count(), 1)
       // Перенос из меню карточки — как в любую колонку; в базу — новый статус.
@@ -283,7 +283,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await column(page, 'no_iv_visa').locator('.dc-card[data-id="dcr-1"]').waitFor()
       await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-1').status === 'no_iv_visa')
 
-      const toggle = page.locator('.dc-toolbar .dc-hide-col')
+      const toggle = page.locator('.dc-toolbar .dc-hide-col', { hasText: 'Нет визы ИВ' })
       assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
       assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ»')
       await toggle.click()
@@ -291,7 +291,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ» (1)')
       assert.equal(await column(page, 'no_iv_visa').count(), 0)
       assert.equal(await page.locator('.dc-card[data-id="dcr-1"]').count(), 0)
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'new')
+      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'new')
       // Реестр — тоже без её заявок; остальные на месте.
       await page.getByRole('tab', { name: 'Реестр' }).click()
       await page.locator('.dc-table').waitFor()
@@ -313,11 +313,65 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
 
       await toggle.click()
       assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
+      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'no_iv_visa')
       // Стенд после обновления страницы засевает базу заново: в колонке — то, что в базе стенда.
       assert.deepEqual(await cardsIn(page, 'no_iv_visa'),
         await page.evaluate(() => window.__fakeDb.doc_check_requests.filter((r) => r.status === 'no_iv_visa' && !r.deleted_at && !r.archived_at).map((r) => r.id)))
       assert.equal(await page.evaluate(() => localStorage.getItem('docCheckHideNoIvVisa')), 'false')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Отмена заявки» — самая левая колонка; «Скрыть «Отмена заявки»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
+    const { page, errors, close } = await openPage()
+    try {
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'cancelled')
+      assert.equal(await page.locator('.dc-column-title').first().textContent(), 'Отмена заявки')
+      assert.equal(await column(page, 'cancelled').getAttribute('data-droppable'), 'true')
+      assert.equal(await column(page, 'cancelled').locator('.dc-column-add').count(), 1)
+      // Перенос из меню карточки — как в любую колонку; в базу — новый статус.
+      await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
+      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Отмена заявки' }).click()
+      await column(page, 'cancelled').locator('.dc-card[data-id="dcr-1"]').waitFor()
+      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-1').status === 'cancelled')
+
+      const toggle = page.locator('.dc-toolbar .dc-hide-col', { hasText: 'Отмена заявки' })
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Отмена заявки»')
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Отмена заявки» (1)')
+      assert.equal(await column(page, 'cancelled').count(), 0)
+      assert.equal(await page.locator('.dc-card[data-id="dcr-1"]').count(), 0)
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
+      // Реестр — тоже без её заявок; остальные на месте.
+      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.locator('.dc-table').waitFor()
+      assert.equal(await page.locator('tr[data-dc-open="dcr-1"]').count(), 0)
+      assert.equal(await page.locator('tr[data-dc-open="dcr-2"]').count(), 1)
+      await page.getByRole('tab', { name: 'Доска' }).click()
+      await page.locator('.dc-board').waitFor()
+
+      // После обновления страницы — так же скрыта; «Сбросить» снимает поиск, но не скрытие.
+      await page.reload()
+      await page.locator('.dc-board').waitFor({ timeout: 120000 })
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(await column(page, 'cancelled').count(), 0)
+      await page.locator('.dc-search').fill('Подрядчик')
+      await page.locator('.dc-toolbar .dc-reset').click()
+      assert.equal(await page.locator('.dc-search').inputValue(), '')
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(await column(page, 'cancelled').count(), 0)
+
+      await toggle.click()
+      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'cancelled')
+      // Стенд после обновления страницы засевает базу заново: в колонке — то, что в базе стенда.
+      assert.deepEqual(await cardsIn(page, 'cancelled'),
+        await page.evaluate(() => window.__fakeDb.doc_check_requests.filter((r) => r.status === 'cancelled' && !r.deleted_at && !r.archived_at).map((r) => r.id)))
+      assert.equal(await page.evaluate(() => localStorage.getItem('docCheckHideCancelled')), 'false')
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -736,6 +790,8 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
   it('при фильтре порядок скрытых карточек не страдает: номера считаются по всей колонке', async () => {
     const { page, errors, close } = await openPage('&docCheckMany=10')
     try {
+      // «Завершено» — не у края окна: у края доска при перетаскивании едет сама, и место броска, снятое заранее, уходит.
+      await page.setViewportSize({ width: 2300, height: 950 })
       assert.deepEqual(await cardsIn(page, 'in_progress'), ['dcr-many-10', 'dcr-many-5', 'dcr-3', 'dcr-2'])
       await pickObject(page, 'Бизнес-центр')
       assert.deepEqual(await cardsIn(page, 'in_progress'), ['dcr-many-10', 'dcr-2'])
