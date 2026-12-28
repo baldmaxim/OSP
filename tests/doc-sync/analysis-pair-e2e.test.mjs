@@ -93,19 +93,20 @@ describe('«ИИ-анализ»: настоящий сервер, програм
   const analysisState = () => JSON.parse(fs.readFileSync(path.join(dirs.root, '.sync', 'analysis.json'), 'utf8'))
   const jobFileOf = (call) => call.args.at(-1).split('\n')[1]
   let seenCalls = 0
-  // Следующий запрос сайдкара к ИИ по этой заявке: { command, job }.
+  // Следующий запрос сайдкара к ИИ по этой заявке: { command, job, code }. Код передачи ИИ берёт из самого запроса.
   async function dispatched(number) {
     return until(() => {
       const calls = agent.calls()
       const at = calls.findIndex((call, i) => i >= seenCalls && path.basename(path.dirname(jobFileOf(call))) === String(number))
       if (at < 0) return null
       seenCalls = at + 1
-      return { command: calls[at].command, job: JSON.parse(fs.readFileSync(jobFileOf(calls[at]), 'utf8')) }
+      const code = /"code": "([^"]+)"/.exec(calls[at].args.at(-1))?.[1]
+      return { command: calls[at].command, job: JSON.parse(fs.readFileSync(jobFileOf(calls[at]), 'utf8')), code }
     }, `задание заявки ${number} у ИИ`)
   }
-  function answer(job, { verdict, files = {}, documentIds = [] }) {
+  function answer({ job, code }, { verdict, files = {}, documentIds = [] }) {
     for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(job.outputDir, name), bytes)
-    const data = { format: 1, jobId: job.jobId, verdict, files: Object.keys(files), documentIds }
+    const data = { format: 1, jobId: job.jobId, code, verdict, files: Object.keys(files), documentIds }
     fs.writeFileSync(`${job.resultFile}.tmp`, JSON.stringify(data))
     fs.renameSync(`${job.resultFile}.tmp`, job.resultFile)
   }
@@ -113,7 +114,7 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     const state = analysisState()
     return state.job === null && state.lastDone?.number === number
   }, `заявка ${number} выполнена`)
-  const folders = (number) => [work.job(number).folder, work.job(number).output].filter((dir) => fs.existsSync(dir))
+  const folders = (number) => [work.job(number).folder, work.job(number).output, work.job(number).send].filter((dir) => fs.existsSync(dir))
 
   async function programFetch(url, options) {
     const target = new URL(url)
@@ -183,12 +184,13 @@ describe('«ИИ-анализ»: настоящий сервер, програм
 
     const comment = 'Проверь сроки в договоре'
     await ask(request, { comment, commentVersion: 0 })
-    const { job } = await dispatched(1101)
+    const task = await dispatched(1101)
+    const { job } = task
     assert.equal(job.lawyerComment, comment)
     assert.equal(job.files.find((f) => f.id === registry)?.section, 'registry')
     const report = await docxBytes('сверка сроков')
     const verdict = 'Сроки в договоре и соглашении расходятся.'
-    answer(job, { verdict, files: { 'Заключение по сверке.docx': report }, documentIds: [registry] })
+    answer(task, { verdict, files: { 'Заключение по сверке.docx': report }, documentIds: [registry] })
     await done(1101)
 
     const state = await view(request)
@@ -220,7 +222,8 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     assert.equal(md.statusCode, 201, md.body)
 
     await ask(request)
-    const { job } = await dispatched(1102)
+    const task = await dispatched(1102)
+    const { job } = task
     const server = (await stand.pack(request)).corpusHash
     assert.equal((await acceptedCorpus(runtime.buffer.facade(), request)).hash, server)
     assert.equal(analysisState().job.corpusHash, server)
@@ -228,7 +231,7 @@ describe('«ИИ-анализ»: настоящий сервер, програм
       [`chat ${chat}`, `registry ${main}`, `registry ${child}`, `uploads ${source}`].sort())
     assert.equal(fs.readFileSync(job.files.find((f) => f.id === source).mdPath, 'utf8'), '# Распознанный текст\n')
     for (const file of job.files) assert.ok(fs.existsSync(file.path), file.name)
-    answer(job, { verdict: 'Расхождений не найдено.' })
+    answer(task, { verdict: 'Расхождений не найдено.' })
     await done(1102)
   })
 
@@ -238,7 +241,7 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     const first = await dispatched(1103)
     const added = addFile(request, 'Дополнительная смета.pdf', pdf('смета'))
     await until(() => treeOf(dirs.root).some((p) => p.endsWith('/Дополнительная смета.pdf')), 'выгрузка нового файла')
-    answer(first.job, { verdict: 'Первый вывод.', files: { 'Первый отчёт.md': Buffer.from('# Первый\n') }, documentIds: [source] })
+    answer(first, { verdict: 'Первый вывод.', files: { 'Первый отчёт.md': Buffer.from('# Первый\n') }, documentIds: [source] })
     await done(1103)
     let state = await view(request)
     assert.equal(state.result.verdict, 'Первый вывод.')
@@ -249,7 +252,7 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     await ask(request)
     const second = await dispatched(1103)
     assert.ok(second.job.files.some((f) => f.id === added))
-    answer(second.job, { verdict: 'Второй вывод.', files: { 'Второй отчёт.md': Buffer.from('# Второй\n') } })
+    answer(second, { verdict: 'Второй вывод.', files: { 'Второй отчёт.md': Buffer.from('# Второй\n') } })
     await until(async () => (await view(request)).result.verdict === 'Второй вывод.', 'второй вывод на портале')
     await until(() => analysisState().job === null, 'второе задание закрыто')
     state = await view(request)
@@ -290,8 +293,7 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     }
     try {
       await ask(request)
-      const { job } = await dispatched(1105)
-      answer(job, { verdict: 'Вывод, ответ о котором потерялся.' })
+      answer(await dispatched(1105), { verdict: 'Вывод, ответ о котором потерялся.' })
       await done(1105)
     } finally {
       net.afterReply = null
@@ -307,10 +309,10 @@ describe('«ИИ-анализ»: настоящий сервер, програм
   it('аренда истекла, пока ИИ работал: программа берёт задание снова и результат доходит', async () => {
     const { request } = makeRequest(1106)
     await ask(request)
-    const { job } = await dispatched(1106)
+    const task = await dispatched(1106)
     const from = net.log.length
     stand.db.sql(`UPDATE ${ANALYSES} SET lease_until = clock_timestamp() - interval '1 second' WHERE request_id = '${request}'`)
-    answer(job, { verdict: 'Вывод после истёкшей аренды.', files: { 'Отчёт.txt': Buffer.from('отчёт\n') } })
+    answer(task, { verdict: 'Вывод после истёкшей аренды.', files: { 'Отчёт.txt': Buffer.from('отчёт\n') } })
     await done(1106)
 
     const exchanges = net.log.slice(from).filter((x) => x.path.startsWith('/analysis/jobs/'))
@@ -344,10 +346,25 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     } finally {
       net.port = onPort
     }
-    const { job } = await dispatched(1107)
-    answer(job, { verdict: 'Выполнено после включения.' })
+    answer(await dispatched(1107), { verdict: 'Выполнено после включения.' })
     await done(1107)
     assert.equal((await view(request)).result.verdict, 'Выполнено после включения.')
+  })
+
+  it('документ удалён во время анализа: вывод принят без ссылки на него и помечен «outdated»', async () => {
+    const { request, source } = makeRequest(1109)
+    const extra = addFile(request, 'Лишняя смета.pdf', pdf('лишняя смета'))
+    await ask(request)
+    const task = await dispatched(1109)
+    stand.db.sql(`DELETE FROM public.s3_documents WHERE id = '${extra}'`)
+    answer(task, { verdict: 'Вывод о документах, один из которых удалён.', documentIds: [extra, source] })
+    await until(() => analysisState().job === null, 'задание закрыто')
+    const state = await view(request)
+    assert.equal(state.job, null, JSON.stringify(state.job))
+    assert.equal(state.result.verdict, 'Вывод о документах, один из которых удалён.')
+    assert.deepEqual(state.result.files.map((f) => f.id), [source])
+    assert.equal(state.outdated, true)
+    assert.deepEqual(folders(1109), [])
   })
 
   it('ответ дважды не прошёл проверку: юрист видит текст сбоя invalid_result', async () => {
@@ -355,12 +372,12 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     await ask(request)
     const first = await dispatched(1108)
     const wrong = { verdict: 'Вывод.', documentIds: [crypto.randomUUID()] }
-    answer(first.job, wrong)
+    answer(first, wrong)
     const second = await dispatched(1108)
     assert.equal(second.command, 'send-message', 'повтор идёт в тот же диалог')
     assert.equal(second.job.attempt, 2)
     assert.ok(second.job.errors.length > 0)
-    answer(second.job, wrong)
+    answer(second, wrong)
     await until(async () => (await view(request)).job?.state === 'failed', 'сбой на портале')
     await until(() => analysisState().job === null, 'задание закрыто')
     const state = await view(request)
