@@ -3,7 +3,7 @@
 HTTP API for the «Заявки на ДС» section (requests for contract amendments, `/dc-requests`) of `https://tender.su10.ru`.
 
 Identifiers (tables, columns, enum values, error codes) are exact and case-sensitive. Russian strings are literal values or
-portal labels; do not translate or normalize them. Schema state: migration `20270418`.
+portal labels; do not translate or normalize them. Schema state: migration `20270423`.
 
 ## 1. Scope
 
@@ -215,6 +215,7 @@ with `23514`. Always write or clear both columns of a pair in one `PATCH`. For a
 | `created_at` | timestamptz | set by the database |
 | `updated_at` | timestamptz | **not** updated automatically; send the current time with every `PATCH` |
 | `deleted_at` | timestamptz | `null` for active requests; a timestamp for requests in «Удаленные» |
+| `board_order_stage`, `board_order_sto`, `board_order_oks` | double precision, nullable | position of the card in its column on the portal board «Доска», grouped by `status`, `sto_status` and `submission_check`; a larger value is higher, `null` means ordered by `created_at`. Maintained by the portal; do not send (section 6.3) |
 
 ### 5.2. `dc_request_audit_log`
 
@@ -321,6 +322,8 @@ Sequence: `contract_check` → `check_result` → `in_work` → `completed`. The
 - In the portal only an OSP lawyer or an administrator can take a request out of `contract_check`. Perform this transition only
   on the basis of a decision made by an authorized person.
 - The verdict report is a file with the category `check_report` (section 7).
+- A change of `status`, `sto_status` or `submission_check` puts the request at the top of its new column on the portal board
+  in the «Свой порядок» mode. The database does this; do not send `board_order_*`, also not as part of a row read earlier.
 
 ### 6.4. Contract and amendment
 
@@ -366,7 +369,7 @@ The database verifies only that the referenced rows exist.
 ### 6.6. Change history
 
 Append one `dc_request_audit_log` row per changed field, after the successful write of the request. Do not append rows for
-unchanged fields.
+unchanged fields or for `board_order_*`.
 
 | Event | `event_type` | `field_name` | `description` |
 |---|---|---|---|

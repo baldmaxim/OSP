@@ -31,6 +31,9 @@ const U = {
   guest: '66666666-6666-4666-8666-666666666666',    // одобрен, прав нет
   contractor: '77777777-7777-4777-8777-777777777777',
   unapproved: '88888888-8888-4888-8888-888888888888',
+  dcEditor: '99999999-9999-4999-8999-999999999999', // правка «Заявок на ДС»
+  sto: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',      // роль СТО, заявки — только просмотр
+  cost: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',     // «Отдел по удорожанию», заявки — только просмотр
 }
 const ROWS = {
   [U.admin]: { role: 'admin', is_approved: true, perms: {} },
@@ -41,6 +44,9 @@ const ROWS = {
   [U.guest]: { role: 'guest', is_approved: true, perms: {} },
   [U.contractor]: { role: 'contractor', counterparty_id: 'c0000000-0000-4000-8000-000000000001', is_approved: true, perms: {} },
   [U.unapproved]: { role: 'engineer', is_approved: false, perms: { contracts: [true, true] } },
+  [U.dcEditor]: { role: 'engineer', is_approved: true, perms: { dc_requests: [true, true] } },
+  [U.sto]: { role: 'sto', is_approved: true, perms: { dc_requests: [true, false] } },
+  [U.cost]: { role: 'udorojanie', is_approved: true, perms: { dc_requests: [true, false] } },
 }
 
 const ALLOW = {
@@ -149,7 +155,7 @@ describe('права разделов: шлюз', { skip }, () => {
   })
   const reached = () => seen.length
 
-  async function makeApp(limits = undefined) {
+  async function makeApp(limits = undefined, sectionMap = MAP) {
     await app?.close()
     logs = []
     const { rightsFromRow } = await lib('sectionRights.js')
@@ -163,7 +169,7 @@ describe('права разделов: шлюз', { skip }, () => {
         security: { dbSectionsWrite: modes.write, dbSectionsReadReference: modes.readReference, apiKeysSource: 'env', uploadMaxBytes: 104857600, uploadMaxBytesRd: 314572800 },
       },
       deps: {
-        allow: ALLOW, sectionMap: MAP, contractorAllow: CONTRACTOR_ALLOW,
+        allow: ALLOW, sectionMap, contractorAllow: CONTRACTOR_ALLOW,
         sectionRights: { get: async (id) => { if (rightsFail) throw Object.assign(new Error('down'), { code: '57P01' }); return rightsFromRow(ROWS[id] || null) } },
       },
     })
@@ -258,6 +264,31 @@ describe('права разделов: шлюз', { skip }, () => {
     // Роль economist: tg_published, а план затрат — по просмотру «Тендеров», который у неё есть.
     assert.equal((await call('PATCH', '/api/db/tenders?id=eq.t', { who: U.economist, body: { tg_published: true } })).statusCode, 200)
     assert.equal((await call('PATCH', '/api/db/tenders?id=eq.t', { who: U.guest, body: { tg_published: true } })).statusCode, 403)
+  })
+
+  // Настоящая карта: права на место карточки релиз не расширяет (миграция 20270423).
+  it('доска «Заявок на ДС»: место карточки пишет правка раздела; СТО и отделу по удорожанию колонка места закрыта, их колонки — как были', async () => {
+    const { loadSectionMap } = await lib('dbSections.js')
+    await makeApp(undefined, loadSectionMap())
+    const places = ['board_order_stage', 'board_order_sto', 'board_order_oks']
+    const patch = (who, body, column) => call('PATCH', `/api/db/dc_requests?id=eq.x&select=${column}`, { who, body, headers: { prefer: 'return=representation' } })
+    for (const [who, own, place] of [
+      [U.sto, { sto_status: 'in_progress', updated_at: '2026-12-29T00:00:00Z' }, 'board_order_sto'],
+      [U.cost, { submission_check: 'submitted', updated_at: '2026-12-29T00:00:00Z' }, 'board_order_oks'],
+    ]) {
+      // Свой статус меняется, и место, поставленное базой, из ответа читается.
+      assert.equal((await patch(who, own, place)).statusCode, 200, place)
+      seen.length = 0
+      for (const column of places) {
+        for (const body of [{ ...own, [column]: 1 }, { [column]: null }]) {
+          const res = await patch(who, body, column)
+          assert.equal(res.statusCode, 403, `${who} ${column}`)
+          assert.equal(res.json().code, '42501')
+        }
+      }
+      assert.equal(reached(), 0, 'запрос с колонкой места до PostgREST не дошёл')
+    }
+    for (const column of places) assert.equal((await patch(U.dcEditor, { [column]: 1 }, column)).statusCode, 200, column)
   })
 
   it('функции: без права — 403; служебная — любому сотруднику', async () => {
