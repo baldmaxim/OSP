@@ -22,13 +22,9 @@ import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, INACTIVE_MISSING_TEXT, cpStatusFro
 const SELF_REGISTERED_HINT = 'Компанию завели по заявке с сайта: ИНН проверен только по контрольной сумме. Цены попадут в реестр расценок, только если сделать её участником тендера.'
 import { docTitle } from '../utils/counterpartyDocs'
 import { formatBytes } from '../utils/docCheckHelpers'
-<<<<<<< HEAD
 import { counterpartySearchIndex, exactCounterparties, searchCounterparties } from '../utils/counterpartySearch'
-=======
-import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
 import { cleanInn, cleanName, importTwin, twinProblem } from '../utils/counterpartyIdentity'
 import { newInnProblem } from '../utils/counterpartyNewInn'
->>>>>>> 865a8d76 (Обязательный ИНН в /general/counterparties)
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
 import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocusImportApplied } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
