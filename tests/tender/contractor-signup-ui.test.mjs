@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
 
 const launch = browserLaunchOptions()
 const ALLOW = JSON.parse(fs.readFileSync(path.join(REPO, 'server', 'osp-api', 'src', 'data', 'allow-self-contractor.json'), 'utf8'))
@@ -31,6 +32,7 @@ describe('Регистрация подрядчика на сайте: стра�
 
   async function open(query = '', { hash = '', viewport = { width: 1400, height: 950 }, api = {} } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport })
+    await markTourSeen(context)
     const page = await context.newPage()
     const errors = []
     const seen = []

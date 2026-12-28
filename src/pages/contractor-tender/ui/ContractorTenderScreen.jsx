@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom'
 import TenderScreen, { deadlineFact, periodFact } from '../../../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../../../components/tender-screen/useTenderTabParam'
 import { IconUser, IconDocsStack } from '../../../components/icons/ToolbarIcons'
+import { IconBulb } from '../../../components/icons/ActionIcons'
+import { GuidedTour } from '../../../shared/ui/guided-tour'
 import { requestParticipation, setParticipationStatus } from '../../../services/contractorBids'
 import { TENDER_MAILBOX, phoneHref } from '../../../utils/siteContacts'
 import { toTenderView, CONTRACTOR_TAB_PARAM, PACKAGE_BLOCKS } from '../../../utils/tenderScreenModel'
@@ -11,6 +13,8 @@ import {
   offerSummary, packageLink, OFFER_TAB, PACKAGE_TAB,
 } from '../model/contractorTenderModel'
 import { usePackageBlocks, useTenderFiles, useTenderResult } from '../model/useContractorTenderData'
+import { canAutoShowTour, offerTourSteps, packageTourSteps } from '../model/contractorTour'
+import useContractorTour from '../model/useContractorTour'
 import PackageBlocks from './PackageBlocks'
 import PackageZipButton from './PackageZipButton'
 import { IconSend } from './icons'
@@ -32,7 +36,8 @@ import './ContractorTender.css'
 // В шапке: статус участия (плашка между № и объектом), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
 // (bid_tender_result): «Вы победили» / «Вы на 2-м месте · победитель дешевле на N %» / «Итоги подводятся» / «Тендер завершён» /
 // «Тендер перезапущен».
-// Там же на вкладке «Отправка КП» — «Инструкции» (на телефоне вместо кнопки панель шагов).
+// Там же на вкладке «Отправка КП» — «Инструкции» (на телефоне вместо кнопки панель шагов), на «Тендерном пакете» — лампочка подсказок
+// (GuidedTour: четыре шага и продолжение на «Отправке КП», сами — один раз на браузер, решения 28.12.2026).
 // Вкладка — в адресе ?view=package|offer (прежняя ссылка &sub=vor|rd|docs раскрывает свой блок пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
 // экземпляр на тендер и организацию: вкладка «Отправка КП» после первого открытия остаётся смонтированной (скрытой), чтобы ввод цен
 // и очередь их записи не терялись при переходе в пакет (TenderScreen: keepAlive без sub).
@@ -154,16 +159,6 @@ function ContractorTenderBody({
     }
   }
 
-  const chip = headChip(tender, result)
-  const lead = chip ? <HeadChip chip={chip} /> : null
-  const actions = canJoin(tender)
-    ? <button type="button" className="ctp-join" disabled={joining} onClick={join}>{joining ? 'Подаём заявку…' : 'Участвовать и расценить'}</button>
-    // Заявка есть — вместо этой кнопки (вместе они не бывают) место под «Инструкции»: её ставит сюда рабочее место, оно знает шаги и окно.
-    : offerOn ? <span ref={setHeadSlot} className="ctp-head-slot" /> : null
-
-  // ── «Тендерный пакет» ──
-  const link = packageLink(tender)
-  const rejectedNote = access === 'rejected' && (explainReject || searchParams.get(CONTRACTOR_TAB_PARAM) === OFFER_TAB)
   // Блоки пакета: у учётки с регистрации — без «Рабочей документации» (ей открыты только файлы ВОР).
   const packageBlocks = files.groups
     ? PACKAGE_BLOCKS.filter((key) => !selfRegistered || key !== 'rd')
@@ -172,6 +167,39 @@ function ContractorTenderBody({
         failed: !!files.error || (key === 'docs' && files.templateFailed),
       }))
     : null
+
+  // Подсказки — когда открыт пакет и в нём есть файлы (список прочитан целиком); нет файлов — нет и значка.
+  const shownBlocks = packageBlocks && !files.error && !files.templateLoading ? packageBlocks.filter((b) => b.files.length).map((b) => b.key) : []
+  const [offerLoaded, setOfferLoaded] = useState(false)
+  const tour = useContractorTour({
+    tab,
+    packageReady: offerOn && shownBlocks.length > 0,
+    offerReady: offerLoaded && canEditOffer(tender),
+    auto: canAutoShowTour(tender, { previewing: !!previewCounterpartyId }),
+  })
+
+  const chip = headChip(tender, result)
+  const lead = chip ? <HeadChip chip={chip} /> : null
+  const actions = canJoin(tender)
+    ? <button type="button" className="ctp-join" disabled={joining} onClick={join}>{joining ? 'Подаём заявку…' : 'Участвовать и расценить'}</button>
+    // Заявка есть — вместо этой кнопки (вместе они не бывают) место под «Инструкции»: её ставит сюда рабочее место, оно знает шаги и окно.
+    : offerOn
+      ? (
+        <>
+          <span ref={setHeadSlot} className="ctp-head-slot" />
+          {tab === PACKAGE_TAB && shownBlocks.length > 0 && (
+            <button type="button" id="ctp-tour-btn" className="tsc-ibtn ctp-tour-btn" title="Показать подсказки" aria-label="Показать подсказки"
+              aria-haspopup="dialog" onClick={tour.start}>
+              <IconBulb size={16} />
+            </button>
+          )}
+        </>
+      )
+      : null
+
+  // ── «Тендерный пакет» ──
+  const link = packageLink(tender)
+  const rejectedNote = access === 'rejected' && (explainReject || searchParams.get(CONTRACTOR_TAB_PARAM) === OFFER_TAB)
   const renderPackage = () => (
     <>
       {rejectedNote && (
@@ -236,6 +264,9 @@ function ContractorTenderBody({
             companyAnswers={companyAnswers}
             onCompanyAnswers={onCompanyAnswers}
             headSlot={headSlot}
+            onReady={setOfferLoaded}
+            priceView={tour.priceView}
+            onPriceView={tour.onPriceView}
             keepInput
           />
         </Suspense>
@@ -281,7 +312,26 @@ function ContractorTenderBody({
       onSub={setSub}
       onDisabledTab={() => { if (access === 'rejected') setExplainReject(true); setTab(PACKAGE_TAB) }}
       keepAlive={[{ tab: OFFER_TAB, mounted: offerOpened || tab === OFFER_TAB, node: offerNode }]}
-    />
+    >
+      {tour.part === PACKAGE_TAB && (
+        <GuidedTour
+          steps={packageTourSteps(tender, { blocks: shownBlocks })}
+          onClose={tour.close}
+          finishLabel="Открыть вкладку"
+          onFinish={() => setTab(OFFER_TAB)}
+          scope=".layout"
+          returnFocus={() => document.getElementById('ctp-tour-btn') || document.getElementById(`tsc-tab-${OFFER_TAB}`)}
+        />
+      )}
+      {tour.part === OFFER_TAB && (
+        <GuidedTour
+          steps={offerTourSteps({ phone: window.matchMedia('(max-width: 768px)').matches })}
+          onClose={tour.close}
+          scope=".layout"
+          returnFocus={() => document.getElementById(`tsc-tab-${OFFER_TAB}`)}
+        />
+      )}
+    </TenderScreen>
   )
 }
 
