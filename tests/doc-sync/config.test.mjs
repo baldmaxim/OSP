@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ConfigError, DEFAULT_API_BASE, DEFAULT_ROOT, defaultConfig, loadConfig, proxyEnv, resolvePaths, validateConfig } from '../../clients/doc-sync/lib/config.js'
+import { ConfigError, DEFAULT_API_BASE, DEFAULT_ROOT, defaultConfig, foldersOverlap, loadConfig, proxyEnv, resolvePaths, validateConfig } from '../../clients/doc-sync/lib/config.js'
 import { makeDirs } from './lib/helpers.mjs'
 
 const OBJECT_ID = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
@@ -211,6 +211,55 @@ describe('Настройки: папка данных и файл', () => {
       assert.equal(loaded.config.root, dirs.root)
       assert.equal(loaded.paths.dataDir, dirs.dataDir)
       assert.equal(loaded.warnings.length, 1)
+    } finally {
+      dirs.cleanup()
+    }
+  })
+})
+
+describe('Настройки: «ИИ-анализ»', () => {
+  const root = process.platform === 'win32' ? 'D:\\Архив' : '/srv/archive'
+
+  it('по умолчанию выключен, и прежний автозапуск ИИ работает как раньше', () => {
+    const { config } = validateConfig({})
+    assert.deepEqual(config.analysis, { enabled: false, dir: null, timeoutMin: 60 })
+    assert.deepEqual(config.ai.triggers, ['files', 'messages'])
+    assert.deepEqual(validateConfig({ ai: { command: AI_EXE } }).problems, [])
+  })
+
+  it('включённый анализ выключает автозапуск по файлам и сообщениям, а ai.command вместе с ним — ошибка настроек', () => {
+    const { config, problems } = validateConfig({ root, analysis: { enabled: true }, ai: { triggers: ['files', 'messages'] } })
+    assert.deepEqual(problems, [])
+    assert.deepEqual(config.ai.triggers, [])
+    const clash = validateConfig({ root, analysis: { enabled: true }, ai: { command: AI_EXE } })
+    assert.equal(clash.config, null)
+    assert.match(clash.problems.join('\n'), /ai\.command: не задаётся вместе с analysis\.enabled/)
+  })
+
+  it('неверные поля отклоняются; рабочая папка не пересекается с архивом', () => {
+    assert.match(problemsOf({ analysis: 1 }), /analysis: нужен объект/)
+    assert.match(problemsOf({ analysis: { enabled: 'да' } }), /analysis\.enabled/)
+    assert.match(problemsOf({ analysis: { dir: 'рядом' } }), /analysis\.dir/)
+    assert.match(problemsOf({ analysis: { timeoutMin: 0 } }), /analysis\.timeoutMin/)
+    for (const dir of [root, `${root}${path.sep}анализ`, path.dirname(root)]) {
+      assert.match(problemsOf({ root, analysis: { enabled: true, dir } }), /корнем архива/, dir)
+    }
+    assert.ok(foldersOverlap('D:\\Архив', 'd:\\архив\\x'))
+    assert.ok(!foldersOverlap('D:\\Архив', 'D:\\Архив анализа'))
+  })
+
+  it('loadConfig подставляет рабочую папку по умолчанию и не даёт ей пересечься с папкой ключа', async () => {
+    const dirs = makeDirs()
+    try {
+      const file = path.join(dirs.dataDir, 'config.json')
+      const env = { XDG_DATA_HOME: dirs.base, LOCALAPPDATA: dirs.base }
+      fs.writeFileSync(file, JSON.stringify({ root: dirs.root, analysis: { enabled: true } }))
+      const loaded = await loadConfig({ dataDir: dirs.dataDir, env })
+      assert.equal(loaded.config.analysis.dir, path.join(dirs.base, 'osp-ai-analysis'))
+      for (const dir of [dirs.dataDir, path.join(dirs.dataDir, 'анализ'), dirs.base]) {
+        fs.writeFileSync(file, JSON.stringify({ root: dirs.root, analysis: { enabled: true, dir } }))
+        await assert.rejects(loadConfig({ dataDir: dirs.dataDir, env }), (err) => err instanceof ConfigError && /analysis\.dir/.test(err.message), dir)
+      }
     } finally {
       dirs.cleanup()
     }
