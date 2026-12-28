@@ -1607,7 +1607,7 @@ function DcRequestsPage() {
 
   const verdictRef = useRef(null)
   verdictRef.current = verdictModal
-  // Записи открытого окна с неизвестным исходом ({ checkedAt, log, verdict, notes }): по checked_at своя запись узнаётся
+  // Записи открытого окна без ответа сервера или с ошибкой ({ checkedAt, log, verdict, notes }): по checked_at своя запись узнаётся
   // в перечитанной строке. Новое окно заводит новый список.
   const attemptsRef = useRef([])
   const savedResult = row => ({ check_status: row.check_status ?? null, check_result_notes: row.check_result_notes ?? null, checked_at: row.checked_at ?? null })
@@ -1651,8 +1651,10 @@ function DcRequestsPage() {
       clearTimeout(timer)
       const row = requestsRef.current.find(r => r.id === id)
       if (!row) return
-      // Время сравниваем как момент: сервер отдаёт его своим написанием. Узнанная попытка уходит из списка — «История» один раз.
-      const at = attempts.findIndex(a => Date.parse(row.checked_at) === Date.parse(a.checkedAt))
+      // Время сравниваем как момент: сервер отдаёт его своим написанием; исход и заключение — чтобы чужая запись в ту же
+      // миллисекунду не сошла за свою. Узнанная попытка уходит из списка — «История» один раз.
+      const at = attempts.findIndex(a => Date.parse(row.checked_at) === Date.parse(a.checkedAt)
+        && row.check_status === a.verdict && (row.check_result_notes ?? null) === a.notes)
       const own = at < 0 ? null : attempts.splice(at, 1)[0]
       if (own) await own.log()
       const shown = verdictRef.current
@@ -1731,11 +1733,6 @@ function DcRequestsPage() {
     }
     const attempts = attemptsRef.current
     const attempt = { checkedAt, log, verdict: patch.check_status, notes }
-    // Исход записи известен — узнавать по ней нечего.
-    const forget = () => {
-      const at = attempts.indexOf(attempt)
-      if (at >= 0) attempts.splice(at, 1)
-    }
     const save = async (done) => {
       setVerdictSaving(true)
       try {
@@ -1754,7 +1751,9 @@ function DcRequestsPage() {
           check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status } : {}), deleted_at: null,
         }).select(ordered ? 'id, board_order_stage' : 'id'))
         if (error) throw error
-        forget()
+        // Сервер ответил — узнавать по этой записи нечего. Ошибка её оставляет: не применённая свой checked_at в строку не поставит.
+        const at = attempts.indexOf(attempt)
+        if (at >= 0) attempts.splice(at, 1)
         if (!data?.length) {
           done()
           await keepVerdict(req.id, 'Заявку уже изменил другой сотрудник, данные обновлены. Ваше заключение осталось в окне: проверьте и сохраните ещё раз.')
@@ -1770,8 +1769,6 @@ function DcRequestsPage() {
         setVerdictModal(null)
       } catch (err) {
         done()
-        // Код базы — запись точно не прошла. Обрыв связи, 5xx и молчание этого не говорят: попытка остаётся.
-        if (/^([0-9A-Z]{5}|PGRST\d+)$/.test(err?.code)) forget()
         if (err?.timeout) {
           await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.')
           return

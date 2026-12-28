@@ -658,21 +658,50 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     assert.ok((await ids(page, 'in_work')).includes('d1'))
   }
 
-  it('запись дошла, а связь оборвалась: повторное «Сохранить» узнаёт свою запись и пишет «Историю»', async () => {
-    await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
-      const patch = await sendVerdict(page, () => {
-        const gate = new Promise((resolve) => { window.__release = resolve })
-        window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update'
-          ? { wait: gate, error: { message: 'TypeError: Failed to fetch', code: '' } } : {})
+  for (const [name, error] of [
+    ['связь оборвалась', { message: 'TypeError: Failed to fetch', code: '' }],
+    // 503 самого шлюза: код есть, а записала ли база — неизвестно.
+    ['шлюз ответил PGRST000', { message: 'Сервис данных временно недоступен, повторите запрос', code: 'PGRST000' }],
+  ]) {
+    it(`запись дошла, а ${name}: повторное «Сохранить» узнаёт свою запись и пишет «Историю»`, async () => {
+      await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
+        const patch = await sendVerdict(page, `{
+          const gate = new Promise((resolve) => { window.__release = resolve })
+          window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update'
+            ? { wait: gate, error: ${JSON.stringify(error)} } : {})
+        }`)
+        await patchDb(page, 'd1', patch)
+        await page.evaluate(() => window.__release())
+        await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+        const failed = `Ошибка сохранения результата проверки: ${error.message}`
+        assert.deepEqual(dialogs, [failed])
+        await savedOnce(page, dialogs, failed)
       })
-      await patchDb(page, 'd1', patch)
-      await page.evaluate(() => window.__release())
-      await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
-      const failed = 'Ошибка сохранения результата проверки: TypeError: Failed to fetch'
-      assert.deepEqual(dialogs, [failed])
-      await savedOnce(page, dialogs, failed)
     })
-  })
+  }
+
+  for (const [name, other] of [['исход', { check_status: 'not_matches' }], ['заключение', { check_result_notes: 'Нет приложения 3' }]]) {
+    it(`чужая запись с тем же временем проверки (отличается ${name}) не принимается за свою`, async () => {
+      await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
+        const patch = await sendVerdict(page, () => {
+          const gate = new Promise((resolve) => { window.__release = resolve })
+          window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update'
+            ? { wait: gate, error: { message: 'TypeError: Failed to fetch', code: '' } } : {})
+        })
+        const { check_status, check_result_notes, checked_at } = patch
+        await patchDb(page, 'd1', { check_status, check_result_notes, checked_at, checked_by_name: 'Коллега', ...other })
+        await page.evaluate(() => window.__release())
+        await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+        await page.evaluate(() => { window.__fakeHold = null })
+        await saveButton(page).click()
+        await page.locator('.dcr-verdict-current').waitFor()
+        await page.waitForTimeout(150)
+        assert.deepEqual(dialogs, ['Ошибка сохранения результата проверки: TypeError: Failed to fetch', KEPT])
+        assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
+        assert.deepEqual(await history(page, 'd1'), [])
+      })
+    })
+  }
 
   for (const [name, failRead] of [['отдаёт прежнюю строку', false], ['падает', true]]) {
     it(`предел ожидания, перечитывание ${name}, запись доходит позже: следующее «Сохранить» узнаёт её`, async () => {
