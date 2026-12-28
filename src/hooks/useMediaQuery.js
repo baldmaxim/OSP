@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 
 // Подписка на CSS media-query из React. Возвращает boolean совпадения и
 // обновляется при ресайзе/повороте экрана. Нужен, чтобы рендерить ЛИБО таблицу,
@@ -45,22 +45,26 @@ export function useIsPhone() {
 // В состоянии — только «уже / не уже», а не сама ширина: иначе каждый пиксель
 // смены ширины (окно тянут, свернули меню) перерисовывал бы всю страницу, хотя
 // нужен ей только переход через порог (06.11.2026, реестр договоров).
-export function useElementNarrowerThan(ref, px) {
+// Возвращает [ref, narrower]: ref ставится на элемент. Ref — функцией: таблица реестра на время загрузки уступает место
+// индикатору и возвращается уже другим элементом, React сообщает об этом сам (null, затем новый узел) — следим за тем, что на
+// странице сейчас (как tableRef в hooks/useColumnWidths.js). Пока элемента нет, прежний ответ остаётся.
+export function useElementNarrowerThan(px) {
   const [narrower, setNarrower] = useState(false)
+  const observer = useRef(null)
 
-  useEffect(() => {
-    const el = ref.current
+  const ref = useCallback((el) => {
+    observer.current?.disconnect()
+    observer.current = null
     if (!el || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver((entries) => {
+    observer.current = new ResizeObserver((entries) => {
       for (const entry of entries) {
         // contentRect — ширина без рамок и паддингов: ровно то, что достаётся
         // содержимому.
         setNarrower(Math.round(entry.contentRect.width) < px)
       }
     })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref, px])
+    observer.current.observe(el)
+  }, [px])
 
-  return narrower
+  return [ref, narrower]
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
+import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import {
   loadTenderFiles, downloadFileBytes, loadServerPositions, loadMyRates, loadRateHistory, saveRates, loadFormFields, loadMyForm, loadBidFiles,
@@ -8,6 +9,7 @@ import {
 } from '../../services/contractorBids'
 import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
+import { mergeConditions } from '../../utils/bidNotes'
 import { effectiveAnswers } from '../../utils/bidFormLinks'
 import { kpGaps, kpKeys, kpSkippedText, kpStaleNotes, kpView } from '../../utils/bidKpReady'
 import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
@@ -22,13 +24,15 @@ import { fetchVorFileBytes } from '../../services/s3'
 import { kpMailHref } from '../../utils/bidMail'
 import { saveAs } from 'file-saver'
 import BidPositionsTable, { changesOf } from './BidPositionsTable'
+import BidConditions from './BidConditions'
 import BidStructureView from './BidStructureView'
+import useBidStructure from './useBidStructure'
 import BidVorSummary, { confirmedAtText } from './BidVorSummary'
 import { KpPhoneBar, KpStepsLine, kpStepList } from './KpSteps'
 import TenderSubTabs from '../tender-screen/TenderSubTabs'
 import VorSearch from '../vor-table/VorSearch'
 import { IconAction } from '../../shared/ui/icon-action'
-import { IconCheck, IconChevronRight, IconHistory, IconUpload } from '../icons/ActionIcons'
+import { IconCheck, IconHistory, IconInfo, IconUpload } from '../icons/ActionIcons'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import KpSendDialog from './KpSendDialog'
 import BidSupplyBar from './BidSupplyBar'
@@ -79,6 +83,7 @@ const BidSupplyDocViewer = lazy(() => import('./BidSupplyDocViewer'))
 // строкой, вкладки, поиск, фильтры, сохранение и действия — одной строкой (.bid-tools); таблица получает фильтры свойством.
 
 const SAVE_DELAY_MS = 600
+const SEARCH_LABEL = { kp: 'Найти в КП…', material: 'Найти материал…', work: 'Найти работу…' }
 const NO_FILTERS = { query: '', onlyEmpty: false, onlyChanged: false }
 
 // Разобранные в браузере файлы — на время открытой страницы: переключение между тендерами не скачивает их заново.
@@ -187,7 +192,7 @@ const rateEntry = (r) => ({
 
 export default function BidWorkspace({
   tender, canEdit, counterpartyName, counterpartyId = null, tenderNumbers, onSummary, serverOnly = false, previewCounterpartyId = null,
-  companyCard, companyAnswers,
+  companyCard, companyAnswers, headSlot = null,
 }) {
   const tenderId = tender.id
   const preview = !!previewCounterpartyId
@@ -891,8 +896,8 @@ export default function BidWorkspace({
     }
   }
 
-  // Особые условия «Главного листа» всех ведомостей — без повторов.
-  const conditions = useMemo(() => [...new Set(okFiles.flatMap((f) => f.parsed.conditions || []))], [okFiles])
+  // Особые условия «Главного листа» и примечания из ВОР всех ведомостей — без повторов.
+  const conditions = useMemo(() => mergeConditions(okFiles), [okFiles])
 
   // ── Готовность КП ──────────────────────────────────────────────────────────────────────────────────
   // Не загрузившаяся ведомость (сеть) — временно: расценка неполна, подтверждать рано. Неразобранная (файл сломан, нет листов)
@@ -925,7 +930,8 @@ export default function BidWorkspace({
     ? { before: gaps.before, text: gaps.anketa, to: { search: `?tab=company&from=${tenderId}` } } : null
 
   // Окно открывается само, когда на вкладке «Отправка КП» всё расценено и заполнено, а КП не подтверждено: при достижении 100 %
-  // и при входе во вкладку. Закрыли — в этом заходе само не открывается. Рабочее место остаётся смонтированным и на «Тендерном
+  // и при входе во вкладку. Закрыли готовое — в этом заходе само не открывается
+  // («Инструкции», открытые раньше, не в счёт). Рабочее место остаётся смонтированным и на «Тендерном
   // пакете» (окно — порталом в body), поэтому вкладку читаем из адреса.
   const active = parseTabParam(searchParams, CONTRACTOR_TABS, { param: CONTRACTOR_TAB_PARAM, fallback: 'package' }).tab === 'offer'
   const closedInVisit = useRef(false)
@@ -940,7 +946,7 @@ export default function BidWorkspace({
     if (full && !wasFull.current && !closedInVisit.current && needConfirm) setDialogOpen(true)
     wasFull.current = full
   }, [active, full, needConfirm])
-  const closeDialog = () => { closedInVisit.current = true; setDialogOpen(false) }
+  const closeDialog = () => { if (full) closedInVisit.current = true; setDialogOpen(false) }
 
   // «Подтвердить»: сначала дописать набранное и сведения о компании — база проверяет то, что у неё, а не то, что на экране.
   const confirm = async () => {
@@ -975,16 +981,20 @@ export default function BidWorkspace({
     }
   }
 
+  // Вкладка «КП»: ведомости, ждущие отдел, в неё не входят.
+  const kpFiles = useMemo(() => okFiles.filter((f) => !held.has(f.id)), [okFiles, held])
+  const structure = useBidStructure({ files: kpFiles, vorId, rates, query: filters.query, enabled: tab === 'kp' })
+
   // ── Отрисовка ──────────────────────────────────────────────────────────────────────────────────────
   if (vor.files === null) return <div className="bid-state">Загрузка ведомостей ВОР…</div>
 
   // Виды расценки: «с ценой / всего» — по выбранной ведомости.
   const ofKind = (kind) => (kind === 'material' ? view.materials : view.works).filter((p) => !vorId || p.files.includes(vorId))
   const pricedOf = (list) => list.filter((p) => rates.get(p.key)?.price != null).length
-  const tabs = ['material', 'work'].map((kind) => {
+  const tabs = [{ key: 'kp', label: 'КП' }, ...['material', 'work'].map((kind) => {
     const list = ofKind(kind)
-    return { key: kind, label: BID_KIND_LABEL[kind], count: `${pricedOf(list)} / ${list.length}` }
-  }).concat({ key: 'kp', label: phone ? 'Структура' : 'Структура КП' })
+    return { key: kind, group: 'Необходимо расценить', label: BID_KIND_LABEL[kind], count: `${pricedOf(list)} / ${list.length}` }
+  })]
   const shown = tab === 'kp' ? [] : ofKind(tab)
   const missing = shown.length - pricedOf(shown)
   const hasChanges = !!changes?.size && shown.some((p) => changesOf(p, changes, vorId, titleOf).length)
@@ -1019,11 +1029,11 @@ export default function BidWorkspace({
   const anketaTo = { search: `?tab=company&from=${tenderId}` }
   const all = totals.total.material.items + totals.total.work.items
   const steps = kpStepList({
-    mode: kpMode, items: all, priced: all - gaps.unpriced, editable, ready: full,
+    mode: kpMode, items: all, priced: all - gaps.unpriced, ready: full,
     blank: formFields && !formFields.length ? false : formFields && companyReady && !formLoadError ? gaps.blank : null,
     vatText: vat ? `НДС: ${vatLabel(vat)}` : '', anketaTo,
     confirmedText: kpState?.state?.confirmed_at ? confirmedAtText(kpState.state.confirmed_at) : '',
-    mailed: mailed && (kpMode === 'confirmed' || kpMode === 'legacy'), mailHref, onMail: markMailed, onFirstEmpty: goFirstEmpty,
+    mailed: mailed && (kpMode === 'confirmed' || kpMode === 'legacy'), mailHref, onMail: markMailed,
   })
   const showSteps = view.vors.length > 0 && tender.participationStatus !== 'declined'
   // Панель — только пока есть что делать: приём закрыт — шаги строкой, как на компьютере.
@@ -1059,7 +1069,12 @@ export default function BidWorkspace({
         </div>
       )}
 
-      {showSteps && !phoneBar && <KpStepsLine steps={steps} onHow={() => setDialogOpen(true)} />}
+      {showSteps && !phoneBar && <KpStepsLine steps={steps} />}
+      {showSteps && !phoneBar && active && headSlot && createPortal(
+        <button type="button" className="ctp-how" aria-haspopup="dialog" aria-expanded={dialogOpen}
+          title="Как отправить КП: КП фиксируется электронным письмом на почту тендерного отдела" onClick={() => setDialogOpen(true)}>
+          <IconInfo size={16} />Инструкции
+        </button>, headSlot)}
       {view.vors.length > 0 && (
         <BidVorSummary
           vat={vatLine}
@@ -1111,23 +1126,17 @@ export default function BidWorkspace({
         />
       )}
 
-      {conditions.length > 0 && (
-        <details className="ctp-block bid-conditions">
-          <summary>
-            <span className="ctp-chev" aria-hidden="true"><IconChevronRight size={14} /></span>
-            <span className="ctp-block-title">Особые условия</span><span className="ctp-block-count">· {conditions.length}</span>
-            <span className="bid-conditions-line">{conditions.join(' · ')}</span>
-          </summary>
-          <ul>{conditions.map((c) => <li key={c}>{c}</li>)}</ul>
-        </details>
-      )}
+      <BidConditions data={conditions} />
 
       <section className="bid-pricing" aria-label="Расценка позиций">
         <SaveAlert save={save} ratesState={ratesState} onRetry={() => flushRef.current()} onReload={loadRates} />
         <div className="bid-tools">
           <TenderSubTabs tabKey="bid" label="Расценка позиций" subs={tabs} active={tab} onSelect={pickTab} />
-          {shown.length > 0 && (
-            <VorSearch value={filters.query} onChange={(query) => setFilter({ query })} label={tab === 'material' ? 'Найти материал…' : 'Найти работу…'} />
+          {(tab === 'kp' ? !structure.empty : shown.length > 0) && (
+            <VorSearch value={filters.query} onChange={(query) => setFilter({ query })} label={SEARCH_LABEL[tab]} />
+          )}
+          {tab === 'kp' && structure.foldable && (
+            <button type="button" className="cab-btn bid-tool-fold" onClick={structure.toggleAll}>{structure.allFolded ? 'Развернуть всё' : 'Свернуть всё'}</button>
           )}
           {(missing > 0 || filters.onlyEmpty) && shown.length > 0 && (
             <label className={`bid-chip is-missing${filters.onlyEmpty ? ' is-on' : ''}`} title="Показать только позиции без цены">
@@ -1207,7 +1216,7 @@ export default function BidWorkspace({
           />
         )}
         {tab === 'kp' && (
-          <BidStructureView files={okFiles.filter((f) => !held.has(f.id))} rates={rates} vat={vat} vatText={vatText} vatMissing={vatMissing} onPickVat={pickVat} />
+          <BidStructureView data={structure} rates={rates} vat={vat} vatText={vatText} vatMissing={vatMissing} onPickVat={pickVat} />
         )}
         </div>
       </section>

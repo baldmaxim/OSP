@@ -55,6 +55,7 @@ import { useFormerNames } from '../hooks/useFormerNames'
 import { DC_SCROLL_KEY, groupDocsByRequest, readDcView, sessionStore, writeDcView } from '../utils/dcRequestView'
 import { DC_NOTE_MAX, hasNoteColumn, mergeNote } from '../utils/dcRequestNotes'
 import DcRequestNote, { DcRequestNoteBlock } from '../components/DcRequestNote'
+import useNoteDrafts from '../hooks/useNoteDrafts'
 import useScrollMemory from '../hooks/useScrollMemory'
 import useColumnWidths from '../hooks/useColumnWidths'
 import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResizeHandle'
@@ -453,6 +454,11 @@ function SubmissionCommentInput({ value, hint, missing, onSave }) {
   const [draft, setDraft] = useState(null)
   const [pending, setPending] = useState(null)
   const cancelRef = useRef(false)
+  // Строка ушла за край длинного списка или под фильтр с фокусом в поле — blur не приходит: пишем при снятии ячейки.
+  const typedRef = useRef(null)
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+  useEffect(() => () => { if (typedRef.current !== null) saveRef.current(typedRef.current) }, [])
   return (
     <textarea
       className={`dcr-sub-comment${missing ? ' is-missing' : ''}`}
@@ -463,9 +469,10 @@ function SubmissionCommentInput({ value, hint, missing, onSave }) {
       title={missing ? `Укажите в комментарии: ${hint.toLowerCase()}` : undefined}
       aria-label={hint ? `Комментарий к статусу ОКС: ${hint.toLowerCase()}` : 'Комментарий к статусу ОКС'}
       onFocus={() => { cancelRef.current = false; setDraft(value || '') }}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => { typedRef.current = e.target.value; setDraft(e.target.value) }}
       onBlur={async (e) => {
         const next = e.target.value
+        typedRef.current = null
         setDraft(null)
         if (cancelRef.current) return
         setPending(next)
@@ -924,6 +931,8 @@ function DcRequestsPage() {
   const [expandedDocs, setExpandedDocs] = useState(() => new Set(savedView.expanded))
   // Заявки с раскрытым примечанием (полоса под строкой).
   const [openNotes, setOpenNotes] = useState(() => new Set(savedView.notesOpen))
+  // Набранное и не сохранённое — у страницы, а не в поле: поле снимается вместе со строкой.
+  const { draftOf: noteDraftOf, setDraft: setNoteDraft, unsavedIds: unsavedNotes } = useNoteDrafts(user?.id)
   // Модалка загрузки документа: { requestId, file, description } | null
   const [docUpload, setDocUpload] = useState(null)
   const [docUploadBusy, setDocUploadBusy] = useState(false)
@@ -1928,11 +1937,13 @@ function DcRequestsPage() {
   // Примечание (миграция 20261230). Реестр сам не перечитывается, поэтому перед записью — текущий текст из базы: то,
   // что коллега написал после открытия страницы, не стирается (mergeNote). Сравнить в условии самой записи нельзя:
   // длинный текст не помещается в адрес запроса.
-  const handleSaveNote = async (id, text) => {
+  // base — текст, с которого начали правку: пока поле было открыто, реестр мог перечитаться (создали или удалили заявку), и
+  // сравнение с нынешней строкой приняло бы заметку коллеги за свою и стёрло её.
+  const handleSaveNote = async (id, text, base) => {
     const req = requests.find(r => r.id === id)
     if (!req) return { saved: false }
     const next = text.trim() || null
-    const seen = req.notes ?? null
+    const seen = base !== undefined ? base : req.notes ?? null
     if (next === seen) return { saved: true, text: next }
     try {
       const { data: fresh, error: readError } = await db.from('dc_requests').select('notes').eq('id', id).single()
@@ -2133,7 +2144,9 @@ function DcRequestsPage() {
       <DcRequestNoteBlock
         value={req.notes}
         canEdit={(canEditDc || isCostIncreaseUser) && !req.deleted_at}
-        onSave={(text) => handleSaveNote(req.id, text)}
+        onSave={(text, base) => handleSaveNote(req.id, text, base)}
+        draft={noteDraftOf(req.id)}
+        onDraft={(draft) => setNoteDraft(req.id, draft)}
       />
     )
   }
@@ -2147,7 +2160,9 @@ function DcRequestsPage() {
         open={openNotes.has(req.id)}
         onToggle={() => toggleNoteOpen(req.id)}
         canEdit={canWrite}
-        onSave={(text) => handleSaveNote(req.id, text)}
+        onSave={(text, base) => handleSaveNote(req.id, text, base)}
+        draft={noteDraftOf(req.id)}
+        onDraft={(draft) => setNoteDraft(req.id, draft)}
       />
     )
   }
@@ -2499,6 +2514,8 @@ function DcRequestsPage() {
       const showReport = reportDocs.length > 0 || hasVerdict(req)
         || (canEditDc && currentStatus !== 'contract_check')
       const docsOpen = expandedDocs.has(req.id)
+      // Отметка — у свёрнутого: в раскрытом блоке текст виден сам. В «Удаленных» примечание не правят — черновик ждёт восстановления.
+      const noteUnsaved = !openNotes.has(req.id) && !req.deleted_at && unsavedNotes.has(req.id)
 
       const submission = submissionOf(req)
       // Статус ОКС, комментарий и ответственный — только «Отдел по удорожанию», не в «Удаленных».
@@ -2512,11 +2529,11 @@ function DcRequestsPage() {
             {noteAvailable(req) && (
               <button
                 type="button"
-                className={`dcr-note-expand${openNotes.has(req.id) ? ' is-expanded' : ''}${req.notes ? ' has-note' : ''}`}
+                className={`dcr-note-expand${openNotes.has(req.id) ? ' is-expanded' : ''}${req.notes ? ' has-note' : ''}${noteUnsaved ? ' is-unsaved' : ''}`}
                 onClick={() => toggleNoteOpen(req.id)}
                 aria-expanded={openNotes.has(req.id)}
-                aria-label={openNotes.has(req.id) ? 'Скрыть примечание' : 'Показать примечание'}
-                title={req.notes ? `Примечание: ${req.notes.length > 200 ? `${req.notes.slice(0, 200)}…` : req.notes}` : 'Примечание — добавить'}
+                aria-label={openNotes.has(req.id) ? 'Скрыть примечание' : noteUnsaved ? 'Показать примечание: есть несохранённый текст' : 'Показать примечание'}
+                title={noteUnsaved ? 'Примечание не сохранено — раскройте, чтобы дописать, сохранить или отменить' : req.notes ? `Примечание: ${req.notes.length > 200 ? `${req.notes.slice(0, 200)}…` : req.notes}` : 'Примечание — добавить'}
               >
                 <span className="dcr-note-expand-chevron" aria-hidden>›</span>
               </button>

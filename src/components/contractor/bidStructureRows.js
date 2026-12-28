@@ -1,7 +1,15 @@
 // Строки листа «КП» для общей таблицы ВОР (components/vor-table) из результата priceStructure: разделы с глубиной, работы с их
 // материалами и числа для колонок. Суммы здесь не считаются заново — берутся из расчёта, складываются только составляющие одной
 // работы. Свёрнутый раздел прячет всё до следующего раздела того же или более высокого уровня, свёрнутая работа — свои материалы.
+// Несколько ведомостей («Объединённый ВОР») — подряд, каждая под своей строкой документа (bidDocRow): для свёртывания это раздел уровня −1.
 import { bidKey, roundMoney2 } from '../../utils/bidPrice.js'
+
+const DOC_LEVEL = -1
+// totals — итоги priceStructure ведомости.
+export const bidDocRow = (file, totals) => ({
+  id: `doc:${file.id}`, kind: 'doc', depth: 0, level: DOC_LEVEL, foldKey: `doc:${file.id}`, foldLabel: file.name, className: 'bid-kp-doc',
+  r: { name: file.name, num: '', ...totals },
+})
 
 export function buildBidStructureRows(priced, fileId) {
   const items = priced.filter((r) => r.type !== 'section')
@@ -26,7 +34,7 @@ export function buildBidStructureRows(priced, fileId) {
       rows.push({
         id, kind: 'section', depth, level: r.level, r, foldKey: id,
         foldLabel: `${r.num} ${r.name}`.trim(),
-        className: `bid-kp-section lvl-${Math.min(r.level, 3)}`,
+        className: 'bid-kp-section',
       })
       return
     }
@@ -64,7 +72,7 @@ export function foldBidStructureRows(rows, folded) {
   let hiddenLevel = null
   let hiddenWork = false
   for (const row of rows) {
-    if (row.kind === 'section') {
+    if (row.kind === 'section' || row.kind === 'doc') {
       hiddenWork = false
       if (hiddenLevel != null && row.level > hiddenLevel) continue
       hiddenLevel = folded.has(row.id) ? row.level : null

@@ -47,9 +47,10 @@
   --warning-color: #b45309;
   --warning-light: #fffbeb;
   --warning-muted: #fcd34d;
-  --danger-color: #dc2626;
-  --danger-light: #fef2f2;
-  --danger-muted: #fca5a5;
+  /* Красный «нет цены», ошибок и удаления — приглушённый (решение владельца 28.12.2026); текст на --danger-light и белом — не ниже 4.5 : 1. */
+  --danger-color: #b8474d;
+  --danger-light: #fbf2f2;
+  --danger-muted: #e6bcbd;
   --info-color: #4f46e5;
   --info-light: #eef2ff;
   --info-muted: #a5b4fc;
@@ -85,9 +86,9 @@
   --warning-color: #fcd34d;
   --warning-light: #422006;
   --warning-muted: #a16207;
-  --danger-color: #fca5a5;
-  --danger-light: #450a0a;
-  --danger-muted: #991b1b;
+  --danger-color: #e8a9a9;
+  --danger-light: #3a2024;
+  --danger-muted: #7a3d43;
   --info-color: #c7d2fe;
   --info-light: #1e1b4b;
   --info-muted: #4338ca;

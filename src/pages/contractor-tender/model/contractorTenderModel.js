@@ -136,24 +136,25 @@ export const CONTRACT_TEMPLATE_FALLBACK_NAME = 'Шаблон договора п
 export const previewSeesTemplate = (tender, { selfRegistered = false } = {}) => hasAccess(tender?.access)
   && (isTenderOpen(tender) || (!selfRegistered && tender.access === 'invited'))
 
-// Раскрытые блоки тендера запоминаются в браузере (решение В3.2): при следующем входе раскрыты те же.
-export const packageOpenKey = (tenderId) => `osp:contractor-package-open:${tenderId}`
+// Блоки раскрыты (решение владельца 28.12.2026), свёрнутые запоминаются в браузере по тендеру. Ключ новый: прежний
+// (osp:contractor-package-open) хранил раскрытые при свёрнутых по умолчанию — «не раскрывал» в нём не значит «свернул».
+export const packageClosedKey = (tenderId) => `osp:contractor-package-closed:${tenderId}`
 
-// Хранилище недоступно или значение чужое — ничего не раскрыто; storage передаётся вызывающим (в тестах — подделка).
-export function readOpenBlocks(storage, tenderId) {
+// Хранилище недоступно или значение чужое — ничего не свёрнуто; storage передаётся вызывающим (в тестах — подделка).
+export function readClosedBlocks(storage, tenderId) {
   try {
-    const list = JSON.parse(storage.getItem(packageOpenKey(tenderId)) || '[]')
+    const list = JSON.parse(storage.getItem(packageClosedKey(tenderId)) || '[]')
     return Array.isArray(list) ? list.filter((k) => k in PACKAGE_BLOCK_TITLES) : []
   } catch {
     return []
   }
 }
 
-export function writeOpenBlocks(storage, tenderId, keys) {
+export function writeClosedBlocks(storage, tenderId, keys) {
   try {
-    storage.setItem(packageOpenKey(tenderId), JSON.stringify(keys))
+    storage.setItem(packageClosedKey(tenderId), JSON.stringify(keys))
   } catch {
-    // нет места или запрет хранилища — раскрытие просто не запомнится
+    // нет места или запрет хранилища — свёрнутое просто не запомнится
   }
 }
 

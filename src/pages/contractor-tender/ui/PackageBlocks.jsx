@@ -6,10 +6,10 @@ import { IconChevron } from './icons'
 const FILE_WORDS = ['файл', 'файла', 'файлов']
 
 // Блоки «Тендерного пакета» (вид — утверждённое превью П2): «ВОР · 2 файла», «Рабочая документация · N файлов», «Документы · N файлов».
-// Все свёрнуты (решения 24.12.2026, В3.1 — и единственный блок учётки с регистрации), раскрытие — <details>/<summary> (с клавиатуры).
+// Все раскрыты (решение владельца 28.12.2026), свёрнутые запоминаются (closed); сворачивание — <details>/<summary> (с клавиатуры).
 // Пустой блок — только заголовок «ещё не опубликовано», раскрывать нечего. blocks: [{ key, files, loading, failed }]; loading — список ещё
 // читается (файлов пока нет), failed — не прочитался («не удалось загрузить»: это не «не опубликовано»).
-export default function PackageBlocks({ blocks, open, onToggle, onDownload }) {
+export default function PackageBlocks({ blocks, closed, onToggle, onDownload }) {
   return (
     <div className="ctp-blocks">
       {blocks.map(({ key, files, loading, failed }) => {
@@ -25,7 +25,7 @@ export default function PackageBlocks({ blocks, open, onToggle, onDownload }) {
           )
         }
         return (
-          <details key={key} className="ctp-block" data-block={key} open={open.includes(key)} onToggle={(e) => onToggle(key, e.currentTarget.open)}>
+          <details key={key} className="ctp-block" data-block={key} open={!closed.includes(key)} onToggle={(e) => onToggle(key, e.currentTarget.open)}>
             <summary>
               <span className="ctp-chev"><IconChevron /></span>
               <span className="ctp-block-title">{title}</span> <span className="ctp-block-count">· {files.length} {pluralRu(files.length, ...FILE_WORDS)}</span>

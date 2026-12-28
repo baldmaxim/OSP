@@ -35,6 +35,7 @@
 .bid-tools .tsc-seg { flex: none; }
 .bid-tools .vor-search { flex: 1 1 9rem; min-width: 7rem; max-width: 16rem; height: 2rem; min-height: 2rem; }
 .bid-tools .bid-chip { flex: none; }
+.bid-tools .bid-tool-fold { flex: none; width: auto; height: 2rem; min-height: 2rem; padding: 0 0.75rem; font-size: var(--ui-th); white-space: nowrap; }
 .bid-tools .bid-chip b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .bid-tools-acts { display: inline-flex; flex: none; gap: 0.375rem; }
 .bid-tools .bid-save { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; min-height: 0; margin-left: auto; font-size: var(--ui-hint); color: var(--text-secondary); white-space: nowrap; }
@@ -50,16 +51,23 @@
   .bid-tools .bid-tool-up span { display: none; }
 }
 
-/* Особые условия «Главного листа» ВОР */
+/* Особые условия «Главного листа» и примечания из ВОР */
 .bid-conditions.ctp-block > summary { flex-wrap: nowrap; min-height: 2rem; padding: 0.25rem 0.75rem; font-size: var(--ui-th); }
-.bid-conditions .ctp-block-title, .bid-conditions .ctp-block-count { flex: none; }
-.bid-conditions-line { min-width: 0; margin-left: 0.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
-.bid-conditions[open] .bid-conditions-line { display: none; }
+/* На ноутбуке строка ниже: таблица цен должна начинаться на первом экране. На телефоне — прежняя, под палец. */
+@media (min-width: 769px) {
+  .bid-conditions.ctp-block > summary { min-height: 1.75rem; }
+}
 .bid-conditions ul { margin: 0; padding: 0.5rem 0.75rem 0.5rem 2.25rem; font-size: var(--ui-th); line-height: var(--ui-text-lh); }
+.bid-vor-notes { margin: 0.25rem 0.75rem 0.75rem; padding: 0.625rem 0.75rem; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary); font-size: var(--ui-th); line-height: var(--ui-text-lh); }
+.bid-vor-notes h4 { margin: 0; font-size: var(--ui-text); line-height: var(--ui-text-lh); font-weight: var(--ui-semibold); }
+.bid-vor-notes p { margin: 0 0 0.375rem; color: var(--text-secondary); }
+/* Перечень длинный (в шаблоне EstiMat — 29 пунктов): на широком экране в две колонки, пункт не разрывается. */
+.bid-vor-notes ul { padding: 0; list-style: none; columns: 2 28rem; column-gap: 2rem; }
+.bid-vor-notes li { display: grid; grid-template-columns: minmax(1.375rem, max-content) minmax(0, 1fr); gap: 0.25rem; break-inside: avoid; padding: 0.125rem 0; }
+.bid-vor-notes li > :first-child { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 
 .bid-save { min-height: 1.25rem; font-size: 0.8125rem; color: var(--text-tertiary); }
-.bid-save.is-error { color: #b91c1c; }
-[data-theme='dark'] .bid-save.is-error { color: #fca5a5; }
+.bid-save.is-error { color: var(--danger-color); }
 
 .bid-note {
   padding: 0.55rem 0.75rem;
@@ -71,7 +79,7 @@
 }
 .bid-note.is-warn { background: var(--bid-warn-bg); color: var(--bid-warn-text); }
 
-/* Строка над «Структурой КП» и в окне «Цены из файла» (у «Материалов» и «Работ» — .bid-tools) */
+/* Строка в окне «Цены из файла» (в расценке — .bid-tools) */
 .bid-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
 .bid-filters-total { margin-left: auto; font-size: 0.8125rem; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .bid-filters-total.is-incomplete { color: var(--bid-warn-text); }
@@ -139,7 +147,7 @@
 .bid-money-input { text-align: right; font-variant-numeric: tabular-nums; }
 .bid-money-input:focus, .bid-note-input:focus { outline: 2px solid var(--primary-color); outline-offset: 0; }
 .bid-money-input:disabled, .bid-note-input:disabled { background: transparent; border-color: transparent; color: var(--text-primary); opacity: 1; }
-/* ── Списки «Материалы», «Работы» и «Структура КП» на общей таблице ВОР (components/vor-table) ── */
+/* ── Списки «Материалы», «Работы» и «КП» на общей таблице ВОР (components/vor-table) ── */
 .bid-vor { --bid-zebra: #f4f6f9; --bid-row-hover: #e9f1f8; --bid-row-focus: #e3f6fa; }
 [data-theme='dark'] .bid-vor { --bid-zebra: #182234; --bid-row-hover: #273449; --bid-row-focus: #1d3647; }
 .bid-vor.vor-grid tbody tr.vor-item > td { vertical-align: top; }
@@ -150,17 +158,55 @@
 .bid-vor.vor-grid :is(tbody, tfoot) td:is(.bid-col-supply, .bid-col-price, .bid-col-sum) { text-align: right; }
 .bid-vor.vor-grid tbody tr.vor-item > td.bid-col-sum { font-weight: 600; }
 .bid-vor.vor-grid tbody tr.vor-item > td.vor-c-num { padding-left: 0.25rem; padding-right: 0.25rem; white-space: nowrap; }
-/* Позиция без цены — жёлтым только поле цены, как в «Тендерах на материалы» (27.11.2026: заливка всей строки мешала читать). */
-.bid-vor .is-unpriced .bid-money-input:not(:disabled) { border-color: var(--warning-muted, #fcd34d); background: var(--warning-light, #fffbeb); }
-.bid-vor .is-unpriced .bid-money-input:not(:disabled)::placeholder { color: var(--warning-color, #b45309); opacity: 0.85; }
+/* Позиция без цены — красным только поле цены, как в списках книги ВОР (28.12.2026; заливка всей строки мешала читать — 27.11.2026). */
+.bid-vor .is-unpriced .bid-money-input:not(:disabled) { border-color: var(--danger-muted); background: var(--danger-light); }
+.bid-vor .is-unpriced .bid-money-input:not(:disabled)::placeholder { color: var(--danger-color); opacity: 1; }
 /* Пустой комментарий — без рамки, пока строку не навели и не начали в ней ввод: рамка в каждой строке спорила с полем цены. */
 @media (hover: hover) and (min-width: 761px) {
   .bid-vor.vor-grid tbody tr:not(:hover):not(:focus-within) .bid-note-input:placeholder-shown:not(:disabled) { border-color: transparent; background: transparent; }
 }
 
-/* Лист «КП» */
-.bid-kp.vor-grid tbody tr.vor-material > td.vor-c-name { color: var(--text-secondary); }
-.bid-kp :is(td, tfoot th, .vor-row-side) .bid-kp-missing { display: block; margin-left: 0; }
+/* Лист «КП» — заливки выгрузки ВОР (liveVorXlsx.js, FILL): разделы трёх уровней, работа, колонка контрагента, ИТОГО; материал — без
+   заливки. Цена: красная — не заполнена, зелёная — стоит (общие токены danger / success), как условное форматирование книги. */
+.bid-kp-table {
+  --kp-s1: #7f7f7f; --kp-s2: #969696; --kp-s3: #aeabab; --kp-section-text: #000; --kp-work: #eee9db; --kp-own: #9cc2e5; --kp-total: #ffe598; --kp-fill-text: #1f2937;
+  --kp-line: color-mix(in srgb, #000 14%, var(--table-divider));
+}
+[data-theme='dark'] .bid-kp-table {
+  --kp-s1: #59616e; --kp-s2: #474f5c; --kp-s3: #39414e; --kp-section-text: #fff; --kp-work: #393629; --kp-own: #1f425f; --kp-total: #5a4a16; --kp-fill-text: #f3f4f6;
+  --kp-line: color-mix(in srgb, #fff 12%, var(--table-divider));
+}
+.bid-kp-table .vor-g-l0 { --kp-fill: var(--kp-s1); }
+.bid-kp-table .vor-g-l1 { --kp-fill: var(--kp-s2); }
+.bid-kp-table .vor-g-l2 { --kp-fill: var(--kp-s3); }
+.bid-kp-table.vor-grid tr.bid-kp-section > *, .bid-kp-table .vor-list > li.bid-kp-section { background: var(--kp-fill); color: var(--kp-section-text); font-weight: 700; }
+.bid-kp-table.vor-grid tr.bid-kp-doc > * { background: color-mix(in srgb, var(--primary-color) 13%, var(--bg-secondary)); }
+.bid-kp-table.vor-grid thead .vor-c-num { padding-right: 0.25rem; padding-left: 0.25rem; white-space: nowrap; }
+.bid-kp-table .bid-kp-section .vor-muted { color: inherit; font-weight: inherit; }
+.bid-kp-table.vor-grid tbody tr.vor-pos > td { --kp-fill: var(--bg-secondary); background: var(--kp-fill); }
+.bid-kp-table.vor-grid tbody tr.vor-work > td { --kp-fill: var(--kp-work); color: var(--kp-fill-text); font-weight: 700; }
+.bid-kp-table.vor-grid tbody tr.vor-pos > td.bid-col-own { --kp-fill: var(--kp-own); color: var(--kp-fill-text); }
+.bid-kp-table.vor-grid tbody tr.vor-pos > td.bid-kp-price.is-empty { --kp-fill: color-mix(in srgb, var(--danger-muted) 40%, var(--danger-light)); color: color-mix(in srgb, var(--danger-color) 80%, var(--text-primary)); font-weight: 600; box-shadow: inset 0 0 0 1px var(--danger-muted); }
+.bid-kp-table.vor-grid tbody tr.vor-pos > td.bid-kp-price.is-filled { --kp-fill: var(--success-light); color: color-mix(in srgb, var(--success-color) 65%, var(--text-primary)); }
+.bid-kp-table.vor-grid tbody tr.vor-pos:hover > td { background: color-mix(in srgb, var(--text-primary) 7%, var(--kp-fill)); }
+.bid-kp-table.vor-grid tfoot tr:first-child > * { background: var(--kp-total); color: var(--kp-fill-text); font-weight: 700; }
+.bid-kp-table.vor-grid tbody tr > * { border-color: var(--kp-line); }
+.bid-kp-note { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-weight: 400; }
+/* Телефон (список вместо таблицы): подсказки нет — примечание целиком, с переносами книги. */
+.bid-kp-table .vor-list .bid-kp-note { display: block; -webkit-line-clamp: none; white-space: pre-line; }
+/* Сенсорный планшет: таблица, а подсказку открыть нечем — тоже целиком. */
+@media (hover: none) {
+  .bid-kp-table .bid-kp-note { display: block; -webkit-line-clamp: none; white-space: pre-line; }
+}
+/* Телефон: те же заливки строк, «нет цены» — плашкой. */
+.bid-kp-table .vor-list > li.vor-work { background: var(--kp-work); color: var(--kp-fill-text); }
+.bid-kp-table .vor-list > li.vor-work .vor-row-name { font-weight: 700; }
+.bid-kp-table :is(.vor-row-side, dd) > .bid-kp-price.is-empty, .bid-kp-table dd.bid-kp-price.is-empty { color: var(--danger-color); }
+.bid-kp-table .vor-row-side > .bid-kp-price.is-empty { padding: 0 0.375rem; border: 1px solid var(--danger-muted); border-radius: 4px; background: var(--danger-light); }
+.bid-kp-table .bid-card-foot { background: var(--kp-total); color: var(--kp-fill-text); }
+/* Итог списка — над нижней панелью шагов, а не под ней. */
+.bid-ws:has(.kp-bar) .bid-card-foot { bottom: calc(3rem + env(safe-area-inset-bottom)); }
+.bid-kp :is(td, tfoot th, .vor-row-side) .bid-kp-missing { display: table; margin: 0.125rem 0 0 auto; }
 .bid-kp-partial { color: var(--bid-warn-text); border-bottom: 1px dotted currentColor; }
 .bid-kp-aside { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -270,7 +316,7 @@
 /* Не расценено: в таблице позиций — только поле цены (выше), в сводке и счётчиках — тёплым тоном (переменные --bid-warn-* выше; до
    25.11.2026 — жёлтым «Сравнения КП», пользователь счёл его токсичным). */
 .bid-vat-missing { color: var(--bid-warn-text); font-size: 0.8125rem; }
-.bid-kp-missing { margin-left: 0.5rem; font-weight: 400; font-size: 0.75rem; color: var(--bid-warn-text); white-space: nowrap; }
+.bid-kp-missing { margin-left: 0.5rem; padding: 0 0.375rem; border: 1px solid var(--danger-muted); border-radius: 4px; background: var(--danger-light); font-weight: 500; font-size: 0.6875rem; line-height: 1rem; color: var(--danger-color); white-space: nowrap; }
 /* Фильтры «Без цены» / «Изменения ВОР» — плашками с подложкой (просьба пользователя 25.11.2026: «только без цены
    недостаточно выделено, нужно фон добавить»); включённый — заметнее. */
 .bid-chip {
@@ -289,8 +335,9 @@
   user-select: none;
 }
 .bid-chip input { margin: 0; accent-color: var(--bid-warn-text); }
-.bid-chip.is-missing { border-color: var(--bid-warn-border); background: var(--bid-warn-bg); color: var(--bid-warn-text); }
-.bid-chip.is-missing.is-on { background: color-mix(in srgb, var(--bid-warn-border) 55%, var(--bid-warn-bg)); box-shadow: inset 0 0 0 1px var(--bid-warn-border); }
+.bid-chip.is-missing { border-color: var(--danger-muted); background: var(--danger-light); color: var(--danger-color); }
+.bid-chip.is-missing input { accent-color: var(--danger-color); }
+.bid-chip.is-missing.is-on { background: color-mix(in srgb, var(--danger-muted) 45%, var(--danger-light)); box-shadow: inset 0 0 0 1px var(--danger-muted); }
 .bid-chip.is-changes { border-color: color-mix(in srgb, #1d4ed8 30%, var(--border-color)); background: color-mix(in srgb, #1d4ed8 7%, var(--bg-secondary)); color: #1e40af; }
 .bid-chip.is-changes input { accent-color: #1d4ed8; }
 .bid-chip.is-changes.is-on { background: color-mix(in srgb, #1d4ed8 15%, var(--bg-secondary)); }
@@ -308,13 +355,15 @@
 .bid-sum b { font-weight: 500; color: var(--text-primary); }
 .bid-sum.is-total b { font-weight: 700; }
 .bid-sum.is-count.is-incomplete b { color: var(--bid-warn-text); }
+/* Расценены не все позиции вида: плашка выступает за столбец на свой отступ, цифры остаются под цифрами. */
+.bid-sum.is-missing b { margin-right: -0.375rem; padding: 0 0.375rem; border-radius: 4px; background: var(--danger-light); box-shadow: inset 0 0 0 1px var(--danger-muted); color: var(--danger-color); font-weight: 600; }
 .bid-vs-wrap .doc-tree-meta .bid-sum i { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .bid-vs-wrap .doc-tree-meta .bid-sum { position: relative; }
 .bid-vs-wrap .doc-tree { margin: 0; }
 .bid-vs-wrap .doc-tree-hint { flex: none; }
-/* Столбцы части — под столбцами «Объединённого»: справа место под кнопку-значок и отступ его плашки. */
-.bid-vs-wrap .doc-tree-meta { flex: 1 0 auto; flex-wrap: nowrap; justify-content: flex-end; padding-right: calc(1.75rem + 0.75rem); }
-.bid-vs-wrap .doc-tree-tab.active :is(.bid-sum, .bid-sum b, .bid-sum.is-count.is-incomplete b) { color: #fff; }
+/* Столбцы части — под столбцами «Объединённого»: справа — отступ и рамка его полосы. */
+.bid-vs-wrap .doc-tree-meta { flex: 1 0 auto; flex-wrap: nowrap; justify-content: flex-end; padding-right: calc(0.75rem + 1px); }
+.bid-vs-wrap .is-band.active :is(.bid-sum, .bid-sum:not(.is-missing) b) { color: #fff; }
 .bid-vs-held-note { color: var(--text-secondary); }
 .bid-dl.is-icon { flex: none; }
 .bid-vs-more { display: inline-flex; align-items: center; align-self: flex-start; gap: 0.25rem; min-height: 2rem; padding: 0 0.25rem; border: 0; background: none; color: var(--ui-link); font: inherit;
@@ -461,9 +510,9 @@
 .bid-supply-text { flex: 1 1 24rem; min-width: 0; }
 .bid-supply-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .bid-supply-note { flex-basis: 100%; color: #15803d; }
-.bid-supply-note.is-error { color: #b91c1c; }
 [data-theme='dark'] .bid-supply-note { color: #6ee7b7; }
-[data-theme='dark'] .bid-supply-note.is-error { color: #fca5a5; }
+/* Ошибка — после зелёного тёмной темы: при равной силе селекторов красный берётся по порядку, цвет обеих тем — из токена. */
+.bid-supply-note.is-error { color: var(--danger-color); }
 
 /* Убрано из ВОР и цены без позиции; файлы прежнего способа */
 .bid-removed { padding: 0.55rem 0.75rem; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); font-size: 0.8125rem; }
@@ -492,7 +541,7 @@
 
 /* Шаги: строкой над сводкой (.kp-line), столбцом — в окне. */
 .kp-line { container-type: inline-size; position: relative; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); }
-.kp-steps { display: flex; margin: 0; padding: 0 2.25rem 0 0; list-style: none; font-size: var(--ui-th); line-height: var(--ui-th-lh); }
+.kp-steps { display: flex; margin: 0; padding: 0; list-style: none; font-size: var(--ui-th); line-height: var(--ui-th-lh); }
 .kp-steps li { position: relative; display: flex; flex: 1 1 auto; align-items: center; gap: 0.5rem; min-width: 0; min-height: 2.75rem; padding: 0.25rem 0.5rem 0.25rem 1.25rem; color: var(--text-secondary); }
 .kp-steps li:first-child { padding-left: 0.75rem; }
 .kp-steps:not(.is-column) li + li::before { content: ''; position: absolute; left: 0; top: 50%; width: 0.4375rem; height: 0.4375rem; border: solid var(--border-color-dark); border-width: 1.5px 1.5px 0 0; transform: translateY(-50%) rotate(45deg); }
@@ -509,10 +558,6 @@
 .kp-mailbox { display: inline-flex; align-items: center; gap: 0.125rem; }
 .kp-steps .kp-mailbox .sh-icon-action { width: 1.375rem; min-width: 1.375rem; height: 1rem; min-height: 0; padding: 0; border: 0; background: none; color: var(--ui-link); }
 .kp-mailbox .sh-icon-action svg { flex: none; width: 13px; height: 13px; }
-.kp-how { position: absolute; right: 0.625rem; top: 50%; width: 1.375rem; height: 1.375rem; padding: 0; transform: translateY(-50%); border: 1px solid var(--border-color-dark); border-radius: 50%;
-  background: var(--bg-secondary); color: var(--text-secondary); font-size: var(--ui-hint); font-weight: var(--ui-semibold); cursor: pointer; }
-.kp-how:hover { background: var(--hover-bg); color: var(--text-primary); }
-.kp-how:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 @container (max-width: 50rem) {
   .kp-steps:not(.is-column) { display: grid; grid-template-columns: 1fr 1fr; }
   .kp-steps:not(.is-column) li:nth-child(odd) { padding-left: 0.75rem; }
@@ -575,10 +620,13 @@
   .bid-tools { gap: 0.375rem; }
   .bid-tools .tsc-seg { width: 100%; }
   .tsc.ui-work .bid-tools .tsc-seg .btn-view-toggle { flex: 1 1 auto; justify-content: center; height: 2.5rem; padding: 0 0.25rem; font-size: var(--ui-th); }
+  .tsc.ui-work .bid-tools .tsc-seg.has-groups > .btn-view-toggle { flex: 0 0 22%; height: auto; }
+  .bid-tools .tsc-seg-group { flex: 1; }
   .bid-tools .vor-search { flex: 1 1 6rem; width: auto; min-width: 6rem; max-width: none; height: 2.5rem; }
   .bid-tools .bid-chip { min-height: 2.5rem; }
   .bid-tools .bid-save:not(.is-preview) { display: none; }
   .tsc.ui-work .bid-tools .bid-tool-ic, .bid-tools .bid-tool-up { width: 2.5rem; height: 2.5rem; }
+  .bid-tools .bid-tool-fold { height: 2.5rem; }
   .kp-confirm { flex: 1 1 100%; }
   .bid-vs-wrap .doc-tree-action { flex-wrap: wrap; }
   .bid-vs-wrap .doc-tree-action .sh-action-button { min-height: 2.5rem; }

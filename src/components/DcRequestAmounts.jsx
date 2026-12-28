@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { formatAmount, formatAmountLive } from '../utils/money'
 import { amountSections, deltaText } from '../utils/dcRequestAmounts'
 import './DcRequestAmounts.css'
@@ -16,6 +16,11 @@ const liveAmount = (raw) => formatAmountLive(raw, { allowNegative: true })
 function AmountInput({ value, label, className, onSave }) {
   const [focused, setFocused] = useState(false)
   const [draft, setDraft] = useState('')
+  // Строка ушла за край длинного списка или под фильтр с фокусом в поле — blur не приходит: пишем при снятии ячейки.
+  const typedRef = useRef(null)
+  const saveRef = useRef(onSave)
+  saveRef.current = onSave
+  useEffect(() => () => { if (typedRef.current !== null) saveRef.current(typedRef.current) }, [])
   const display = focused ? draft : (value != null ? formatAmount(value) : '')
   return (
     <input
@@ -27,8 +32,8 @@ function AmountInput({ value, label, className, onSave }) {
       title={AMOUNT_INPUT_HINT}
       aria-label={label}
       onFocus={() => { setFocused(true); setDraft(value != null ? liveAmount(String(value)) : '') }}
-      onChange={(e) => setDraft(liveAmount(e.target.value))}
-      onBlur={() => { setFocused(false); onSave(draft) }}
+      onChange={(e) => { const next = liveAmount(e.target.value); typedRef.current = next; setDraft(next) }}
+      onBlur={() => { typedRef.current = null; setFocused(false); onSave(draft) }}
       onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
     />
   )

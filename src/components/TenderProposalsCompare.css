@@ -87,6 +87,7 @@
   border-collapse: collapse;
   font-size: 0.8125rem;
 }
+/* Текст шапок этой таблицы и .proposals-table — --text-secondary: --text-tertiary на --bg-tertiary ниже 4,5:1 в обеих темах. */
 .proposals-summary-matrix-table thead th {
   padding: 0.5rem 0.625rem;
   background: var(--bg-tertiary);
@@ -102,7 +103,7 @@
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   min-width: 200px;
   max-width: 280px;
 }
@@ -127,16 +128,15 @@
   margin-top: 0.125rem;
   font-size: 0.6875rem;
   font-weight: 500;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-/* Дата загрузки КП на сайт — чуть тусклее «КП от …», чтобы не спорили за внимание. */
+/* Дата загрузки КП на сайт — мельче и тоньше «КП от …», чтобы не спорили за внимание. */
 .proposals-summary-matrix-table .psmt-th-cp-uploaded {
   display: block;
   font-size: 0.625rem;
   font-weight: 400;
-  color: var(--text-tertiary);
-  opacity: 0.85;
+  color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -176,8 +176,6 @@
 .proposals-summary-matrix-table th.psmt-th-cp button.psmt-mark:focus-visible,
 .proposals-summary-matrix-table th.psmt-th-cp button.psmt-mark[aria-expanded='true'] { outline: 2px solid var(--primary-color); outline-offset: -3px; }
 .proposals-summary-matrix-table .psmt-mark .psmt-th-cp-name { padding-right: 0; }
-/* Даты в шапке с отметками — ступенью темнее: --text-tertiary на подложке шапки ниже 4,5:1 в обеих темах. */
-.proposals-summary-matrix-table .psmt-mark :is(.psmt-th-cp-date, .psmt-th-cp-uploaded) { color: var(--text-secondary); opacity: 1; }
 .proposals-summary-matrix-table .psmt-th-cp[data-cp] .psmt-th-cp-remove { color: var(--text-secondary); }
 .proposals-summary-matrix-table .psmt-th-cp.is-mark .psmt-th-cp-remove { color: var(--text-primary); }
 .proposals-summary-matrix-table .psmt-th-cp[data-cp] .psmt-th-cp-remove:focus-visible { opacity: 1; outline: 2px solid var(--primary-color); }
@@ -225,7 +223,7 @@
   font-weight: 500;
   letter-spacing: 0.02em;
   text-transform: none;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   padding: 0.25rem 0.5rem 0.4375rem;
   white-space: nowrap;
 }
@@ -369,7 +367,7 @@
   z-index: 1;
   padding: 0.5rem 0.625rem;
   background: var(--bg-tertiary);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: 0.6875rem;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -399,7 +397,7 @@
   margin-top: 0.125rem;
   font-size: 0.6875rem;
   font-weight: 500;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   letter-spacing: 0;
   text-transform: none;
 }
@@ -407,8 +405,7 @@
   display: block;
   font-size: 0.625rem;
   font-weight: 400;
-  color: var(--text-tertiary);
-  opacity: 0.85;
+  color: var(--text-secondary);
   letter-spacing: 0;
   text-transform: none;
   white-space: nowrap;

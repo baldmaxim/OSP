@@ -21,6 +21,18 @@
 .ctp-join:hover:not(:disabled) { background: #155e75; border-color: #155e75; }
 .ctp-join:disabled { opacity: 0.7; cursor: default; }
 .ctp-join:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+/* «Инструкции» — кнопкой в правом верхнем углу; пока её нет, место не занимает отступ. */
+.ctp-head-slot { display: inline-flex; }
+.ctp-head-slot:empty { display: none; }
+/* Кроме пустого места под кнопки нет (на телефоне вместо неё панель шагов) — прячем и весь блок: иначе он занимает строку шапки. */
+.ctp-screen .tsc-tools:has(> .ctp-head-slot:empty:only-child) { display: none; }
+.ctp-how {
+  display: inline-flex; align-items: center; gap: 0.375rem; min-height: 1.75rem; padding: 0.125rem 0.75rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius);
+  background: var(--bg-secondary); color: var(--text-primary); font: inherit; font-size: var(--ui-text); font-weight: var(--ui-medium); white-space: nowrap; cursor: pointer;
+}
+.ctp-how svg { flex: none; color: var(--ui-link); }
+.ctp-how:hover { background: var(--hover-bg); }
+.ctp-how:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .ctp-result { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.5rem; }
 .ctp-result small { color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
 .ctp-screen .cab-chip.is-win { background: color-mix(in srgb, #16a34a 16%, transparent); color: #15803d; }
@@ -94,13 +106,26 @@
 .ctp-offer > .ctp-note { margin: 0; }
 .ctp-decline { align-self: flex-start; }
 
+/* Ноутбук: подписи «Сроки проведения работ» и «Ответственный инженер» с полным ФИО длинные — без значков и с узкими
+   промежутками сведения остаются одной строкой, таблица цен не опускается. */
+@media (min-width: 769px) and (max-width: 1440px) {
+  .ctp-screen .tsc-facts-line { margin: 0.25rem -0.5rem 0 calc(-0.5rem - 1px); clip-path: inset(0 0 0 calc(0.5rem + 1px)); }
+  .ctp-screen .tsc-facts-line > div { padding: 0 0.5rem; }
+  .ctp-screen .tsc-facts-line .tsc-fi { display: none; }
+}
+
 @media (max-width: 768px) {
+  /* ФИО и телефон не помещаются рядом с подписью — уходят под неё целиком. */
+  .ctp-screen .tsc-facts-line > [data-col="responsible"] { flex-wrap: wrap; column-gap: 0.375rem; row-gap: 0; }
   .ctp-screen { padding: 0.5rem 0.5rem 2rem; }
   /* Две вкладки — по половине ширины, сводка под названием, значки скрыты. */
   .ctp-screen .tsc-tab { flex: 1 1 auto; padding: 0.375rem 0.25rem; }
   .ctp-screen .tsc-tab-txt { flex-direction: column; align-items: center; gap: 0; }
   .ctp-screen .tsc-tab small, .ctp-screen .tsc-tab.active small { padding: 0; background: none; line-height: var(--ui-hint-lh); }
   .ctp-screen .tsc-tab-ic { display: none; }
+  /* Статус участия — в одной строке с №, название объекта — под ними. */
+  .ctp-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
+  .ctp-screen .tsc-title h1 { flex: 1 0 100%; }
   /* Кнопка участия — во всю ширину под сведениями названия. */
   .ctp-screen .tsc-tools { order: 3; width: 100%; }
   .ctp-join { width: 100%; justify-content: center; min-height: 2.5rem; }

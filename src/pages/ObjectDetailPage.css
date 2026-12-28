@@ -600,13 +600,14 @@
 tr.doc-just-added > td,
 .odc-card.doc-just-added { animation: doc-just-added 2.4s ease-out; }
 
-/* Название в дереве: отступ по уровню (--doc-level), уголок, шеврон или место под него — номера соседей ровно. */
+/* Название в дереве: отступ по уровню (--doc-level), уголок, шеврон или место под него — номера соседей ровно.
+   Класс не .doc-tree: так называется общее дерево документов (components/DocTree.css), стили перебивали друг друга. */
 .doc-cell-name {
   min-width: 0;
   overflow: hidden;
 }
 
-.doc-tree {
+.doc-name-line {
   display: flex;
   align-items: center;
   gap: 0.25rem;

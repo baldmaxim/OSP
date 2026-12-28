@@ -9,11 +9,15 @@
 // такта. Файл не разобрался — запись с причиной, повтор только при новой версии разбора; сбой связи с хранилищем — повтор в
 // следующий проход. Бережно к серверу — как src/lib/supplyImport.js: отдельный процесс, потолок памяти, предел файлов и
 // времени за проход.
+//
+// Проход начинается с вопроса базе, знает ли она версию разбора (osp_private.bid_parser_known, миграция 20270420): bid_positions
+// не отдаёт позиции разбора чужой версии, и служба, выкаченная раньше миграции, по одной убирала бы ведомости из расценки.
 import { fileURLToPath } from 'node:url'
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { parseInChild } from './supplyImport.js'
 import { validSectionLevel, sameBidPositions } from '../shared/bidPrice.js'
-import { BID_PARSER_VERSION } from './bidParserVersion.js'
+import { packConditions } from '../shared/bidNotes.js'
+import { BID_PARSER_VERSION, TRUSTED_PARSER_VERSIONS } from './bidParserVersion.js'
 
 // Версия разбора — в bidParserVersion.js (без зависимостей: её берут и стенды тестов). Меняется вместе с разбором (shared/bidVor.js):
 // файлы разберутся заново, в порядке DUE_SQL.
@@ -35,6 +39,8 @@ export const BID_POSITIONS_DEFAULTS = {
 const VOR_CATEGORIES = ['vor_statement', 'vor']
 const CHILD = fileURLToPath(new URL('./bidParseChild.js', import.meta.url))
 const isNotFound = (e) => e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404
+// Нет функции, таблицы или схемы — миграция не применена. Прочие ошибки базы так не толкуются.
+const isNotApplied = (e) => e?.code === '42P01' || e?.code === '42883' || e?.code === '3F000'
 
 // Очередь: сначала файлы, ни разу не разобранные (новая публикация, новый файл), затем файлы открытых тендеров, затем прежний
 // порядок (по сроку тендера). Иначе после смены BID_PARSER_VERSION новый файл ждал бы за перечитыванием всей базы: прошедшие
@@ -65,12 +71,19 @@ export function positionsPayload(result, { maxPositions = BID_POSITIONS_DEFAULTS
   const positions = [...(result.materials || []), ...(result.works || [])]
     .map(({ kind, key, itemKey, unitKey, name, unit, volume, rows }) => ({ kind, key, itemKey, unitKey, name, unit, volume, rows }))
   const structure = (result.structure || [])
-    .map(({ type, num, code, name, unit, volume, sectionLevel }) => ({
+    .map(({ type, num, code, name, unit, volume, sectionLevel, factor, workType, note }) => ({
       type, num, code, name, unit, volume,
       ...(type === 'section' && validSectionLevel(sectionLevel) ? { sectionLevel } : {}),
+      // «Коэф. расхода», «Тип» и «Примечание» отдела — только для показа строк работ и материалов и только непустые.
+      ...(type === 'work' || type === 'material' ? {
+        ...(Number.isFinite(factor) ? { factor } : {}),
+        ...(workType ? { workType } : {}),
+        ...(note ? { note } : {}),
+      } : {}),
     }))
   if (positions.length > maxPositions || structure.length > maxStructureRows) return { error: 'too_many' }
-  return { positions, structure, conditions: result.conditions || [] }
+  // Примечания к ВОР лежат в том же списке, что и условия, после отметки (shared/bidNotes.js).
+  return { positions, structure, conditions: packConditions(result.conditions, result.notes) }
 }
 
 export function createBidPositions({ db, s3, bucket, log = console, parse = parseInChild, options = {} }) {
@@ -92,7 +105,7 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
       and s3_key=$3 and owner_type='tender' and doc_category=any($4::text[]) for update`,
     [doc.id, doc.tender_id, doc.s3_key, VOR_CATEGORIES])
     if (!current.rowCount) return 'retry'
-    const prior = (await tx.query(`select positions, source_version, parsed_at::text as at from osp_private.bid_vor_files
+    const prior = (await tx.query(`select positions, status, source_version, parsed_at::text as at from osp_private.bid_vor_files
       where s3_document_id=$1 for update`, [doc.id])).rows[0]
     if ((prior?.source_version ?? null) !== doc.prev_version || (prior?.at ?? null) !== doc.prev_at) return 'retry'
     return fn(tx, prior)
@@ -105,14 +118,18 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
   }
 
   const save = (doc, { status, error = null, positions = [], structure = [], conditions = [] }) => writeCurrent(doc, async (tx, prior) => {
-    if (doc.prev_status === 'ok' && ['bid:3', 'bid:4'].includes(doc.prev_version)
+    if (doc.prev_status === 'ok' && TRUSTED_PARSER_VERSIONS.includes(doc.prev_version)
         && !sameBidPositions(prior.positions, positions)) return markStale(tx, doc, 'projection')
+    // Перечитывание доверенного разбора не меняет его время: по parsed_at видно, был ли он готов до закрытия приёма
+    // (отметка «устарело» у подтверждённого КП, bid_kp_stale).
+    const parsedAt = prior?.status === 'ok' && TRUSTED_PARSER_VERSIONS.includes(prior.source_version) ? prior.at : null
     await tx.query(`
     insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error, positions, structure, conditions, parsed_at)
-      values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, now())
+      values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, coalesce($9::timestamptz, now()))
     on conflict (s3_document_id) do update set tender_id = excluded.tender_id, source_version = excluded.source_version, status = excluded.status,
       error = excluded.error, positions = excluded.positions, structure = excluded.structure, conditions = excluded.conditions, parsed_at = excluded.parsed_at`,
-    [doc.id, doc.tender_id, BID_PARSER_VERSION, status, error, JSON.stringify(positions), JSON.stringify(structure), JSON.stringify(conditions)])
+    [doc.id, doc.tender_id, BID_PARSER_VERSION, status, error, JSON.stringify(positions), JSON.stringify(structure), JSON.stringify(conditions),
+      parsedAt])
     return status === 'ok' ? 'ok' : 'failed'
   })
 
@@ -148,15 +165,32 @@ export function createBidPositions({ db, s3, bucket, log = console, parse = pars
     return save(doc, { status: 'ok', ...payload })
   }
 
+  async function versionKnown() {
+    try {
+      return await db.read(null, async (tx) =>
+        (await tx.query('select osp_private.bid_parser_known($1) as known', [BID_PARSER_VERSION])).rows[0]?.known === true)
+    } catch (err) {
+      if (isNotApplied(err)) return false
+      throw err
+    }
+  }
+
+  const nothing = () => ({ ok: 0, failed: 0, retry: 0, kept: 0, due: 0 })
+
   async function runPass() {
+    if (!await versionKnown()) {
+      if (!idle) log.warn({ version: BID_PARSER_VERSION }, `bid positions: база не знает версию разбора ${BID_PARSER_VERSION} (миграция 20270420 не применена)`)
+      idle = true
+      return nothing()
+    }
     let due
     try {
       due = await db.read(null, async (tx) => (await tx.query(DUE_SQL, [VOR_CATEGORIES, BID_PARSER_VERSION, o.maxFilesPerRun, o.staleRetryMs / 1000])).rows)
     } catch (err) {
-      if (err?.code === '42P01' || err?.code === '42883' || err?.code === '3F000') {
+      if (isNotApplied(err)) {
         if (!idle) log.warn({ code: err.code }, 'bid positions: миграция 20261204 не применена')
         idle = true
-        return { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 }
+        return nothing()
       }
       throw err
     }

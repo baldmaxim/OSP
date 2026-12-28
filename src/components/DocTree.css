@@ -95,6 +95,16 @@
 .doc-tree-plate > .doc-tree-addon { flex: none; align-self: stretch; height: auto; margin-left: -1px; border-radius: 0 4px 4px 0; }
 .doc-tree-plate > .doc-tree-tab.active + .doc-tree-addon { border-color: var(--doc-tree-active); }
 
+/* Полоса «Объединённого» с кнопкой сразу после названия (parent.addonNear): рамка и заливка — у полосы, внутри «название | кнопка … сводка». */
+.doc-tree-plate.is-band { border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-primary); color: var(--text-secondary); transition: border-color 0.12s, background 0.12s; }
+.doc-tree-plate.is-band.active { border-color: var(--doc-tree-active); background: var(--doc-tree-active); color: #fff; }
+.doc-tree-row.is-parent > .is-band > .doc-tree-tab { flex: 0 1 auto; border: 0; background: none; }
+.doc-tree-plate.is-band > .doc-tree-addon { margin: 0; border-width: 0 1px; border-radius: 0; }
+.is-band > .doc-tree-hint { display: flex; align-items: center; padding: 0 0.75rem; cursor: pointer; }
+.is-band.active > .doc-tree-hint { color: #fff; }
+.is-single .is-band > .doc-tree-hint { cursor: default; }
+.doc-tree:not(.is-single) > .is-parent > .is-band:hover { border-color: var(--doc-tree-active); }
+
 /* Части — столбиком со сдвигом вправо; линии дерева рисует каждый узел сам (без заливки фоном — не зависит от подложки). */
 .doc-tree-children { display: flex; flex-direction: column; gap: var(--doc-tree-gap); padding-left: 1.5rem; }
 .doc-tree-node { position: relative; min-width: 0; }
@@ -144,6 +154,10 @@
   .is-dense .doc-tree-parent { flex-wrap: wrap; padding: 0.375rem 0.625rem; }
   .is-dense .doc-tree-icon { display: none; }
   .is-dense .doc-tree-hint { width: 100%; margin-left: 0; }
+  /* Полоса с кнопкой у названия: первой строкой «название | кнопка», сводка — под ними. */
+  .doc-tree-plate.is-band { flex-wrap: wrap; }
+  .doc-tree-row.is-parent > .is-band > .doc-tree-tab { max-width: calc(100% - 2.5rem); }
+  .is-dense .is-band > .doc-tree-hint { padding: 0 0.625rem 0.375rem; }
   .is-dense .doc-tree-meta { flex: 1 1 100%; padding: 0 0.25rem; }
   .is-dense .doc-tree-action { flex: 1 1 100%; }
   .is-dense .doc-tree-action:empty { display: none; }

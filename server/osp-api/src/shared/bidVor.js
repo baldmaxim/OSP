@@ -34,6 +34,13 @@ const clean = (v) => String(v ?? '').replace(/\s+/g, ' ').trim()
 const READ_OPTIONS = { type: 'array', cellFormula: false, cellStyles: false, bookVBA: false, cellHTML: false }
 // \b в JS — граница только латинских слов: для кириллицы — явная проверка, что дальше не буква.
 const TOTAL_ROW = /^(итого|всего)(?![а-яё])/
+// Столбец, который заполняет тот, кому разослали книгу: его не читаем ни как «Примечание» отдела, ни как перечень под таблицей.
+const CONTRACTOR_COLUMN = /контрагент|подрядчик|претендент|участник|поставщик|исполнител/
+// Предел длины того, что только показывается: книга — чужой файл, а всё это уходит в базу и на экран.
+const WORK_TYPE_MAX = 200
+const NOTE_MAX = 2000
+const NOTES_TEXT_MAX = 1000
+const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : text)
 
 // ── Листы ────────────────────────────────────────────────────────────────────────────────────────────
 export function findBidSheets(names) {
@@ -61,6 +68,11 @@ function kpHeaderKind(text) {
   if (/^(коэф|к-т)/.test(t)) return { field: 'factor', rank: 1 }
   if (/расход/.test(t)) return { field: 'consumption', rank: 1 }
   if (/объ[её]м|кол-?во|количеств/.test(t)) return { field: 'volume', rank: 1 }
+  // Только для показа в «КП»: «Тип» и «Примечание» отдела («Примечание EstiMat», «Состав»). Примечание контрагента — не сюда.
+  // Проверяются после объёма: «Примечание (объём по РД)» остаётся столбцом объёма, иначе у таких книг изменились бы объёмы.
+  if (/^тип$/.test(t)) return { field: 'workType', rank: 1 }
+  if (/^примечан/.test(t) && !CONTRACTOR_COLUMN.test(t)) return { field: 'note', rank: 1 }
+  if (/^состав$/.test(t)) return { field: 'composition', rank: 1 }
   return null
 }
 
@@ -73,7 +85,8 @@ const cellValue = (ws, r, c) => {
 
 export const HEADER_SCAN_ROWS = 40
 
-// Шапка «КП»: { headerRow (1-based), columns: { num, code, name, unit, volume, consumption, factor } } | null.
+// Шапка «КП»: { headerRow (1-based), columns: { num, code, name, unit, volume, consumption, factor }, extra: { workType, note, composition } }
+// | null. extra — колонки только для показа: заполнение книги (bidVorFill) их не касается, поэтому они не в columns.
 // factor — колонка «Коэф. расхода»: в объёме не участвует, нужна, чтобы заполнение книги не трогало результаты её формул.
 export function detectKpColumns(ws) {
   const range = sheetRange(ws)
@@ -92,6 +105,7 @@ export function detectKpColumns(ws) {
           num: found.num ?? null, code: found.code, name: found.name, unit: found.unit ?? null,
           volume: found.volume ?? null, consumption: found.consumption ?? null, factor: found.factor ?? null,
         },
+        extra: { workType: found.workType ?? null, note: found.note ?? null, composition: found.composition ?? null },
       }
     }
   }
@@ -130,13 +144,23 @@ export function kpSkipReason(name) {
   return null
 }
 
-// Строки «КП» по шапке: [{ type: 'section' | 'work' | 'material', num, code, name, unit, volume, row }].
+// Строки «КП» по шапке: [{ type: 'section' | 'work' | 'material', num, code, name, unit, volume, row, factor?, workType?, note? }].
+// factor («Коэф. расхода»), workType («Тип») и note («Примечание» отдела) — только непустые: они для показа, в расчёт не входят.
 // Таблица кончается первой строкой «Итого / Всего» после позиций: дальше — условия и анкета, это не ВОР.
 export function parseKpSheet(ws, det = detectKpColumns(ws)) {
   const range = sheetRange(ws)
   const out = { rows: [], skipped: 0, consumptionFactor: false }
   if (!range || !det) return out
   const col = det.columns
+  const extra = det.extra || {}
+  // Примечание — с переносами строк, как в книге.
+  const lines = (r, c) => (c == null ? '' : String(cellValue(ws, r, c)).split(/\r?\n/).map(clean).filter(Boolean).join('\n'))
+  const shownOnly = (r, type) => {
+    const factor = type === 'material' ? positive(parseVolume(cellValue(ws, r, col.factor))) : null
+    const workType = cut(clean(cellValue(ws, r, extra.workType)), WORK_TYPE_MAX)
+    const note = cut([lines(r, extra.note), lines(r, extra.composition)].filter(Boolean).join('\n'), NOTE_MAX)
+    return { ...(factor != null ? { factor } : {}), ...(workType ? { workType } : {}), ...(note ? { note } : {}) }
+  }
   let items = 0
   const outline = ws['!outline']?.above && ws['!rows']
   const levels = []
@@ -179,13 +203,15 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
       out.rows.push(section)
       continue
     }
-    out.rows.push({ type, num, code, name, unit, volume: type === 'work' ? (volume ?? consumption) : null, raw: { volume, consumption }, row: r + 1 })
+    out.rows.push({ type, num, code, name, unit, volume: type === 'work' ? (volume ?? consumption) : null, raw: { volume, consumption }, row: r + 1, ...shownOnly(r, type) })
     items += 1
   }
   const materials = out.rows.filter((r) => r.type === 'material')
   out.consumptionFactor = consumptionIsFactor(materials.map((r) => r.raw))
   for (const r of materials) {
     r.volume = out.consumptionFactor ? (r.raw.volume ?? null) : (positive(r.raw.consumption) ?? r.raw.volume)
+    // ВОР прежнего вида: «Общий расход» и есть коэффициент.
+    if (out.consumptionFactor && r.factor == null && positive(r.raw.consumption) != null) r.factor = r.raw.consumption
   }
   for (const r of out.rows) delete r.raw
   return out
@@ -193,34 +219,151 @@ export function parseKpSheet(ws, det = detectKpColumns(ws)) {
 
 // ── «Главный лист»: особые условия ───────────────────────────────────────────────────────────────────
 // Блок «Особые условия, которые …» (ГУ 5 %, гарантия 60 мес., шаблон договора…): заголовок ищется по тексту, условия —
-// строки под ним (первая непустая ячейка строки, от колонки заголовка вправо) до пустой строки или следующего блока
-// («Квалификационная и контактная информация»). Анкету отсюда не читаем — её поля ведёт администратор.
+// строки под ним (первая непустая ячейка строки, от колонки заголовка вправо) до пустой строки, анкеты («Квалификационная
+// и контактная информация») или сильного заголовка перечня примечаний. Анкету отсюда не читаем — её поля ведёт администратор.
 const CONDITIONS_HEAD = /^особые\s+услови/
 const NEXT_BLOCK = /квалификац|контактн[а-я]*\s+информац/
+const NOTES_MUST = /должн[а-яё]*\s+быть\s+учт[её]н/
+const NOTES_NAMED = /^примечания(\s+к\s+вор)?\s*:?$|^примечание(\s+к\s+вор)?\s*:$/
 export const CONDITIONS_MAX = 30
 
-export function readMainConditions(ws) {
+// Сила строки как заголовка перечня. STRONG — «!!!!!! … должно быть учтено» или «Примечания» целой строкой: так перечень пишет
+// отдел. WEAK — «… должно быть учтено:» без «!»: так может начинаться и обычное условие, поэтому условий она не обрывает и уступает
+// сильному заголовку. 0 — не заголовок, в том числе «доставка должна быть учтена в цене».
+const STRONG = 2
+const WEAK = 1
+function notesHead(text) {
+  const t = text.toLowerCase()
+  const bare = t.replace(/^!+\s*/, '')
+  if (NOTES_NAMED.test(bare) || (bare !== t && NOTES_MUST.test(bare))) return STRONG
+  return NOTES_MUST.test(t) && t.endsWith(':') ? WEAK : 0
+}
+
+// Первая непустая не числовая ячейка строки в колонках from…from+6, кроме skip.
+function rowText(ws, range, r, from = range.s.c, skip) {
+  for (let c = from; c <= Math.min(range.e.c, from + 6); c++) {
+    if (skip?.has(c)) continue
+    const v = clean(cellValue(ws, r, c))
+    if (v && !/^\d+[.)]?$/.test(v)) return v
+  }
+  return ''
+}
+
+// → { list, rows, cut }: rows — строки (с 0), показанные условиями; cut — { row, textAt } заголовка перечня, на котором условия
+// оборвались, иначе null.
+function mainConditions(ws) {
+  const out = { list: [], rows: new Set(), cut: null }
   const range = sheetRange(ws)
-  if (!range) return []
+  if (!range) return out
   const lastRow = Math.min(range.e.r, range.s.r + 300)
   for (let r = range.s.r; r <= lastRow; r++) {
     for (let c = range.s.c; c <= Math.min(range.e.c, range.s.c + 30); c++) {
       if (!CONDITIONS_HEAD.test(norm(cellValue(ws, r, c)))) continue
-      const out = []
-      for (let rr = r + 1; rr <= Math.min(range.e.r, r + 100) && out.length < CONDITIONS_MAX; rr++) {
-        let text = ''
-        for (let cc = c; cc <= Math.min(range.e.c, c + 6) && !text; cc++) {
-          const v = clean(cellValue(ws, rr, cc))
-          if (v && !/^\d+[.)]?$/.test(v)) text = v
-        }
-        if (!text) { if (out.length) break; continue }
+      const textAt = (rr) => rowText(ws, range, rr, c)
+      for (let rr = r + 1; rr <= Math.min(range.e.r, r + 100) && out.list.length < CONDITIONS_MAX; rr++) {
+        const text = textAt(rr)
+        if (!text) { if (out.list.length) break; continue }
         if (NEXT_BLOCK.test(text.toLowerCase())) break
-        out.push(text)
+        if (notesHead(text) === STRONG) { out.cut = { row: rr, textAt }; break }
+        out.list.push(text)
+        out.rows.add(rr)
       }
       return out
     }
   }
-  return []
+  return out
+}
+
+export const readMainConditions = (ws) => mainConditions(ws).list
+
+// ── Примечания к ВОР ─────────────────────────────────────────────────────────────────────────────────
+// Перечень под таблицей «КП» после «ИТОГО»: заголовок «!!!!!! В единичных расценках должно быть учтено:» (или «Примечания:») и пункты под
+// ним; в книгах EstiMat он повторён внизу «Главного листа». Конец — анкета, особые условия или три пустые строки подряд.
+// На «КП» перечень ищется только после последней позиции и без столбцов подрядчика: внутри таблицы те же слова — название раздела
+// или замечание того, кто книгу заполнял.
+// Не NEXT_BLOCK: «повышение квалификации персонала» — пункт перечня, а не заголовок анкеты.
+const NOTES_END = /^квалификационн|^контактн[а-яё]*\s+информац/
+// Строка «Итого / Всего» таблицы «КП». Уже TOTAL_ROW: пункт перечня «Всего три корпуса…» — не итог.
+const TABLE_TOTAL = /^итого(?![а-яё])|^всего(?![а-яё])(\s*:?$|\s+(по|с|без)\s)/i
+export const NOTES_MAX = 60
+
+// Первый перечень с заголовком силы strength в строках from…to (с 0) → { title, items } | null. stop — строка, перед которой
+// перечень кончается.
+function findNotes(textAt, lastRow, { from, to = lastRow, strength, stop }) {
+  for (let r = from; r <= to; r++) {
+    const head = textAt(r)
+    if (!head || notesHead(head) !== strength) continue
+    const items = []
+    let blank = 0
+    for (let rr = r + 1; rr <= lastRow && items.length < NOTES_MAX && blank < 3; rr++) {
+      const text = textAt(rr)
+      if (!text) { blank += 1; continue }
+      if (NOTES_END.test(text.toLowerCase()) || CONDITIONS_HEAD.test(norm(text)) || stop?.test(text)) break
+      blank = 0
+      items.push(cut(text, NOTES_TEXT_MAX))
+    }
+    if (items.length) return { title: cut(head.replace(/^!+\s*/, '').replace(/\s*:$/, ''), NOTES_TEXT_MAX), items }
+  }
+  return null
+}
+
+// Перечень листа: сильный заголовок, где бы он ни стоял, важнее слабого. skipRows — строки, которые не читаются.
+export function readVorNotes(ws, { skipRows } = {}) {
+  const range = sheetRange(ws)
+  if (!range) return null
+  const textAt = (r) => (skipRows?.has(r) ? '' : rowText(ws, range, r))
+  const from = range.s.r
+  return findNotes(textAt, range.e.r, { from, strength: STRONG }) || findNotes(textAt, range.e.r, { from, strength: WEAK })
+}
+
+// Перечень, на котором оборвались условия «Главного листа» (conditions — ответ mainConditions того же листа), — из тех же колонок.
+function readCutNotes(ws, { cut: at }) {
+  return at ? findNotes(at.textAt, sheetRange(ws).e.r, { from: at.row, to: at.row, strength: STRONG }) : null
+}
+
+// Перечень под таблицей «КП»; rows — строки, прочитанные parseKpSheet с этого листа. Таблица — до последней позиции: по кодам
+// всего листа («Итого» бывает по разделам, и разбор на нём останавливается) и по разобранным строкам (материалы без кода).
+function readKpNotes(ws, rows) {
+  const det = ws && detectKpColumns(ws)
+  const positions = rows.filter((r) => r.type !== 'section')
+  if (!det || !positions.length) return null
+  const range = sheetRange(ws)
+  const { num, code, name } = det.columns
+  const skip = new Set()
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    if (![num, code, name].includes(c) && CONTRACTOR_COLUMN.test(norm(cellValue(ws, det.headerRow - 1, c)))) skip.add(c)
+  }
+  // Номер строки с 1 — он же индекс (с 0) первой строки после неё.
+  let after = positions.at(-1).row
+  for (let r = after; r <= range.e.r; r++) {
+    const kind = kpRowKind(cellValue(ws, r, code))
+    if ((kind === 'work' || kind === 'material') && clean(cellValue(ws, r, name))) after = r + 1
+  }
+  const textAt = (r) => rowText(ws, range, r, range.s.c, skip)
+  let below = after
+  for (let r = after; r <= range.e.r; r++) {
+    if (TABLE_TOTAL.test(textAt(r)) || TABLE_TOTAL.test(clean(cellValue(ws, r, name)))) { below = r + 1; break }
+  }
+  const find = (from, strength, stop) => findNotes(textAt, range.e.r, { from, strength, stop })
+  // Сильный заголовок — под «Итого», а нет там — и между последней позицией и «Итого» (такой перечень кончается на ней, под «Итого»
+  // же пункт может начинаться этим словом); слабый — только под «Итого».
+  return find(below, STRONG) || find(after, STRONG, TABLE_TOTAL) || find(below, WEAK)
+}
+
+// Номер пункта («1. », «1.1) ») у двух копий перечня может различаться.
+const unnumbered = (item) => norm(item).replace(/^\d+(\.\d+)*[.)](?!\d)\s*/, '')
+
+// Примечания книги. Есть перечень на «КП» — берётся он один: в книгах EstiMat перечень повторён на «Главном листе», и отдел,
+// поправивший только копию «КП», показал бы и старую формулировку, и новую. Исключение — перечень, оборвавший условия: его пункты,
+// которых нет в «КП», дописываются, чтобы обрезанное из условий не пропало. На «КП» перечня нет — берётся с «Главного листа»;
+// показанное условиями в него не входит.
+function bookNotes(kp, main, conditions) {
+  const fromCut = main ? readCutNotes(main, conditions) : null
+  if (!kp) return fromCut || (main ? readVorNotes(main, { skipRows: conditions.rows }) : null)
+  if (!fromCut) return kp
+  const seen = new Set(kp.items.map(unnumbered))
+  const missing = fromCut.items.filter((item) => !seen.has(unnumbered(item)) && seen.add(unnumbered(item)))
+  return { title: kp.title, items: [...kp.items, ...missing] }
 }
 
 // ── Позиции ──────────────────────────────────────────────────────────────────────────────────────────
@@ -289,7 +432,7 @@ export function kpPositions(structure) {
     works: buildBidPositions('work', structure.filter((r) => r.type === 'work')) }
 }
 
-// Книга → { materials, works, structure, conditions, sheets: { materials, works, kp, main }, sources: { material, work } }
+// Книга → { materials, works, structure, conditions, notes?, sheets: { materials, works, kp, main }, sources: { material, work } }
 // | { error: 'broken' | 'no_positions', sheetNames }. sources — откуда взяты позиции вида: 'sheet' | 'kp'.
 export function readBidWorkbook(wb, { legacy = false } = {}) {
   const names = wb?.SheetNames || []
@@ -320,8 +463,11 @@ export function readBidWorkbook(wb, { legacy = false } = {}) {
   const materials = list('material', sheets.materials, 'material')
   const works = list('work', sheets.works, 'work')
   if (!materials.length && !works.length) return { error: 'no_positions', sheetNames: names }
-  const conditions = sheets.main && wb.Sheets[sheets.main] ? readMainConditions(wb.Sheets[sheets.main]) : []
-  const parsed = { materials, works, structure, conditions, sheets: { ...sheets, kp: kpSheet || null }, sources }
+  const main = sheets.main ? wb.Sheets[sheets.main] : null
+  const special = main ? mainConditions(main) : null
+  const conditions = special?.list || []
+  const notes = bookNotes(readKpNotes(wb.Sheets[kpSheet], structure), main, special)
+  const parsed = { materials, works, structure, conditions, ...(notes ? { notes } : {}), sheets: { ...sheets, kp: kpSheet || null }, sources }
   if (!isExternalV12(wb, structure)) return parsed
   const canonical = kpPositions(structure)
   const collision = !sameBidPositions(bidPositions(parsed), bidPositions(canonical))

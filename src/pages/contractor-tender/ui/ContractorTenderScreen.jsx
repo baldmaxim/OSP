@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { useSearchParams } from 'react-router-dom'
 import TenderScreen, { deadlineFact, periodFact } from '../../../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../../../components/tender-screen/useTenderTabParam'
-import PersonName from '../../../components/PersonName'
 import { IconUser, IconDocsStack } from '../../../components/icons/ToolbarIcons'
 import { requestParticipation, setParticipationStatus } from '../../../services/contractorBids'
 import { TENDER_MAILBOX, phoneHref } from '../../../utils/siteContacts'
@@ -23,16 +22,17 @@ import './ContractorTender.css'
 
 // Экран тендера подрядчика (кабинет, 12.2026, решение владельца В6; вид — утверждённое превью П2): каркас экрана сотрудника
 // (TenderScreen: шапка со сведениями, вкладки-карточки) и две вкладки:
-//   • «Тендерный пакет» (по умолчанию) — свёрнутые блоки «ВОР», «Рабочая документация», «Документы» (скачиванием, без предпросмотра и
-//     веса; раскрытые запоминаются по тендеру) и ссылка на пакет отдела; у учётки с регистрации — блоки «ВОР» (отдельным маршрутом) и
+//   • «Тендерный пакет» (по умолчанию) — раскрытые блоки «ВОР», «Рабочая документация», «Документы» (скачиванием, без предпросмотра и
+//     веса; свёрнутые вручную запоминаются в браузере по тендеру) и ссылка на пакет отдела; у учётки с регистрации — блоки «ВОР» (отдельным маршрутом) и
 //     «Документы», документов s3_documents у неё нет;
 //   • «Отправка КП» — рабочее место расценки (BidWorkspace: сводка ВОР и «КП письмом», цены, подтверждение КП, цены снабжения и
 //     просмотр счёта; анкета — в «Моей компании») и «Отказаться от участия». Доступна после заявки или приглашения; до этого — недоступная карточка с подсказкой, а прямая
 //     ссылка ведёт в пакет (у отклонённой заявки — с объяснением). Завершённый тендер — только чтение. У подавшего заявку — та же
 //     строка «Что дальше», что у участника, без жёлтой плашки (решение 24.12.2026 № 8).
-// В шапке: статус участия (плашка), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
+// В шапке: статус участия (плашка между № и объектом), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
 // (bid_tender_result): «Вы победили» / «Вы на 2-м месте · победитель дешевле на N %» / «Итоги подводятся» / «Тендер завершён» /
 // «Тендер перезапущен».
+// Там же на вкладке «Отправка КП» — «Инструкции» (на телефоне вместо кнопки панель шагов).
 // Вкладка — в адресе ?view=package|offer (прежняя ссылка &sub=vor|rd|docs раскрывает свой блок пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
 // экземпляр на тендер и организацию: вкладка «Отправка КП» после первого открытия остаётся смонтированной (скрытой), чтобы ввод цен
 // и очередь их записи не терялись при переходе в пакет (TenderScreen: keepAlive без sub).
@@ -44,7 +44,7 @@ import './ContractorTender.css'
 const loadBidWorkspace = () => import('../../../components/contractor/BidWorkspace')
 const BidWorkspace = lazy(loadBidWorkspace)
 
-// Сведения подрядчика: те же, что у сотрудника, но «Приём КП» («до …») и «Инженер» (имя и телефон, без почты).
+// Сведения подрядчика: те же, что у сотрудника, но «Приём КП» («до …») и «Ответственный инженер» (ФИО целиком и телефон, без почты).
 function factColumns(facts) {
   const { responsible, tenderEnd, countdown } = facts
   const tel = phoneHref(responsible.phone)
@@ -53,12 +53,12 @@ function factColumns(facts) {
     periodFact(facts),
     {
       key: 'responsible',
-      label: 'Инженер',
+      label: 'Ответственный инженер',
       icon: <IconUser size={14} />,
       content: responsible.name
         ? (
           <>
-            <PersonName className="tsc-person" full={responsible.name} />
+            <span className="tsc-person">{responsible.name}</span>
             {responsible.phone && <> {tel ? <a className="tsc-phone ui-num" href={tel}>{responsible.phone}</a> : <span className="tsc-phone ui-num">{responsible.phone}</span>}</>}
           </>
         )
@@ -103,6 +103,7 @@ function ContractorTenderBody({
   }, [onSummary])
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
+  const [headSlot, setHeadSlot] = useState(null) // узел шапки под кнопку «Инструкции»
   const [explainReject, setExplainReject] = useState(false) // щелчок по недоступной «Отправке КП» у отклонённой заявки
 
   const addressTabs = useMemo(() => [
@@ -154,10 +155,11 @@ function ContractorTenderBody({
   }
 
   const chip = headChip(tender, result)
-  const marks = chip ? <HeadChip chip={chip} /> : null
+  const lead = chip ? <HeadChip chip={chip} /> : null
   const actions = canJoin(tender)
     ? <button type="button" className="ctp-join" disabled={joining} onClick={join}>{joining ? 'Подаём заявку…' : 'Участвовать и расценить'}</button>
-    : null
+    // Заявка есть — вместо этой кнопки (вместе они не бывают) место под «Инструкции»: её ставит сюда рабочее место, оно знает шаги и окно.
+    : offerOn ? <span ref={setHeadSlot} className="ctp-head-slot" /> : null
 
   // ── «Тендерный пакет» ──
   const link = packageLink(tender)
@@ -195,7 +197,7 @@ function ContractorTenderBody({
             {!files.error && !files.templateLoading && packageBlocks.some((block) => block.files.length) && (
               <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} templateFailed={files.templateFailed} />
             )}
-            <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
+            <PackageBlocks blocks={packageBlocks} closed={blocksOpen.closed} onToggle={blocksOpen.toggle} onDownload={files.download} />
           </>
         )
         : <p className="ctp-empty">Загрузка файлов…</p>)}
@@ -233,6 +235,7 @@ function ContractorTenderBody({
             companyCard={companyCard}
             companyAnswers={companyAnswers}
             onCompanyAnswers={onCompanyAnswers}
+            headSlot={headSlot}
             keepInput
           />
         </Suspense>
@@ -269,7 +272,7 @@ function ContractorTenderBody({
     <TenderScreen
       className="ctp-screen"
       view={view}
-      marks={marks}
+      lead={lead}
       actions={actions}
       facts={factColumns(view.facts)}
       tabs={screenTabs}

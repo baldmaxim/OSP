@@ -66,6 +66,9 @@ describe('Общая таблица ВОР', { skip: !launch && 'Нет Chromium
       const empty = page.locator('.vor-grid tr.vor-empty').first()
       assert.match(await empty.innerText(), /\(пустая строка\)/)
       assert.equal(await empty.locator('th').count(), 0, 'пустая строка — не заголовок')
+      // Экран сотрудника cellClass (состояние ячейки — для «КП» подрядчика) не передаёт: у ячеек только классы самой основы.
+      assert.deepEqual(await page.locator('.vor-grid tbody tr.vor-pos td').evaluateAll((els) => [...new Set(els.flatMap((el) => [...el.classList]))]
+        .filter((name) => !/^(vor-|is-(left|num)$)/.test(name))), [])
 
       const toggle = page.getByRole('button', { name: 'Материалы к работе 1 · Работа 0-1' }).first()
       await toggle.click()
@@ -160,6 +163,8 @@ describe('Общая таблица ВОР', { skip: !launch && 'Нет Chromium
         assert.deepEqual((await row.locator('dt').allTextContents()).map(text),
           ['КОД', 'Тип', 'Комментарий контрагента', 'Коэф. расхода по материалу', 'Примечание'])
         assert.deepEqual((await row.locator('dd').allTextContents()).map(text), ['Р', '—', '—', '—', 'Высота до 5 м'])
+        // Без cellClass у значений карточки нет атрибута class вовсе — разметка прежняя.
+        assert.equal(await page.locator('.vor-list :is(.vor-row-side > span, .vor-details dd)[class]').count(), 0, `${width}: лишние классы`)
         await row.getByRole('button', { name: 'Материалы к работе 1 · Работа 0-1' }).click()
         assert.equal(await rowOf(page, 'Материал 0-2').count(), 0)
         assert.deepEqual(errors, [])

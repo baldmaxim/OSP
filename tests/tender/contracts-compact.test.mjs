@@ -178,6 +178,20 @@ describe('Договоры и ДС: «Компактный вид», ширин�
     }
   })
 
+  it('сервер отвечает не сразу: после загрузки набор столбцов — по ширине места, и дальше следует за окном', async () => {
+    const { page, errors, close } = await open(1600, { query: BASE.replace('latency=0', 'latency=300') })
+    try {
+      const narrow = () => page.locator('.contracts-table').evaluate((t) => t.classList.contains('is-narrow'))
+      await page.waitForTimeout(300)
+      assert.equal(await narrow(), false, 'на 1600 — полный набор')
+      await page.setViewportSize({ width: 1180, height: 1000 })
+      await page.locator('.contracts-table.is-narrow').waitFor({ timeout: 5000 })
+      await page.setViewportSize({ width: 1600, height: 1000 })
+      await page.locator('.contracts-table:not(.is-narrow)').waitFor({ timeout: 5000 })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('компактный вид отдаёт место договору, контрагенту и работам', async () => {
     const { page, close } = await open(1440)
     try {

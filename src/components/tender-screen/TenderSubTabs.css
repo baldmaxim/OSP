@@ -1,0 +1,16 @@
+/* Подвкладки с общим заголовком («Необходимо расценить» над «Материалы» и «Работы»): остальные — на обе строки. */
+.tsc-seg.has-groups { align-items: stretch; }
+.tsc.ui-work .tsc-seg.has-groups > .btn-view-toggle { height: auto; min-height: 2.375rem; }
+.tsc-seg-group { display: flex; flex-direction: column; min-width: 0; margin-left: -1px; border: 1px solid var(--border-color); border-bottom: 0; }
+.tsc-seg-group:first-child { margin-left: 0; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+.tsc-seg-group:last-child { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+.tsc-seg-title { padding: 0 0.625rem; border-radius: inherit; border-bottom-left-radius: 0; border-bottom-right-radius: 0; background: var(--bg-tertiary); color: var(--text-secondary); font-size: 0.6875rem; line-height: 0.875rem; font-weight: var(--ui-medium); text-align: center; }
+.tsc-seg-row { display: flex; flex: 1; margin: 0 -1px; }
+.tsc.ui-work .tsc-seg-row .btn-view-toggle { flex: 1 1 auto; justify-content: center; }
+/* Кнопки под заголовком ниже обычных — чтобы таблица цен не опускалась. Только на широком экране: селектор силой равен телефонному
+   (BidWorkspace.css, 40 px), без @media высота зависела бы от порядка файлов. */
+@media (min-width: 769px) {
+  .tsc.ui-work .tsc-seg.has-groups .tsc-seg-row .btn-view-toggle { height: 1.5rem; min-height: 1.5rem; }
+}
+.tsc.ui-work .tsc-seg-group:last-child .btn-view-toggle:first-child { border-radius: 0; }
+.tsc.ui-work .tsc-seg-group:last-child .btn-view-toggle:last-child { border-radius: 0 0 6px 0; }

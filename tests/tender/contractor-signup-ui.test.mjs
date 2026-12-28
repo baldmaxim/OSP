@@ -67,10 +67,9 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.match(await page.locator('[data-note="join"]').textContent(), /Файлы тендера откроются после заявки на участие/)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       await page.locator('.bid-tools [role="tab"]', { hasText: 'Материалы' }).locator('.tender-tab-count', { hasText: / \/ 2$/ }).waitFor({ timeout: 30000 })
-      // «Тендерный пакет» учётки с регистрации — свёрнутые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
+      // «Тендерный пакет» учётки с регистрации — раскрытые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
       // ни РД, ни документов пакета, ни подвкладок.
       await page.locator('.tsc-tab[data-tab="package"]').click()
-      await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-files').waitFor()
       assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР паркинга.xlsx'])
       assert.equal(await page.locator('.tsc-seg:not([data-seg="bid"])').count(), 0, 'подвкладок пакета нет')
@@ -94,14 +93,23 @@ describe('Регистрация подрядчика на сайте: стра�
       await page.getByRole('button', { name: 'Исходный ВОР «ВОР паркинга»' }).click()
       await page.locator('.bid-note', { hasText: 'Файл недоступен' }).waitFor()
       assert.equal(await page.getByRole('button', { name: 'Загрузить КП' }).count(), 0)
-      assert.match(await page.locator('.bid-conditions').textContent(), /ГУ в размере 5 %/, 'особые условия — с сервера')
+      // Особые условия — с сервера, «ГУ» — словами. Примечания из ВОР лежат в ответе тем же списком conditions после отметки «!!!!!!»:
+      // на экране они отдельным блоком, а не строками условий.
+      const conditions = page.locator('.bid-conditions')
+      await conditions.locator('summary').click()
+      assert.deepEqual(await conditions.locator(':scope > ul > li').allTextContents(),
+        ['Гарантийное удержание в размере 5 % (Пять процентов)', 'Гарантия на материалы/оборудование 60 мес.'])
+      const notes = conditions.getByRole('region', { name: 'Примечания из ВОР' })
+      assert.equal(await notes.locator('p').textContent(), 'В единичных расценках должно быть учтено')
+      assert.equal(await notes.locator('li').count(), 2)
+      assert.doesNotMatch(await conditions.textContent(), /!!!/)
 
       const concrete = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' })
       assert.match(await concrete.locator('.bid-col-vol').textContent(), /130,5/)
       await concrete.locator('.bid-money-input').fill('7800')
       await concrete.locator('.bid-money-input').press('Enter')
       await page.locator('.bid-save', { hasText: 'Сохранено' }).waitFor({ timeout: 10000 })
-      await page.locator('.bid-tools [role="tab"]', { hasText: 'Структура КП' }).click()
+      await page.locator('.bid-tools').getByRole('tab', { name: 'КП', exact: true }).click()
       await page.locator('.bid-kp-table').waitFor()
 
       // Разобрать ещё не успели — подсказка, а не ошибка.

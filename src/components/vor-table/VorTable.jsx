@@ -7,6 +7,7 @@
 //             phoneOnly: колонки нет в таблице, только в списке телефона, className: класс ячейки,
 //             head: общий заголовок подряд идущих колонок (вторая строка шапки), hint: подсказка заголовка }]
 // rows:    [{ id, kind: 'doc' | 'section' | 'work' | 'material' | 'empty', depth, foldKey, collapsed, foldLabel, className }]
+// cellClass(row, column) → класс ячейки позиции по её состоянию (нет цены, цена стоит) или пусто.
 // cell(row, column) → содержимое ячейки позиции; group(row) → содержимое строки документа или раздела (подпись кнопки сворачивания —
 // в row.foldLabel); groupAside(row) → то, что рядом с подписью (не входит в кнопку). groupCells(row) → { ключ колонки: значение } —
 // числа раздела под своими колонками (подпись занимает колонки до первой из них) или null.
@@ -160,7 +161,7 @@ function spanCells(columns, values, classOf, stickyOf, label) {
   )
 }
 
-function DesktopTable({ columns: allColumns, rows, cell, group, groupAside, groupCells, onToggle, label, footerRows, className, apiRef }) {
+function DesktopTable({ columns: allColumns, rows, cell, cellClass, group, groupAside, groupCells, onToggle, label, footerRows, className, apiRef }) {
   const scrollRef = useRef(null)
   const virtualRef = useRef(null)
   const room = useRoomRem(scrollRef)
@@ -179,7 +180,7 @@ function DesktopTable({ columns: allColumns, rows, cell, group, groupAside, grou
       return (
         <tr key={row.id} data-vor-row={row.id} className={rowClass(row)} aria-rowindex={rowIndex(i)}>
           {columns.map((c) => (
-            <td key={c.key} className={classOf(c)} style={stickyOf(c)}>
+            <td key={c.key} className={[classOf(c), cellClass?.(row, c)].filter(Boolean).join(' ')} style={stickyOf(c)}>
               {c.mobile === 'num' && row.foldKey != null && <Fold row={row} onToggle={onToggle} label={row.foldLabel} compact />}
               {cell(row, c)}
             </td>
@@ -214,7 +215,7 @@ function DesktopTable({ columns: allColumns, rows, cell, group, groupAside, grou
   )
 }
 
-function PhoneList({ columns, rows, cell, group, groupAside, onToggle, label, footer, phoneRow, className, apiRef }) {
+function PhoneList({ columns, rows, cell, cellClass, group, groupAside, onToggle, label, footer, phoneRow, className, apiRef }) {
   const uid = useId()
   const listRef = useRef(null)
   const virtualRef = useRef(null)
@@ -251,14 +252,14 @@ function PhoneList({ columns, rows, cell, group, groupAside, onToggle, label, fo
             onClick={() => toggleDetails(row.id)}>
             <span className="vor-row-name">{name && cell(row, name)}</span>
             {sub.length > 0 && <span className="vor-row-sub">{sub.map((c) => <span key={c.key}>{cell(row, c)}</span>)}</span>}
-            {side.length > 0 && <span className="vor-row-side">{side.map((c) => <span key={c.key}>{cell(row, c)}</span>)}</span>}
+            {side.length > 0 && <span className="vor-row-side">{side.map((c) => <span key={c.key} className={cellClass?.(row, c) || undefined}>{cell(row, c)}</span>)}</span>}
           </button>
         </div>
         {open && (
           <dl className="vor-details" id={detailsId}>
             {details.map((c) => {
               const value = cell(row, c)
-              return value == null || value === false ? null : <div key={c.key}><dt>{c.label || c.title}</dt><dd>{value}</dd></div>
+              return value == null || value === false ? null : <div key={c.key}><dt>{c.label || c.title}</dt><dd className={cellClass?.(row, c) || undefined}>{value}</dd></div>
             })}
           </dl>
         )}

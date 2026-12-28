@@ -1,15 +1,17 @@
 // Экран тендера подрядчика (src/pages/contractor-tender, решения владельца 2026-12-18 В6, превью П2) на своём стенде
 // tests/tender/ui/contractor-tender-stand.html (данные в памяти, contractor-tender-stand.seed.js); в кабинет экран пока не включён:
-//   • две вкладки — «Тендерный пакет» (по умолчанию) и «Отправка КП»; вкладка — в адресе ?view=; в пакете — свёрнутые блоки с памятью по
-//     тендеру, прежняя ссылка ?sub= раскрывает свой блок;
+//   • две вкладки — «Тендерный пакет» (по умолчанию) и «Отправка КП»; вкладка — в адресе ?view=; в пакете блоки раскрыты, свёрнутое помнится
+//     по тендеру, прежняя ссылка ?sub= раскрывает свой блок;
 //   • вход до заявки: «Отправка КП» недоступна (подсказка), «Участвовать и расценить» в шапке → заявка → вкладка доступна и открыта;
 //   • прямая ссылка ?view=offer и F5; у отклонённой заявки ссылка ведёт в пакет с объяснением;
+//   • шапка: статус участия — между номером и названием объекта, сведения «Сроки проведения работ» и ФИО инженера целиком;
 //   • один экземпляр рабочего места на тендер; цены не теряются при смене вкладки во время записи; отказ сервера → повтор;
 //   • анкета — в «Моей компании» (блок «Для тендера № N», стенд показывает его по ?tab=company&from=): ответ не теряется при уходе в
 //     тендер, повтор записи по отказу и сбою связи, отметка незаполненного у расценки и «Подставить»;
 //   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
 //   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
 //   • «Скачать все документы» — ZIP по папкам блоков с шаблоном договора: ход, итог, неполный архив, предупреждение о большом объёме;
+//   • «Инструкции» — справа вверху в шапке на «Отправке КП»; на телефоне вместо кнопки панель шагов, и места она не занимает;
 //   • 1280 и 390, обе темы, страница не шире окна.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -69,7 +71,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     await concreteRow(page).waitFor({ timeout: 60000 })
   }
   const requestedTables = (page) => page.evaluate(() => [...new Set(window.__supabaseStats.requests.map((r) => r.table))])
-  // Блоки пакета: <details data-block>; пустой — без <summary>. openBlock раскрывает щелчком по заголовку и ждёт список.
+  // Блоки пакета: <details data-block>; пустой — без <summary>. openBlock ждёт список, свёрнутый — раскрывает щелчком по заголовку.
   const block = (page, key) => page.locator(`.ctp-block[data-block="${key}"]`)
   const isOpen = async (page, key) => (await block(page, key).getAttribute('open')) !== null
   const openBlock = async (page, key) => {
@@ -87,7 +89,7 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     return { name: download.suggestedFilename(), zip, files: Object.values(zip.files).filter((f) => !f.dir).map((f) => f.name).sort() }
   }
 
-  it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, свёрнутые блоки с числом файлов, без служебного', async () => {
+  it('две вкладки, по умолчанию «Тендерный пакет»: шапка по превью П2, раскрытые блоки с числом файлов, без служебного', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
       assert.equal(await page.locator('.tsc-tab').count(), 2)
@@ -96,10 +98,10 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(view(page), null, 'адрес без ?view= — открывается пакет')
       await page.locator('.ctp-blocks').waitFor()
       assert.equal(await page.locator('.tsc-seg').count(), 0, 'подвкладок нет')
-      assert.deepEqual(await page.locator('.ctp-block').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
+      assert.deepEqual(await page.locator('.ctp-block summary').evaluateAll((els) => els.map((e) => e.innerText.replace(/\s+/g, ' ').trim())),
         ['ВОР · 2 файла', 'Рабочая документация · 4 файла', 'Документы · 2 файла'], 'РД: три файла «rd» и PDF категории «vor»')
-      assert.equal(await page.locator('details.ctp-block[open]').count(), 0, 'все свёрнуты')
-      assert.equal(await page.locator('.ctp-files:visible').count(), 0)
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 3, 'все раскрыты')
+      assert.equal(await page.locator('.ctp-files:visible').count(), 3)
       assert.match(await text(tab(page, 'package').locator('small')), /^ВОР 2 · РД 4 · документов 2$/)
 
       const head = page.locator('.tsc-head')
@@ -108,12 +110,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await text(head.locator('.tsc-addr')), 'г. Москва, ул. Лесная, вл. 12, корп. 1–3')
       assert.match(await head.locator('.tsc-addr a').getAttribute('href'), /^https:\/\/yandex\.ru\/maps\/\?text=/)
       assert.match(await text(head.locator('.tsc-works')), /Выполняемые работы: Устройство вентилируемого фасада/)
-      assert.deepEqual(await head.locator('.tsc-facts-line dt').allTextContents(), ['Приём КП', 'Работы', 'Инженер'])
+      assert.deepEqual(await head.locator('.tsc-facts-line dt').allTextContents(), ['Приём КП', 'Сроки проведения работ', 'Ответственный инженер'])
       assert.match(await text(fact(page, 'period')), /^10\.01\.2027 – \d{2}\.\d{2}\.\d{4}$/)
       assert.match(await text(fact(page, 'tenderEnd')), /^до \d{2}\.\d{2}\.\d{4}( через \d+ дн\.| сегодня)?$/)
       assert.equal(await head.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+79000000001')
-      assert.match(await text(fact(page, 'responsible')), /Иванов И\. И\..*\+7 \(900\) 000-00-01/)
-      assert.equal(await fact(page, 'responsible').locator('.tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'полное имя — в подсказке')
+      assert.match(await text(fact(page, 'responsible')), /Иванов Иван Иванович.*\+7 \(900\) 000-00-01/)
+      assert.equal(await fact(page, 'responsible').locator('.tsc-person').textContent(), 'Иванов Иван Иванович', 'ФИО — целиком, без инициалов')
       assert.equal(await text(head.locator('[data-chip]')), 'Участник')
       assert.equal(await page.getByRole('button', { name: 'Участвовать и расценить' }).count(), 0, 'участник уже участвует')
 
@@ -128,52 +130,68 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     } finally { await close() }
   })
 
-  it('блоки пакета: раскрытие мышью и с клавиатуры, файлы — только имя и «Скачать», ссылка отдела; раскрытые помнятся после F5 и по тендеру', async () => {
+  it('блоки пакета: раскрыты, сворачиваются мышью и с клавиатуры, файлы — только имя и «Скачать», ссылка отдела; свёрнутое помнится после F5 и по тендеру', async () => {
     const { page, errors, close } = await open('s=participant')
     try {
-      await openBlock(page, 'vor')
+      await block(page, 'vor').locator('.ctp-files').waitFor()
       assert.deepEqual(await names(page, 'vor'), ['ВОР Корпус 1.xlsx', 'ВОР Корпус 2.xlsx'])
       assert.deepEqual(await block(page, 'vor').locator('.ctp-files button').allTextContents(), ['Скачать', 'Скачать'])
+      assert.deepEqual(await names(page, 'rd'), ['Ведомость по корпусам.pdf', 'РД КЖ лист 1.pdf', 'РД КЖ лист 2.pdf', 'РД КЖ лист 3.pdf'])
+      assert.deepEqual(await names(page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf'])
       const link = page.getByRole('link', { name: 'Тендерный пакет целиком (ссылка отдела)' })
       assert.equal(await link.getAttribute('href'), 'https://disk.example.ru/pack')
       assert.equal(await link.getAttribute('target'), '_blank')
       assert.match(await link.getAttribute('rel'), /noopener/)
 
-      // С клавиатуры: фокус на заголовке, Enter и пробел раскрывают и сворачивают.
+      const opened = async () => [await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')]
+      const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('osp:contractor-package-closed:t-part')))
+      // Событие toggle у <details> приходит после щелчка: память ждём.
+      const waitStored = (want) => page.waitForFunction((value) => localStorage.getItem('osp:contractor-package-closed:t-part') === value, JSON.stringify(want))
+      // С клавиатуры: фокус на заголовке, Enter и пробел сворачивают и раскрывают.
       await block(page, 'rd').locator('summary').focus()
       await page.keyboard.press('Enter')
-      await block(page, 'rd').locator('.ctp-files').waitFor()
-      assert.deepEqual(await names(page, 'rd'), ['Ведомость по корпусам.pdf', 'РД КЖ лист 1.pdf', 'РД КЖ лист 2.pdf', 'РД КЖ лист 3.pdf'])
+      await waitStored(['rd'])
+      assert.deepEqual(await opened(), [true, false, true])
       await page.keyboard.press('Space')
-      await page.waitForFunction(() => !document.querySelector('.ctp-block[data-block="rd"]').open)
-      await openBlock(page, 'docs')
-      assert.deepEqual(await names(page, 'docs'), ['Техническое задание.pdf', 'График производства работ.pdf'])
+      await waitStored([])
+      await block(page, 'rd').locator('.ctp-files').waitFor()
+      // Мышью: свёрнута одна «Рабочая документация».
+      await block(page, 'rd').locator('summary').click()
+      await waitStored(['rd'])
 
-      // Переход на «Отправку КП» и обратно, затем F5 — раскрытые те же.
-      const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('osp:contractor-package-open:t-part')))
-      assert.deepEqual(await stored(), ['vor', 'docs'])
+      // Переход на «Отправку КП» и обратно, затем F5 — свёрнута только она.
       await tab(page, 'offer').click()
       await tab(page, 'package').click()
       await page.locator('.ctp-blocks').waitFor()
-      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [true, false, true])
+      assert.deepEqual(await opened(), [true, false, true])
       await page.reload()
       await block(page, 'docs').locator('.ctp-files').waitFor()
-      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [true, false, true])
+      assert.deepEqual(await opened(), [true, false, true])
+      assert.deepEqual(await stored(), ['rd'])
 
-      // Другой тендер — своя память: всё свёрнуто.
+      // Другой тендер — своя память: всё раскрыто.
       await page.evaluate(() => window.__standSetScenario('other'))
       await page.locator('.tsc-crumbs', { hasText: '452' }).waitFor()
       await block(page, 'vor').locator('summary').waitFor()
-      assert.equal(await page.locator('details.ctp-block[open]').count(), 0)
+      assert.equal(await page.locator('details.ctp-block[open]').count(), 3)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
 
-  it('прежняя ссылка ?sub=rd раскрывает «Рабочую документацию» (и помнит это); неизвестное значение — всё свёрнуто', async () => {
-    const { page, errors, close } = await open('s=participant&view=package&sub=rd')
+  it('прежняя ссылка ?sub=rd раскрывает свёрнутую «Рабочую документацию» (и помнит это); прочие свёрнутые и неизвестное значение — как были', async () => {
+    // Свёрнутое прежде — один раз на вкладку браузера: при F5 и переходах память остаётся той, что оставил экран.
+    const init = () => {
+      if (sessionStorage.getItem('seeded')) return
+      sessionStorage.setItem('seeded', '1')
+      localStorage.setItem('osp:contractor-package-closed:t-part', '["rd","docs"]')
+    }
+    const { page, errors, close } = await open('s=participant&view=package&sub=rd', { init })
     try {
+      const opened = async () => [await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')]
+      const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('osp:contractor-package-closed:t-part')))
       await block(page, 'rd').locator('.ctp-files').waitFor()
-      assert.deepEqual([await isOpen(page, 'vor'), await isOpen(page, 'rd'), await isOpen(page, 'docs')], [false, true, false])
+      assert.deepEqual(await opened(), [true, true, false])
+      assert.deepEqual(await stored(), ['docs'])
       // Переключение вкладок убирает sub из адреса, а блок остаётся раскрытым.
       await tab(page, 'offer').click()
       await tab(page, 'package').click()
@@ -181,10 +199,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       await block(page, 'rd').locator('.ctp-files').waitFor()
       await page.goto(page.url().replace(/view=package/, 'view=package&sub=мусор'))
       await block(page, 'rd').locator('.ctp-files').waitFor()
+      assert.deepEqual(await opened(), [true, true, false])
       await block(page, 'rd').locator('summary').click()
+      await page.waitForFunction(() => localStorage.getItem('osp:contractor-package-closed:t-part') === '["docs","rd"]')
       await page.reload()
-      await page.locator('.ctp-blocks').waitFor()
-      assert.equal(await page.locator('details.ctp-block[open]').count(), 0, 'свёрнутый и неизвестный sub не раскрываются')
+      await block(page, 'vor').locator('.ctp-files').waitFor()
+      assert.deepEqual(await opened(), [true, false, false], 'неизвестный sub свёрнутое не раскрывает')
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -284,6 +304,24 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await activeTab(page), 'package')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('шапка: статус участия — сразу после номера, перед названием объекта', async () => {
+    for (const [query, label] of [['s=participant', 'Участник'], ['s=open', 'Не участвуете']]) {
+      const { page, errors, close } = await open(query)
+      try {
+        const head = page.locator('.tsc-head')
+        const status = head.locator('[data-chip], .ctp-none')
+        await status.waitFor()
+        assert.equal(await text(status), label)
+        const [num, chip, title] = await Promise.all([head.locator('.tsc-crumbs').boundingBox(), status.boundingBox(), head.locator('h1').boundingBox()])
+        assert.ok(num.x + num.width <= chip.x, `статус правее номера: ${JSON.stringify({ num, chip })}`)
+        assert.ok(chip.x + chip.width <= title.x, `название объекта правее статуса: ${JSON.stringify({ chip, title })}`)
+        const middle = (box) => box.y + box.height / 2
+        assert.ok(Math.abs(middle(num) - middle(chip)) < 8 && Math.abs(middle(title) - middle(chip)) < 8, `в одну строку: ${JSON.stringify({ num, chip, title })}`)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
   })
 
   it('один экземпляр рабочего места: при смене вкладки не пересоздаётся и не читает ведомости заново', async () => {
@@ -578,6 +616,62 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await text(page.locator('.tsc-head h1')), 'ЖК «Лесной»')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('«Инструкции» — кнопкой справа вверху в шапке, только на «Отправке КП»; открывает «Как отправить КП»', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      const button = page.locator('.tsc-head .ctp-how')
+      await page.locator('.ctp-blocks').waitFor()
+      assert.equal(await button.count(), 0, 'на «Тендерном пакете» кнопки нет')
+      await openOffer(page)
+      await button.waitFor()
+      assert.equal(await text(button), 'Инструкции')
+      const [own, head] = await Promise.all([button.boundingBox(), page.locator('.tsc-head').boundingBox()])
+      assert.ok(head.x + head.width - (own.x + own.width) <= 20 && own.y - head.y <= 20, `правый верхний угол шапки: ${JSON.stringify({ own, head })}`)
+      await button.click()
+      await page.getByRole('dialog', { name: /Как отправить КП/ }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await tab(page, 'package').click()
+      await button.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон 390: вместо «Инструкций» — панель шагов, пустое место под кнопку строку в шапке не занимает; с кнопкой — на виду', async () => {
+    const phone = { viewport: { width: 390, height: 844 } }
+    // Высота строки названия с местом под кнопки и без него: пустое место не должно её менять.
+    const headRows = (page) => page.evaluate(() => {
+      const title = document.querySelector('.tsc-title')
+      const tools = title.querySelector('.tsc-tools')
+      const withTools = title.getBoundingClientRect().height
+      const shown = tools.getClientRects().length > 0
+      tools.style.display = 'none'
+      const without = title.getBoundingClientRect().height
+      tools.style.display = ''
+      return { shown, extra: Math.round(withTools - without) }
+    })
+    const running = await open('s=participant', phone)
+    try {
+      await running.page.locator('.ctp-blocks').waitFor()
+      assert.deepEqual(await headRows(running.page), { shown: false, extra: 0 }, '«Тендерный пакет»')
+      // На телефоне позиции — карточками, а не строками таблицы: ждём панель шагов (она появляется, когда ведомости прочитаны).
+      await tab(running.page, 'offer').click()
+      await running.page.locator('.kp-bar').waitFor({ timeout: 60000 })
+      assert.equal(await running.page.locator('.ctp-how').count(), 0, 'на телефоне кнопки нет')
+      assert.equal(await running.page.locator('.tsc-head .ctp-head-slot').count(), 1)
+      assert.deepEqual(await headRows(running.page), { shown: false, extra: 0 }, '«Отправка КП»')
+      assert.deepEqual(running.errors, [])
+    } finally { await running.close() }
+    // Приём закрыт — панели нет, «Инструкции» остаются в шапке.
+    const done = await open('s=completed', phone)
+    try {
+      await tab(done.page, 'offer').click()
+      await done.page.locator('.tsc-head .ctp-how').waitFor({ timeout: 60000 })
+      assert.equal((await headRows(done.page)).shown, true)
+      assert.deepEqual(done.errors, [])
+    } finally { await done.close() }
   })
 
   it('отказ от участия: участнику — кнопка в «Отправке КП»; после подтверждения расценка становится только для чтения', async () => {

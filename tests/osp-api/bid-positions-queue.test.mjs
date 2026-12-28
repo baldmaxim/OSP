@@ -5,8 +5,9 @@
 // Закрытый тендер попадает в очередь только с заявкой (или ценами) подрядчика.
 //
 // База — одноразовый PostgreSQL 17 (tests/psdc/lib/pg.mjs: бинарники из PG_BIN либо контейнер Docker; PG_TEST_MODE=docker),
-// минимальная заготовка таблиц и НАСТОЯЩЕЕ определение public.bid_tender_open: оно вырезается во время теста из
-// migration/yandex/20261102_contractor_bids.sql (нет определения — тест падает, а не пропускается). Служба — настоящая
+// минимальная заготовка таблиц и НАСТОЯЩИЕ определения public.bid_tender_open и osp_private.bid_parser_known: они вырезаются
+// во время теста из migration/yandex/20261102_contractor_bids.sql и 20270420_bid_parser_v5.sql (нет определения — тест падает,
+// а не пропускается). Служба — настоящая
 // createBidPositions; хранилище и разбор файла подставные (порядок видно по порядку скачивания). Тот же порядок на настоящей схеме
 // с копией прода проверяет tests/tender/contractor-self-access-db.test.mjs (при наличии копии). Нужны зависимости сервера
 // (npm ci --prefix server/osp-api).
@@ -20,6 +21,7 @@ import { TestDatabase, pgAvailable } from '../psdc/lib/pg.mjs'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = path.join(ROOT, 'server', 'osp-api')
 const MIGRATION = path.join(ROOT, 'migration', 'yandex', '20261102_contractor_bids.sql')
+const PARSER_MIGRATION = path.join(ROOT, 'migration', 'yandex', '20270420_bid_parser_v5.sql')
 const skip = !fs.existsSync(path.join(SERVER, 'node_modules', 'pg')) ? 'нет зависимостей: npm ci --prefix server/osp-api'
   : !pgAvailable() ? 'нет PostgreSQL (бинарники PG_BIN или Docker)' : false
 
@@ -37,6 +39,14 @@ function bidTenderOpenSql() {
   const end = text.indexOf('\n$$;', start)
   assert.ok(end > start, 'не найден конец определения public.bid_tender_open')
   return text.slice(start, end + '\n$$;'.length)
+}
+
+// Настоящий текст osp_private.bid_parser_known: от «CREATE OR REPLACE FUNCTION» до конца тела.
+function bidParserKnownSql() {
+  const text = fs.readFileSync(PARSER_MIGRATION, 'utf8')
+  const found = text.match(/CREATE OR REPLACE FUNCTION osp_private\.bid_parser_known\([\s\S]*?AS (\$\w*\$)[\s\S]*?\1[^;]*;/)
+  assert.ok(found, 'в migration/yandex/20270420_bid_parser_v5.sql нет определения osp_private.bid_parser_known')
+  return found[0]
 }
 
 // Заготовка: только то, что читает очередь (DUE_SQL) и функция открытости; колонки — подмножество настоящих таблиц.
@@ -66,16 +76,19 @@ describe('Очередь разбора ВОР кабинета: порядок 
   let pool
   let createBidPositions
   let BID_PARSER_VERSION
+  let parserKnown
   const quiet = { info() {}, warn() {}, error() {} }
   const q = (text) => pg.exec(text).trim()
 
   before(async () => {
     const definition = bidTenderOpenSql()
+    parserKnown = bidParserKnownSql()
     pg = new TestDatabase()
     try {
       pg.start()
       q(SCHEMA)
       q(definition)
+      q(parserKnown)
       q(`INSERT INTO public.objects (id, name, address, status) VALUES ('${OBJ}', 'ЖК Очередь', 'Москва', 'main_construction');
          INSERT INTO public.counterparties (id, name) VALUES ('${CP}', 'ООО Очередь');`)
       ;({ createBidPositions, BID_PARSER_VERSION } = await import(path.join(SERVER, 'src', 'lib', 'bidPositions.js')))
@@ -320,6 +333,81 @@ describe('Очередь разбора ВОР кабинета: порядок 
     }
     assert.deepEqual(infos[0], [{ ok: 0, failed: 0, retry: 1, kept: 0, due: 1 }, 'bid positions'])
   })
+  // Служба, выкаченная раньше миграции, писала бы разбор, которого bid_positions не отдаёт: ведомости по одной пропадали бы из
+  // расценки. Без ответа «да» от osp_private.bid_parser_known проход не скачивает и не пишет ничего.
+  it('база не знает версию разбора (функции нет или «нет»): ничего не скачано и не записано, предупреждение одно; после миграции — работает', async () => {
+    seed(['b', 'd'])
+    const state = () => q(`SELECT string_agg(s3_document_id || ':' || source_version || ':' || status || ':' || parsed_at, ',') FROM osp_private.bid_vor_files`)
+    const before = state()
+    const signature = 'osp_private.bid_parser_known(text)'
+    const answer = (body) => q(`CREATE OR REPLACE FUNCTION osp_private.bid_parser_known(p_version text) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN ${body}; END $$`)
+    try {
+      for (const prepare of [() => q(`DROP FUNCTION ${signature}`), () => answer('RETURN false'), () => answer('RETURN NULL')]) {
+        prepare()
+        const warns = []
+        const { job, gets } = service({ maxFilesPerRun: 100 }, {}, { ...quiet, warn: (...args) => warns.push(args.at(-1)) })
+        for (let pass = 0; pass < 2; pass++) assert.deepEqual(await job.runOnce(), { ok: 0, failed: 0, retry: 0, kept: 0, due: 0 })
+        assert.deepEqual(gets, [])
+        assert.equal(state(), before)
+        assert.deepEqual(warns, [`bid positions: база не знает версию разбора ${BID_PARSER_VERSION} (миграция 20270420 не применена)`])
+        q(`DROP FUNCTION IF EXISTS ${signature}`)
+      }
+      // Та же служба после миграции — без перезапуска.
+      const { job, taken } = service({ maxFilesPerRun: 100 })
+      assert.equal((await job.runOnce()).due, 0)
+      q(parserKnown)
+      assert.deepEqual(await job.runOnce(), { ok: 2, failed: 0, retry: 0, kept: 0, due: 2 })
+      assert.deepEqual(taken(), ['d', 'b'])
+      // Прочая ошибка базы — не «миграция не применена»: проход падает, а не молчит.
+      q(`DROP FUNCTION ${signature}`)
+      answer("RAISE EXCEPTION 'сбой базы'")
+      await assert.rejects(service().job.runOnce(), /сбой базы/)
+    } finally {
+      q(`DROP FUNCTION IF EXISTS ${signature}`)
+      q(parserKnown)
+    }
+  })
+
+  // По parsed_at функция bid_kp_stale решает, был ли разбор ведомости готов до закрытия приёма: перечитывание этого не меняет.
+  it('перечитывание доверенной версии (bid:3, bid:4) не меняет parsed_at; первый разбор, прежняя ошибка и чужая версия получают текущее время', async () => {
+    const tid = id(42)
+    const AT = '2026-01-01 00:00:00.123456+00'
+    const positions = [{ kind: 'material', key: 'material|бетон|м3', unitKey: 'м3', volume: 10 }]
+    const priors = { three: ['bid:3', 'ok'], four: ['bid:4', 'ok'], broken: ['bid:4', 'error'], two: ['bid:2', 'ok'], fresh: null }
+    const names = Object.keys(priors)
+    const docId = (name) => id(80 + names.indexOf(name))
+    q(`INSERT INTO public.tenders (id, work_description, object_id, status, public_tender_number, tender_end_date)
+       VALUES ('${tid}', 'Время разбора', '${OBJ}', '${OPEN}', 9952, '2026-06-01');
+       INSERT INTO public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category) VALUES
+       ${names.map((name) => `('${docId(name)}', 'tender', '${tid}', '${keyOf(name)}', 'ВОР ${name}.xlsx', 'vor')`).join(', ')};
+       INSERT INTO osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions, parsed_at) VALUES
+       ${names.filter((name) => priors[name]).map((name) => `('${docId(name)}', '${tid}', '${priors[name][0]}', '${priors[name][1]}',
+         '${priors[name][1] === 'ok' ? JSON.stringify(positions) : '[]'}'::jsonb, '${AT}')`).join(', ')}`)
+    const result = { materials: positions, works: [], structure: [], conditions: [] }
+    const behavior = Object.fromEntries(names.map((name) => [keyOf(name), { result }]))
+    const started = q('SELECT now()')
+    const { job } = service({ maxFilesPerRun: 100 }, behavior)
+    assert.deepEqual(await job.runOnce(), { ok: 5, failed: 0, retry: 0, kept: 0, due: 5 })
+    for (const name of names) {
+      const [version, status, same, fresh] = q(`SELECT source_version, status, parsed_at = '${AT}'::timestamptz, parsed_at >= '${started}'::timestamptz
+        FROM osp_private.bid_vor_files WHERE s3_document_id = '${docId(name)}'`).split('|')
+      const kept = name === 'three' || name === 'four'
+      assert.deepEqual([version, status, same, fresh], [BID_PARSER_VERSION, 'ok', kept ? 't' : 'f', kept ? 'f' : 't'], name)
+    }
+  })
+
+  it('состав позиций при перечитывании разошёлся: разбор и версия bid:4 остаются, stale:projection', async () => {
+    seed(['b'])
+    const positions = [{ kind: 'material', key: 'material|бетон|м3', unitKey: 'м3', volume: 10 }]
+    q(`UPDATE osp_private.bid_vor_files SET source_version = 'bid:4', positions = '${JSON.stringify(positions)}'::jsonb`)
+    const result = { materials: [{ ...positions[0], volume: 11 }], works: [], structure: [], conditions: ['Новое условие'] }
+    const { job } = service({}, { [keyOf('b')]: { result } })
+    assert.deepEqual(await job.runOnce(), { ok: 0, failed: 0, retry: 0, kept: 1, due: 1 })
+    const row = JSON.parse(q(`SELECT row_to_json(f) FROM osp_private.bid_vor_files f WHERE s3_document_id = '${doc(FILES.b)}'`))
+    assert.deepEqual([row.source_version, row.status, row.error], ['bid:4', 'ok', 'stale:projection'])
+    assert.deepEqual([row.positions, row.conditions], [positions, []])
+  })
+
   it('две миграции по очереди: старый ok закрыт, архив наследует происхождение, проверка ключей не отключается', () => {
     seed(['b'])
     const t = tender(FILES.b)
@@ -365,11 +453,30 @@ describe('Очередь разбора ВОР кабинета: порядок 
 
 })
 
-it('в структуру уходит только допустимый уровень раздела и открытые поля', { skip: !fs.existsSync(path.join(SERVER, 'node_modules', 'pg')) }, async () => {
+it('в структуру уходят уровень раздела и поля показа работ и материалов; цена и прочие поля — нигде', { skip: !fs.existsSync(path.join(SERVER, 'node_modules', 'pg')) }, async () => {
   const { positionsPayload } = await import(path.join(SERVER, 'src/lib/bidPositions.js'))
-  const { structure } = positionsPayload({ structure: [0, 1, -1, 8, 1.1, null, 2].map((sectionLevel, i) => ({
-    type: i === 6 ? 'work' : 'section', sectionLevel, price: 10, note: 'private', factor: 9,
-  })) })
-  assert.deepEqual(structure.map((s) => s.sectionLevel), [0, 1, undefined, undefined, undefined, undefined, undefined])
-  assert.ok(structure.every((s) => !('price' in s || 'note' in s || 'factor' in s)))
+  const hidden = { price: 10, total: 20, contractorNote: 'private', raw: { volume: 1 } }
+  const shown = { factor: 1.05, workType: 'Основные', note: 'первая\nвторая' }
+  const levels = [0, 1, -1, 8, 1.1, null]
+  const { structure, conditions } = positionsPayload({
+    structure: [
+      ...levels.map((sectionLevel) => ({ type: 'section', sectionLevel, ...hidden, ...shown })),
+      { type: 'work', sectionLevel: 2, ...hidden, ...shown },
+      { type: 'material', ...hidden, ...shown },
+      { type: 'material', ...hidden, factor: undefined, workType: '', note: '' },
+    ],
+    conditions: ['ГУ 5 %'],
+    notes: { title: 'Примечания', items: ['Уборка мусора'] },
+  })
+  const sections = structure.slice(0, levels.length)
+  assert.deepEqual(sections.map((s) => s.sectionLevel), [0, 1, undefined, undefined, undefined, undefined])
+  assert.ok(sections.every((s) => !('factor' in s || 'workType' in s || 'note' in s)), 'у раздела полей показа нет')
+  const [work, material, empty] = structure.slice(levels.length)
+  for (const row of [work, material]) assert.deepEqual([row.factor, row.workType, row.note], [1.05, 'Основные', 'первая\nвторая'], row.type)
+  assert.equal('sectionLevel' in work, false)
+  assert.ok(!('factor' in empty || 'workType' in empty || 'note' in empty), 'пустые не передаются')
+  const open = new Set(['type', 'num', 'code', 'name', 'unit', 'volume', 'sectionLevel', 'factor', 'workType', 'note'])
+  assert.deepEqual(structure.flatMap(Object.keys).filter((key) => !open.has(key)), [])
+  assert.deepEqual(conditions, ['ГУ 5 %', '!!!!!! Примечания', 'Уборка мусора'])
+  assert.deepEqual(positionsPayload({ conditions: ['ГУ 5 %'] }).conditions, ['ГУ 5 %'])
 })
