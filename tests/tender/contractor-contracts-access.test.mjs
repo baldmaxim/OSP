@@ -32,6 +32,8 @@ describe('Раздел «Договоры»: доступ и чтение', { sk
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()) })
+    // Загруженные модули видны в performance, а его буфер по умолчанию — 250 записей: стенд грузит почти столько же без раздела.
+    await page.addInitScript(() => performance.setResourceTimingBufferSize(10000))
     if (init) await page.addInitScript(init)
     await page.goto(`${stand.url.replace('index.html', 'cabinet.html')}?latency=0${query}`)
     return { page, errors, close: () => context.close().catch(() => {}) }
@@ -44,7 +46,8 @@ describe('Раздел «Договоры»: доступ и чтение', { sk
   const menuLabels = (page) => menu(page).locator('.nav-label').allTextContents()
   const current = (page) => menu(page).locator('a[aria-current="page"] .nav-label').allTextContents()
   const heading = (page) => page.getByRole('heading', { name: 'Договоры', exact: true })
-  const tenders = (page) => page.locator('table.tenders-registry')
+  // Реестр договоров оформлен теми же стилями, что список тендеров, — отличает его класс раздела.
+  const tenders = (page) => page.locator('table.tenders-registry:not(.ccn-grid)')
   // Запросы раздела: таблицы договоров и функции ПСДЦ.
   const sectionRequests = (page) => page.evaluate(() => window.__supabaseStats.requests.map((r) => r.table)
     .filter((t) => t === 'contracts' || t === 'contract_counterparties' || t.startsWith('rpc:psdc_')))

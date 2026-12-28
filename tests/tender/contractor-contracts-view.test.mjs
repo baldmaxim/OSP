@@ -1,0 +1,516 @@
+// Экраны раздела «Договоры» кабинета подрядчика в браузере: реестр, договор (шапка, ПДЦ, «Документы») и смета по объекту на
+// придуманных договорах стенда (tests/tender/ui/cabinet-contracts-seed.js), 390 px и ведомость в 5000 строк.
+// Доступ к разделу и чтение с памятью — contractor-contracts-access.test.mjs; вкладки материалов, заявок и актов — свои тесты.
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import JSZip from 'jszip'
+import { chromium } from 'playwright'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
+
+const launch = browserLaunchOptions()
+const WAIT = 120000
+const RPC = ['psdc_get', 'psdc_get_rows', 'psdc_compare'].map((name) => `rpc:${name}`)
+
+// Текст экрана без неразрывных пробелов и мягких переносов — так суммы сравниваются строкой.
+const plain = (text) => String(text).replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim()
+
+// Дополнения стенда (window.__contractsExtra) для своих случаев.
+const contract = (id, over) => ({ id, record_type: 'dp', parent_contract_id: null, root_contract_id: null, status: 'completed', display_id: 150,
+  counterparty_id: 'cp-alpha', contract_date: '2026-01-10', object_id: 'co-2', ...over })
+
+function bigExtra(count) {
+  const rows = []
+  for (let i = 0; i < count; i += 1) {
+    const s = Math.floor(i / 50)
+    if (i % 50 === 0) rows.push({ kind: 'section', id: `bs-${s}`, number: String(s + 1), name: `Раздел ${s + 1}`, parent: null })
+    rows.push({ kind: 'work', id: `bw-${i}`, number: `${s + 1}.${(i % 50) + 1}`, name: `Работа номер ${i + 1}`, unit: 'м2', volume: '10',
+      matPrice: 100, workPrice: 50, parent: `bs-${s}`, material: `Материал ${i % 200}` })
+  }
+  return { contracts: [contract('c-big', { contract_number: 'ДП-150', work_name: 'Большая смета', psdc_applied_id: 'p-big' })],
+    psdc: { 'p-big': { vat: '22', included: true, rows } } }
+}
+
+describe('Раздел «Договоры»: экраны', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // place — продолжение адреса раздела («&contract=c-mono»); extra — свои договоры; init — подмена стенда до загрузки.
+  async function open(place = '', { extra = null, init = null, viewport = { width: 1500, height: 950 } } = {}) {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
+    await markTourSeen(context)
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|Договоры:/.test(m.text())) errors.push(m.text()) })
+    if (extra) await page.addInitScript((value) => { window.__contractsExtra = value }, extra)
+    if (init) await page.addInitScript(init)
+    await page.goto(`${stand.url.replace('index.html', 'cabinet.html')}?latency=0&preview=1&route=${encodeURIComponent(`/contractor?tab=contracts${place}`)}`)
+    await page.locator('.ccn-registry[data-status], .ccn-screen, .ccn-unavailable').first().waitFor({ timeout: WAIT })
+    return {
+      page,
+      // Раздел только читает: ни одной записи, из функций базы — три чтения ПСДЦ, хранилище — только выдача ссылок.
+      async done() {
+        const { requests, actions } = await page.evaluate(() => ({
+          requests: window.__supabaseStats.requests.map((r) => ({ table: r.table, op: r.op })),
+          actions: (window.__fakeS3Actions || []).map((a) => a.action),
+        }))
+        assert.deepEqual(requests.filter((r) => !['select', 'rpc'].includes(r.op)), [], 'записи на сервер')
+        assert.deepEqual(requests.filter((r) => r.op === 'rpc' && !RPC.includes(r.table)), [], 'лишние функции базы')
+        assert.deepEqual(actions.filter((a) => a === 'upload' || a === 'delete'), [], 'запись в хранилище')
+        assert.deepEqual(errors, [])
+        await context.close()
+      },
+    }
+  }
+
+  const registryRows = (page) => page.locator('.ccn-grid tbody tr[data-contract]')
+  const rowIds = (page) => registryRows(page).evaluateAll((list) => list.map((el) => el.dataset.contract))
+  const row = (page, id) => page.locator(`.ccn-grid tbody tr[data-contract="${id}"]`)
+  const objectRow = (page, id) => page.locator(`.ccn-grid tbody tr.ccn-object[data-object="${id}"]`)
+  const text = async (locator) => plain(await locator.innerText())
+  const has = async (locator, part) => assert.ok((await text(locator)).includes(part), `нет «${part}» в «${await text(locator)}»`)
+  const hasNot = async (locator, part) => assert.ok(!(await text(locator)).includes(part), `лишнее «${part}» в «${await text(locator)}»`)
+  const table = (page) => page.locator('.vor-grid')
+  const positions = (page) => page.locator('.vor-grid tbody tr.vor-pos td.vor-c-name').allInnerTexts().then((list) => list.map(plain))
+  const foot = (page) => page.locator('.vor-grid tfoot tr').allInnerTexts().then((list) => list.map(plain))
+  const sectionRow = (page, name) => page.locator('.vor-grid tbody tr.bid-kp-section', { hasText: name })
+  const head = (page) => page.locator('.tsc-head')
+  const screenTab = (page, key) => page.locator(`#tsc-tab-${key}`)
+  const block = (page, id) => page.locator(`[data-block="${id}"]`)
+  const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+
+  async function download(page, click) {
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: WAIT }), click()])
+    return { name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path()) }
+  }
+
+  // Акт предъявляется действиями хранилища: экраны актов — отдельный пакет. ПДЦ договора к этому времени прочитана.
+  const present = (page, contractId, volumes, files = []) => page.evaluate(async ({ root, contractId, volumes, files }) => {
+    const load = (file) => import(`/@fs${root}/src/${file}`)
+    const [store, model, pdc, preview] = await Promise.all(['pages/contractor-contracts/model/store.js',
+      'pages/contractor-contracts/model/contracts.js', 'pages/contractor-contracts/model/pdc.js', 'services/cabinetPreview.js'].map(load))
+    const box = preview.cabinetSandbox()
+    const found = box.contractsData.get(store.CONTRACTS_KEY).value.find((c) => c.id === contractId)
+    const parts = found.refs.filter((ref) => ref.psdcId).map((ref) => pdc.buildPart(ref, box.contractsData.get(`pdc:${ref.psdcId}`).value))
+    const number = store.createAct(contractId)
+    for (const [rowId, value] of Object.entries(volumes)) store.setActQty(contractId, number, rowId, value)
+    store.addActFiles(contractId, number, files.map(([name, body]) => new File([body], name)))
+    const act = box.contracts[contractId].acts.find((a) => a.number === number)
+    store.presentAct(contractId, number, model.derive(found, parts, box.contracts[contractId]).actLines(act))
+  }, { root: REPO.replace(/\\/g, '/').replace(/^(?!\/)/, '/'), contractId, volumes, files })
+
+  // ── Реестр ────────────────────────────────────────────────────────────────
+
+  it('реестр: договоры по объектам с ценами, режимом НДС, статусом и «ПДЦ неполная»; ПДЦ не читает', async () => {
+    const { page, done } = await open()
+    await row(page, 'c-mono').waitFor({ timeout: WAIT })
+    // Новые заявки, «в работе», удалённые и договоры другой организации не показываются.
+    assert.deepEqual((await rowIds(page)).sort(), ['c-bare', 'c-facade', 'c-mono', 'c-roof', 'c-sign'])
+    for (const part of ['№ ДП-101', 'от 16.02.2026 · ДС: 3', 'ДС № 3 на подписании', '2 122 214,11 с НДС', 'Заключён']) await has(row(page, 'c-mono'), part)
+    await hasNot(row(page, 'c-mono'), 'неполная')
+    for (const part of ['5 640 000,00 без НДС', 'ПДЦ неполная: ДС № 1']) await has(row(page, 'c-facade'), part)
+    for (const part of ['282 500,00 без НДС', 'ПДЦ неполная: ДС № 1', 'Приостановлен']) await has(row(page, 'c-roof'), part)
+    for (const part of ['1 050 000,00 с НДС, ставка НДС не указана', 'На подписании']) await has(row(page, 'c-sign'), part)
+    for (const part of ['Без номера', 'без даты', '500 000,00 сумма договора, ПДЦ не загружена']) await has(row(page, 'c-bare'), part)
+    // Объект с разными режимами НДС — итог без НДС; у объекта с неизвестной ставкой суммы нет.
+    for (const part of ['ЖК «Лесной квартал»', '7 379 519,76 без НДС', 'ПДЦ неполная: № ДП-102', '2 договора']) await has(objectRow(page, 'co-1'), part)
+    await has(objectRow(page, 'co-2'), 'ставка НДС не указана')
+    await has(objectRow(page, ''), 'Объект не указан')
+    assert.equal(await objectRow(page, '').getByRole('link').count(), 0)
+    await done()
+  })
+
+  it('реестр: вкладки, поиск, сортировка по цене, свёрнутый объект', async () => {
+    const { page, done } = await open()
+    await row(page, 'c-mono').waitFor({ timeout: WAIT })
+    const search = page.getByRole('searchbox', { name: /Поиск по номеру договора/ })
+    await search.fill('кровл')
+    assert.deepEqual(await rowIds(page), ['c-roof'])
+    await has(page.locator('.cab-shown'), 'Показано 1 из 5')
+    await search.fill('образцовая')
+    assert.deepEqual(await rowIds(page), ['c-mono', 'c-facade'])
+    await search.fill('такого нет')
+    await has(page.locator('.ccn-grid tbody'), 'По запросу ничего не найдено.')
+    await search.fill('')
+    const price = page.getByRole('button', { name: /Цена по ПДЦ/ })
+    await price.click()
+    assert.deepEqual(await rowIds(page), ['c-roof', 'c-sign', 'c-bare', 'c-mono', 'c-facade'])
+    await price.click()
+    assert.deepEqual(await rowIds(page), ['c-facade', 'c-mono', 'c-sign', 'c-roof', 'c-bare'])
+    const fold = objectRow(page, 'co-1').getByRole('button')
+    await fold.click()
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    assert.equal(await row(page, 'c-mono').count(), 0)
+    // Поиск показывает найденное и в свёрнутом объекте.
+    await search.fill('монолит')
+    assert.deepEqual(await rowIds(page), ['c-mono'])
+    await page.getByRole('tab', { name: /Завершённые/ }).click()
+    await search.fill('')
+    await has(page.locator('.ccn-grid tbody'), 'Завершённых договоров нет.')
+    await done()
+  })
+
+  it('реестр: разные валюты общим итогом не складываются; чтение — с ходом и «Повторить»', async () => {
+    const extra = { contracts: [contract('c-usd', { contract_number: 'ДП-160', currency: 'USD', work_name: 'Поставка в валюте', psdc_applied_id: 'p-usd' })],
+      psdc: { 'p-usd': { vat: '22', included: true, rows: [{ kind: 'work', id: 'u-1', number: '1', name: 'Монтаж', unit: 'шт', volume: '1', matPrice: 0, workPrice: 100 }] } } }
+    const { page, done } = await open('', { extra, init: () => { window.__fakeErrors = { contracts: { message: 'сбой стенда' } } } })
+    const alert = page.getByRole('alert')
+    await alert.waitFor({ timeout: WAIT })
+    await has(alert, 'Не удалось загрузить договоры: сбой стенда')
+    await page.evaluate(() => { window.__fakeErrors = {} })
+    await alert.getByRole('button', { name: 'Повторить' }).click()
+    await row(page, 'c-usd').waitFor({ timeout: WAIT })
+    await has(row(page, 'c-usd'), '100,00 $')
+    await has(objectRow(page, 'co-2'), 'Договоры в разных валютах')
+    await hasNot(page.locator('.ccn-grid thead'), '₽')
+    await objectRow(page, 'co-2').getByRole('link', { name: /Смета по объекту/ }).click()
+    await table(page).waitFor({ timeout: WAIT })
+    await has(head(page), 'Цена по ПДЦ Договоры в разных валютах')
+    await done()
+  })
+
+  // ── Адрес ─────────────────────────────────────────────────────────────────
+
+  it('прямая ссылка и обновление страницы открывают тот же экран; переходы между договором, сметой и реестром', async () => {
+    const { page, done } = await open('&contract=c-mono&view=docs')
+    await block(page, 'docs-contract').waitFor({ timeout: WAIT })
+    assert.equal(await screenTab(page, 'docs').getAttribute('aria-selected'), 'true')
+    await page.reload()
+    await block(page, 'docs-contract').waitFor({ timeout: WAIT })
+    assert.equal(await screenTab(page, 'docs').getAttribute('aria-selected'), 'true')
+    await page.getByRole('link', { name: 'Смета по объекту' }).click()
+    await page.locator('.vor-grid tr.bid-kp-doc').first().waitFor({ timeout: WAIT })
+    await page.locator('.vor-grid tr.bid-kp-doc', { hasText: 'ДП-102' }).getByRole('link', { name: 'К договору' }).click()
+    await has(head(page), '№ ДП-102')
+    await head(page).getByRole('link', { name: 'Договоры' }).click()
+    await row(page, 'c-mono').waitFor({ timeout: WAIT })
+    await row(page, 'c-roof').getByRole('link', { name: /Перейти к договору/ }).click()
+    await has(head(page), '№ ДП-103')
+    await done()
+    const sections = await open('&object=co-1&view=sections')
+    await table(sections.page).waitFor({ timeout: WAIT })
+    assert.equal(await screenTab(sections.page, 'sections').getAttribute('aria-selected'), 'true')
+    await sections.done()
+  })
+
+  it('чужой, скрытый и неизвестный договор — «Договор недоступен», но только после чтения договоров', async () => {
+    for (const id of ['c-beta', 'c-new', 'c-deleted', 'нет-такого']) {
+      const { page, done } = await open(`&contract=${id}`)
+      const gone = page.locator('.ccn-unavailable')
+      await gone.waitFor({ timeout: WAIT })
+      await has(gone, 'Договор недоступен')
+      await gone.getByRole('link', { name: 'К списку договоров' }).click()
+      await row(page, 'c-mono').waitFor({ timeout: WAIT })
+      await done()
+    }
+    const held = await open('&contract=нет-такого', {
+      init: () => {
+        const wait = new Promise((resolve) => { window.__release = resolve })
+        window.__fakeHold = ({ table }) => (table === 'contracts' ? { wait } : null)
+      },
+    })
+    await held.page.getByText('Загружаем договоры…').waitFor({ timeout: WAIT })
+    assert.equal(await held.page.locator('.ccn-unavailable').count(), 0)
+    await held.page.evaluate(() => window.__release())
+    await held.page.locator('.ccn-unavailable').waitFor({ timeout: WAIT })
+    await held.done()
+    const object = await open('&object=нет-такого')
+    await has(object.page.locator('.ccn-unavailable'), 'Смета по объекту недоступна')
+    await object.done()
+  })
+
+  // ── Договор и ПДЦ ─────────────────────────────────────────────────────────
+
+  it('договор: шапка, дополнительные соглашения по номерам, вложенные разделы входят в итог один раз', async () => {
+    const extra = { contracts: ['10', '9'].map((number) => ({ id: `c-bare-ds${number}`, record_type: 'ds_vor', parent_contract_id: 'c-bare', root_contract_id: 'c-bare',
+      status: 'completed', display_id: 170 + Number(number), counterparty_id: 'cp-alpha', contract_number: number, contract_date: '2026-02-01' })) }
+    const { page, done } = await open('&contract=c-mono', { extra })
+    await table(page).waitFor({ timeout: WAIT })
+    for (const part of ['№ ДП-101', 'Заключён', 'ЖК «Лесной квартал»', 'Монолитные работы, корпус 1', 'от 16.02.2026, ДС № 1, ДС № 2, ДС № 3',
+      '01.03.2026 – 31.12.2026', 'Цена по ПДЦ 2 122 214,11 ₽ с НДС', 'Предъявлено 0 %', 'Инженерова Анна Петровна +7 900 000-00-01',
+      'ДС № 3 на подписании — в суммы не входит.']) await has(head(page), part)
+    await hasNot(head(page), 'ПДЦ неполная')
+    for (const [key, part] of [['pdc', '6 позиций'], ['materials', '4, из них ДМ 1'], ['requests', 'заявок нет'], ['acts', 'актов нет'], ['docs', '2 файла']]) {
+      await has(screenTab(page, key), part)
+    }
+    await has(sectionRow(page, 'Фундаменты и стены'), '1 730 850,00')
+    await has(sectionRow(page, 'Фундаментная плита'), '1 590 850,00')
+    await has(sectionRow(page, 'Стены подвала'), '260 500,00')
+    await has(sectionRow(page, 'Дополнительные работы'), '130 864,11')
+    const lines = await foot(page)
+    assert.ok(lines[0].startsWith('ИТОГО с НДС 2 122 214,11'), lines[0])
+    assert.ok(lines[1].startsWith('Без НДС; НДС 22 % — '), lines[1])
+    await done()
+    const bare = await open('&contract=c-bare', { extra })
+    await head(bare.page).waitFor({ timeout: WAIT })
+    for (const part of ['Без номера', 'без даты, ДС № 9, ДС № 10', 'Сумма договора 500 000,00 ₽']) await has(head(bare.page), part)
+    for (const key of ['materials', 'requests', 'acts']) assert.equal(await screenTab(bare.page, key).isDisabled(), true, key)
+    await has(bare.page.locator('.tsc-panel'), 'ПДЦ по договору ещё не загружена.')
+    await bare.done()
+  })
+
+  it('договор: режим НДС в заголовках и итогах; «ПДЦ неполная» в шапке', async () => {
+    const cases = [
+      ['c-facade', 'без НДС', ['ИТОГО без НДС 5 640 000,00', 'Всего с НДС 22 %, в том числе НДС 1 240 800,00 6 880 800,00']],
+      ['c-roof', 'без НДС', ['ИТОГО без НДС 282 500,00']],
+      ['c-sign', 'с НДС', ['ИТОГО с НДС 1 050 000,00', 'Без НДС; НДС: ставка не указана —']],
+    ]
+    for (const [id, mode, expected] of cases) {
+      const { page, done } = await open(`&contract=${id}`)
+      await table(page).waitFor({ timeout: WAIT })
+      await has(page.locator('.vor-grid thead'), `Цена за единицу ${mode}, ₽`)
+      await has(page.locator('.vor-grid thead'), `Общая стоимость ${mode}, ₽`)
+      const lines = await foot(page)
+      assert.equal(lines.length, expected.length, `${id}: ${lines.join(' / ')}`)
+      expected.forEach((start, i) => assert.ok(lines[i].startsWith(start), `${id}: ${lines[i]}`))
+      if (id === 'c-facade') await has(head(page), 'ПДЦ неполная: ДС № 1 изменило цену, ПДЦ ещё не обновлена.')
+      await done()
+    }
+  })
+
+  it('ПДЦ: уровни, части состава, поиск и «Изменено ДС»', async () => {
+    const { page, done } = await open('&contract=c-mono')
+    await table(page).waitFor({ timeout: WAIT })
+    const level = (name) => page.getByRole('tab', { name, exact: true }).click()
+    await level('Разделы')
+    assert.deepEqual(await positions(page), [])
+    await level('С материалами')
+    await has(table(page), 'Бетон В25 W6')
+    await level('Позиции')
+    await hasNot(table(page), 'Бетон В25 W6')
+    assert.equal((await positions(page)).length, 6)
+    const filter = page.locator('label.bid-chip', { hasText: 'Изменено ДС' })
+    await has(filter, '2')
+    await filter.click()
+    assert.deepEqual(await positions(page), ['Устройство фундаментной плиты ДС № 1', 'Устройство перемычек ДС № 1'])
+    await filter.click()
+    const search = page.getByRole('searchbox', { name: 'Работа, материал, №' })
+    await search.fill('приямк')
+    await page.waitForFunction(() => document.querySelectorAll('.vor-grid tbody tr.vor-pos').length === 1)
+    // Поиск находит позицию и по материалу — и тогда показывает его строку.
+    await search.fill('арматура')
+    await page.locator('.vor-grid tbody', { hasText: 'Арматура А500С' }).waitFor()
+    assert.deepEqual(await positions(page), ['Армирование плиты', 'Арматура А500С d12'])
+    await search.fill('такого нет')
+    await page.getByText('Нет позиций по запросу').waitFor()
+    await search.fill('')
+    await page.getByText('ДС № 2, дополнительные работы', { exact: true }).first().click()
+    await page.waitForFunction(() => document.querySelectorAll('.vor-grid tbody tr.vor-pos').length === 1)
+    assert.ok((await foot(page))[0].startsWith('ИТОГО с НДС 130 864,11'))
+    const file = await download(page, () => page.getByRole('button', { name: 'Скачать ПДЦ' }).click())
+    assert.match(file.name, /\.xlsx$/)
+    const book = await JSZip.loadAsync(file.bytes)
+    const cells = (await Promise.all(Object.keys(book.files).filter((name) => name.endsWith('.xml')).map((name) => book.file(name).async('string')))).join('')
+    assert.ok(cells.includes('Устройство приямка'), 'выбранная часть в файле')
+    assert.ok(!cells.includes('Армирование плиты'), 'невыбранной части в файле нет')
+    await done()
+  })
+
+  it('договор: шапка видна до ПДЦ; ошибка ПДЦ не мешает «Документам», «Повторить» читает заново', async () => {
+    const { page, done } = await open()
+    await row(page, 'c-mono').waitFor({ timeout: WAIT })
+    await page.evaluate(() => {
+      const real = window.__fakeRpc.psdc_get_rows
+      window.__held = []
+      window.__fakeRpc.psdc_get_rows = (args) => (window.__rowsOk ? real(args) : new Promise((resolve) => window.__held.push(resolve)))
+    })
+    await row(page, 'c-mono').getByRole('link', { name: /Перейти к договору/ }).click()
+    await page.getByText('Загружаем ПДЦ…').waitFor({ timeout: WAIT })
+    await has(head(page), 'Цена по ПДЦ 2 122 214,11 ₽ с НДС')
+    await has(screenTab(page, 'pdc'), 'загружается…')
+    await page.evaluate(() => window.__held.splice(0).forEach((resolve) => resolve({ data: null, error: { message: 'сбой стенда' } })))
+    const alert = page.getByRole('alert')
+    await alert.waitFor({ timeout: WAIT })
+    await has(alert, 'Не удалось загрузить ПДЦ: сбой стенда')
+    await screenTab(page, 'docs').click()
+    await has(block(page, 'docs-contract'), 'Договор подряда ДП-101.pdf')
+    await screenTab(page, 'pdc').click()
+    await page.evaluate(() => { window.__rowsOk = true })
+    await alert.getByRole('button', { name: 'Повторить' }).click()
+    await table(page).waitFor({ timeout: WAIT })
+    assert.equal((await positions(page)).length, 6)
+    await done()
+  })
+
+  // ── Документы ─────────────────────────────────────────────────────────────
+
+  it('«Документы»: блоки договора и ДС без шаблона согласования, файл и архив скачиваются; ошибка списка и «Повторить»', async () => {
+    const { page, done } = await open('&contract=c-mono&view=docs', { init: () => { window.__fakeErrors = { s3_documents: { message: 'сбой стенда' } } } })
+    const alert = page.getByRole('alert')
+    await alert.waitFor({ timeout: WAIT })
+    await has(alert, 'Не удалось загрузить список файлов: сбой стенда')
+    await has(screenTab(page, 'docs'), 'не загрузились')
+    await has(block(page, 'docs-acts'), 'в предъявленных актах файлов нет')
+    await screenTab(page, 'pdc').click()
+    await table(page).waitFor({ timeout: WAIT })
+    await present(page, 'c-mono', { 'd1-m-1': '1' }, [['Скан.pdf', 'скан']])
+    await screenTab(page, 'docs').click()
+    await has(block(page, 'docs-acts'), 'Акт № 1 — Скан.pdf')
+    // Файл акта есть, а списка файлов портала нет — архив был бы неполным, кнопки нет.
+    assert.equal(await page.getByRole('button', { name: 'Скачать все документы' }).count(), 0)
+    await page.evaluate(() => { window.__fakeErrors = {} })
+    await alert.getByRole('button', { name: 'Повторить' }).click()
+    await block(page, 'docs-contract').waitFor({ timeout: WAIT })
+    await hasNot(page.locator('.ctp-blocks'), 'Шаблон для согласования')
+    await has(block(page, 'docs-ds-c-mono-ds1'), 'ДС № 1 к ДП-101.pdf')
+    for (const id of ['docs-ds-c-mono-ds2', 'docs-ds-c-mono-ds3']) await has(block(page, id), 'файлов нет')
+    const one = await download(page, () => block(page, 'docs-contract').getByRole('button', { name: /Скачать/ }).click())
+    assert.equal(one.name, 'Договор подряда ДП-101.pdf')
+    assert.equal(one.bytes.toString(), '%PDF-1.4 doc-mono-1')
+    const all = page.getByRole('button', { name: 'Скачать все документы' })
+    const archive = await download(page, () => all.click())
+    assert.equal(archive.name, 'Документы — договор № ДП-101.zip')
+    const zip = await JSZip.loadAsync(archive.bytes)
+    assert.deepEqual(Object.values(zip.files).filter((f) => !f.dir).map((f) => f.name).sort(),
+      ['Акты КС/Акт № 1 — Скан.pdf', 'ДС № 1/ДС № 1 к ДП-101.pdf', 'Договор/Договор подряда ДП-101.pdf'])
+    await has(page.locator('.ctp-zip-status'), 'Архив скачан: 3 файла')
+    await page.evaluate(() => { delete window.__fakeFiles['contracts/c-mono-ds1/doc-mono-ds1'] })
+    await download(page, () => all.click())
+    await has(page.locator('.ctp-zip-status'), 'Архив неполный: не скачано 1 из 3')
+    await done()
+  })
+
+  it('предъявленный акт: «Предъявлено», файлы в «Документах», работы выполнены — договор в «Завершённых»', async () => {
+    const { page, done } = await open('&contract=c-facade')
+    await table(page).waitFor({ timeout: WAIT })
+    await present(page, 'c-facade', { 'f-1': '900', 'f-2': '900', 'f-3': '1' }, [['Скан КС-2.pdf', 'скан акта']])
+    await head(page).getByText('100 %').waitFor({ timeout: WAIT })
+    await has(head(page), 'Работы выполнены')
+    await has(screenTab(page, 'acts'), '1 предъявлено')
+    await has(screenTab(page, 'docs'), '2 файла')
+    await screenTab(page, 'docs').click()
+    await has(block(page, 'docs-acts'), 'Акт № 1 — Скан КС-2.pdf')
+    const scan = await download(page, () => block(page, 'docs-acts').getByRole('button', { name: /Скачать/ }).click())
+    assert.equal(scan.bytes.toString(), 'скан акта')
+    await head(page).getByRole('link', { name: 'Договоры' }).click()
+    await page.getByRole('tab', { name: /Завершённые/ }).click()
+    assert.deepEqual(await rowIds(page), ['c-facade'])
+    for (const part of ['Работы выполнены', '100 %', '5 640 000,00']) await has(row(page, 'c-facade'), part)
+    await page.getByRole('tab', { name: /Действующие/ }).click()
+    assert.ok(!(await rowIds(page)).includes('c-facade'))
+    await done()
+  })
+
+  // ── Смета по объекту ──────────────────────────────────────────────────────
+
+  it('смета по объекту: итоги в разных режимах НДС, отбор и поиск, две вкладки, выгрузка', async () => {
+    const { page, done } = await open('&object=co-1')
+    const docs = page.locator('.vor-grid tbody tr.bid-kp-doc')
+    await docs.first().waitFor({ timeout: WAIT })
+    for (const part of ['Смета по объекту', 'ЖК «Лесной квартал»', 'Договоров 2', 'Цена по ПДЦ 7 379 519,76 ₽ без НДС', 'Остаток 7 379 519,76 ₽',
+      'Материалы СУ-10 765 000,00 ₽', '№ ДП-102, ПДЦ неполная: ДС № 1 изменило цену']) await has(head(page), part)
+    await hasNot(head(page), 'неполный')
+    await has(docs.nth(0), '№ ДП-101. Монолитные работы, корпус 1 · цены с НДС')
+    await has(docs.nth(1), '· цены без НДС')
+    const lines = await foot(page)
+    assert.ok(lines[0].startsWith('ИТОГО без НДС') && lines[0].includes('7 379 519,76'), lines[0])
+    assert.ok(lines[1].startsWith('Всего с НДС 22 %, в том числе НДС 1 623 494,35') && lines[1].includes('9 003 014,11'), lines[1])
+    const search = page.getByRole('searchbox', { name: 'Работа, №, договор' })
+    await search.fill('приямк')
+    await page.waitForFunction(() => document.querySelectorAll('.vor-grid tbody tr.vor-pos').length === 1)
+    await search.fill('')
+    await page.locator('label.bid-chip', { hasText: 'Завершённые' }).click()
+    await page.getByText('Нет позиций по запросу').waitFor()
+    await page.locator('label.bid-chip', { hasText: 'Завершённые' }).click()
+    await screenTab(page, 'sections').click()
+    await sectionRow(page, 'Фасад').waitFor({ timeout: WAIT })
+    assert.equal(await docs.count(), 0)
+    await has(sectionRow(page, 'Фундаментная плита'), '1 590 850,00')
+    await has(sectionRow(page, 'Фасад'), '5 640 000,00')
+    await sectionRow(page, 'Фасад').getByRole('button').click()
+    await has(page.locator('.vor-grid tbody tr.vor-pos').first(), 'ДП-102 без НДС')
+    const file = await download(page, () => page.getByRole('button', { name: 'Скачать смету' }).click())
+    assert.match(file.name, /\.xlsx$/)
+    await done()
+  })
+
+  it('смета по объекту: пока договор не загружен, итог неполный, смету не скачать; после «Повторить» — полный', async () => {
+    const { page, done } = await open()
+    await objectRow(page, 'co-1').waitFor({ timeout: WAIT })
+    await page.evaluate(() => {
+      const real = window.__fakeRpc.psdc_get_rows
+      window.__held = []
+      window.__fakeRpc.psdc_get_rows = (args) => (args.p_psdc_id === 'p-facade' && !window.__rowsOk
+        ? new Promise((resolve) => window.__held.push(resolve))
+        : real(args))
+    })
+    await objectRow(page, 'co-1').getByRole('link', { name: /Смета по объекту/ }).click()
+    await table(page).waitFor({ timeout: WAIT })
+    const save = page.getByRole('button', { name: 'Скачать смету' })
+    await has(head(page), 'Итог неполный. Загружаются договоры: № ДП-102.')
+    assert.equal(await save.isDisabled(), true)
+    await page.evaluate(() => window.__held.splice(0).forEach((resolve) => resolve({ data: null, error: { message: 'сбой стенда' } })))
+    const alert = page.getByRole('alert')
+    await alert.waitFor({ timeout: WAIT })
+    await has(alert, 'Итог неполный. Не загрузилась ПДЦ договоров: № ДП-102.')
+    await has(head(page), 'Цена по ПДЦ (итог неполный) 2 122 214,11 ₽')
+    await has(page.locator('.bid-vs-wrap'), 'Все договоры · итог неполный')
+    await has(page.locator('.bid-vs-wrap'), 'не загрузился')
+    assert.equal(await save.isDisabled(), true)
+    await page.evaluate(() => { window.__rowsOk = true })
+    await alert.getByRole('button', { name: 'Повторить' }).click()
+    await page.locator('.vor-grid tbody tr.bid-kp-doc', { hasText: 'ДП-102' }).waitFor({ timeout: WAIT })
+    await has(head(page), 'Цена по ПДЦ 7 379 519,76 ₽ без НДС')
+    await hasNot(head(page), 'Итог неполный')
+    assert.equal(await save.isDisabled(), false)
+    await done()
+  })
+
+  // ── Телефон и большая ведомость ───────────────────────────────────────────
+
+  it('390 px: страница не прокручивается вбок, таблицы — карточками', async () => {
+    const viewport = { width: 390, height: 844 }
+    const places = [
+      ['', '.ccn-grid tbody tr[data-contract]'],
+      ['&contract=c-mono', '.vor-phone'],
+      ['&contract=c-mono&view=docs', '[data-block="docs-contract"]'],
+      ['&object=co-1', '.vor-phone'],
+      ['&object=co-1&view=sections', '.vor-phone'],
+    ]
+    for (const [place, ready] of places) {
+      const { page, done } = await open(place, { viewport })
+      await page.locator(ready).first().waitFor({ timeout: WAIT })
+      assert.ok(await sideways(page) <= 0, `${place || 'реестр'}: вбок ${await sideways(page)} px`)
+      assert.equal(await page.locator('.vor-grid').count(), 0, place)
+      if (!place) assert.equal(await page.locator('.ccn-grid thead').isVisible(), false, 'заголовки таблицы на телефоне')
+      await done()
+    }
+  })
+
+  // Замер на стенде без задержки сети: открытие ~0,25 с, прокрутка и смена уровня ~0,1 с, знак поиска ~40 мс; пороги — с запасом
+  // на загруженную машину.
+  it('5000 строк: строки отрисованы окном, открытие, прокрутка, поиск и смена уровня без задержек', async () => {
+    const { page, done } = await open('', { extra: bigExtra(5000) })
+    const link = page.getByRole('link', { name: /Перейти к договору № ?ДП-150/ })
+    await link.waitFor({ timeout: WAIT })
+    const shown = (part) => page.locator('.vor-grid td', { hasText: part }).first().waitFor({ timeout: WAIT })
+    const timed = async (name, limit, act, ready) => {
+      const started = Date.now()
+      await act()
+      await ready()
+      assert.ok(Date.now() - started < limit, `${name}: ${Date.now() - started} мс, порог ${limit}`)
+    }
+    await timed('открытие договора', 4000, () => link.click(), () => shown('Работа номер 1'))
+    assert.ok(await page.locator('.vor-grid tbody tr').count() < 100, 'в разметке только окно строк')
+    await timed('прокрутка в конец', 1500, () => page.locator('.vor-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight }), () => shown('Работа номер 5000'))
+    const search = page.getByRole('searchbox', { name: 'Работа, материал, №' })
+    await search.click()
+    for (const ch of 'номер 4999') await timed(`набор «${ch}»`, 1000, () => page.keyboard.type(ch), async () => {})
+    await timed('результат поиска', 3000, async () => {}, () => page.waitForFunction(() => document.querySelectorAll('.vor-grid tbody tr.vor-pos').length === 1))
+    await timed('сброс поиска', 2000, () => search.fill(''), () => shown('Работа номер 1'))
+    await timed('«С материалами»', 2000, () => page.getByRole('tab', { name: 'С материалами' }).click(), () => shown('Материал 0'))
+    await timed('«Разделы»', 2000, () => page.getByRole('tab', { name: 'Разделы' }).click(),
+      () => page.waitForFunction(() => !document.querySelector('.vor-grid tr.vor-pos')))
+    await done()
+  })
+})
