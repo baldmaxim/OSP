@@ -106,7 +106,7 @@ describe('Доска заявок на ДС в базе: место карточ
   const assertChecks = (file_, expectOk) => {
     const out = lines(db.exec(read(file_)))
     const name = path.basename(file_)
-    assert.ok(out.length >= 7 && out.every((l) => /^(OK|FAIL) /.test(l)), `${name}:\n${out.join('\n')}`)
+    assert.ok(out.length === 8 && out.every((l) => /^(OK|FAIL) /.test(l)), `${name}:\n${out.join('\n')}`)
     if (expectOk) assert.ok(out.every((l) => l.startsWith('OK ')), `${name}:\n${out.join('\n')}`)
     else assert.ok(out.some((l) => l.startsWith('FAIL ')), `${name}:\n${out.join('\n')}`)
   }
@@ -138,7 +138,7 @@ SET LOCAL application_name = 'osp:internal';
 ${read(YANDEX)}
 ${read(YANDEX_CHECK)}
 COMMIT;`))
-    assert.ok(out.length >= 7 && out.every((l) => l.startsWith('OK ')), out.join('\n'))
+    assert.ok(out.length === 8 && out.every((l) => l.startsWith('OK ')), out.join('\n'))
     db.applyFile(SUPABASE)
     assertChecks(PROD_CHECK, true)
     assertChecks(YANDEX_CHECK, true)
@@ -288,6 +288,36 @@ COMMIT;`))
     assert.deepEqual(row('r'), before_)
     assert.equal(json(`SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.dc_requests'::regclass AND tgname = 'dc_requests_board_order'`).length, 1)
     assertChecks(YANDEX_CHECK, true)
+  })
+
+  // Объект с нужным именем — ещё не нужная схема: обе проверки называют то, что не так.
+  it('чужая схема под теми же именами — FAIL: пустое или слабое ограничение, функция без search_path, чужая функция триггера', () => {
+    const constraint = (check) => `ALTER TABLE public.dc_requests DROP CONSTRAINT dc_requests_board_order_check;
+      ALTER TABLE public.dc_requests ADD CONSTRAINT dc_requests_board_order_check CHECK (${check});`
+    const samples = [
+      ['CHECK (true)', constraint('true'), /^FAIL ограничение/],
+      ['без одной колонки', constraint('abs(board_order_stage) < 1e12 AND abs(board_order_sto) < 1e12'), /^FAIL ограничение/],
+      ['другая граница', constraint('abs(board_order_stage) < 1e15 AND abs(board_order_sto) < 1e15 AND abs(board_order_oks) < 1e15'), /^FAIL ограничение/],
+      ['условие обойдено через OR', constraint('abs(board_order_stage) < 1e12 AND abs(board_order_sto) < 1e12 AND abs(board_order_oks) < 1e12 OR true'), /^FAIL ограничение/],
+      ['без search_path', 'ALTER FUNCTION public.dc_requests_board_order() RESET search_path;', /^FAIL функция триггера — с search_path/],
+      ['триггер зовёт другую функцию', `CREATE FUNCTION public.dc_requests_other() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+        DROP TRIGGER dc_requests_board_order ON public.dc_requests;
+        CREATE TRIGGER dc_requests_board_order BEFORE UPDATE OF status, sto_status, submission_check ON public.dc_requests
+          FOR EACH ROW EXECUTE FUNCTION public.dc_requests_other();`, /^FAIL триггер dc_requests_board_order на месте/],
+    ]
+    for (const [what, breakage, expected] of samples) {
+      db.exec(breakage)
+      for (const check of [PROD_CHECK, YANDEX_CHECK]) {
+        const failed = lines(db.exec(read(check))).filter((l) => l.startsWith('FAIL '))
+        assert.equal(failed.length, 1, `${what}, ${path.basename(check)}: ${failed.join(' | ')}`)
+        assert.match(failed[0], expected, `${what}, ${path.basename(check)}`)
+      }
+      // Повторное применение миграции возвращает всё на место.
+      db.applyFile(SUPABASE)
+      assertChecks(PROD_CHECK, true)
+      assertChecks(YANDEX_CHECK, true)
+    }
+    db.exec('DROP FUNCTION public.dc_requests_other();')
   })
 
   it('откат: триггера и функции нет, колонки, данные и ограничение на месте; повторное применение возвращает', () => {
