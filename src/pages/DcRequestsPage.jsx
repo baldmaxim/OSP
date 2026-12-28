@@ -62,8 +62,8 @@ import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResiz
 import { openFolder } from '../components/FolderOpen'
 import { DEADLINE_FILTERS, matchesDeadline } from '../utils/docCheckHelpers'
 import {
-  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, KEYS, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys, canMoveIn,
-  canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, wherePrevious, writeStored, writeWithin,
+  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys, canMoveIn,
+  canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, wherePrevious, writeStored, writeWithin, WRITE_TIMEOUT_MS,
 } from './dc-requests-board'
 import { canOpenFolders, isFolderPath } from '../utils/folderOpen'
 import '../components/ContractRegistry.css'
@@ -115,8 +115,6 @@ const EMPTY_FORM = {
 
 // Сколько контрагентов показывать в выпадающем поиске за раз (список большой — 1000+).
 const CP_SEARCH_LIMIT = 50
-// Перенос без места: пишется только статус, наверх колонки карточку поставит база.
-const NO_PLACE = { value: null, shifts: [] }
 
 // Вторая строка пункта в выборе контрагента: ИНН слева, руководитель справа — тем же серым (одноимённые «ООО Мастер»).
 function CpSearchMeta({ inn, head, former }) {
@@ -1047,8 +1045,9 @@ function DcRequestsPage() {
     setFilterSubResps([])
     setFilterDeadline('')
     setSearchQuery('')
-    setActiveTab('all')
-    setBoardDeleted(false)
+    // Вкладка статуса — реестра: на доске выключаются только её «Удалённые».
+    if (isBoard) setBoardDeleted(false)
+    else setActiveTab('all')
     // Только на это открытие: заявки контрагента могут быть все завершены; сохранённый выбор не меняется.
     setHideDone(false)
     setSearchParams(prev => {
@@ -1056,7 +1055,7 @@ function DcRequestsPage() {
       next.delete('counterparty')
       return next
     }, { replace: true })
-  }, [counterpartyParam, setSearchParams])
+  }, [counterpartyParam, setSearchParams, isBoard])
 
   // Закрытие попапа статуса по клику вне его.
   useEffect(() => {
@@ -1619,6 +1618,27 @@ function DcRequestsPage() {
     })
   }
 
+  // Не записалось не из-за самого заключения: окно с набранным остаётся, а прежние значения берутся из перечитанной строки —
+  // повторное сохранение уже осознанное. Заявку за это время увели со сверки — перевода нет, сохраняется только результат.
+  const keepVerdict = async (id, message) => {
+    alert(message)
+    const reread = fetchRequests().then(() => {
+      const row = requestsRef.current.find(r => r.id === id)
+      if (!row) return
+      setVerdictModal((prev) => {
+        if (prev?.requestId !== id) return prev
+        const gone = prev.nextStatus && (row.status !== 'contract_check' || !!row.deleted_at)
+        return {
+          ...prev,
+          seen: { status: row.status ?? null, check_status: row.check_status ?? null, checked_at: row.checked_at ?? null },
+          ...(gone ? { nextStatus: null, board: null } : {}),
+        }
+      })
+    })
+    // Кнопки окна ждут перечитывания, но не дольше предела записи.
+    await Promise.race([reread, new Promise(resolve => setTimeout(resolve, WRITE_TIMEOUT_MS))])
+  }
+
   // Сохранение результата проверки. Исход обязателен: без него запись не имеет
   // смысла, а заявка не должна уходить со стадии сверки.
   const handleSaveVerdict = async () => {
@@ -1655,13 +1675,12 @@ function DcRequestsPage() {
         }
         const ordered = !!nextStatus && hasOrderColumns(requestsRef.current)
         const { data, error } = await send(wherePrevious(db.from('dc_requests').update(full).eq('id', req.id), {
-          check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status, deleted_at: null } : {}),
+          check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status } : {}), deleted_at: null,
         }).select(ordered ? 'id, board_order_stage' : 'id'))
         if (error) throw error
         if (!data?.length) {
           done()
-          setVerdictModal(null)
-          changedByOther()
+          await keepVerdict(req.id, 'Заявку уже изменил другой сотрудник, данные обновлены. Ваше заключение осталось в окне: проверьте и сохраните ещё раз.')
           return
         }
         patchRow(req.id, {
@@ -1688,8 +1707,7 @@ function DcRequestsPage() {
       } catch (err) {
         done()
         if (err?.timeout) {
-          setVerdictModal(null)
-          noAnswer()
+          await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.')
           return
         }
         // PGRST204 / «column … in the schema cache» — в базе нет колонок результата
@@ -1757,16 +1775,18 @@ function DcRequestsPage() {
     if (!drop) return NO_PLACE
     const target = BOARD_SETS[key]
     const rows = requestsRef.current.filter(r => !r.deleted_at && r.id !== req.id && target.valueOf(r) === drop.column)
-    return placeFor(target, rows, drop.beforeId, requestsRef.current.find(r => r.id === req.id))
+    const place = placeFor(target, rows, drop.beforeId, requestsRef.current.find(r => r.id === req.id))
+    // Статус соседа — каким он был при расчёте: пока пишутся сдвиги, его могли сменить, и место в новой колонке уже поставила база.
+    const seenOf = id => rows.find(r => r.id === id)[target.field] ?? null
+    return { value: place.value, shifts: place.shifts.map(shift => ({ ...shift, seen: seenOf(shift.id) })) }
   }
   // Соседей раздвигаем первыми, сверху вниз; каждого — пока он всё ещё в этой колонке (ушёл — не ошибка).
   const writeShifts = async (key, shifts) => {
     const target = BOARD_SETS[key]
     for (const shift of shifts) {
-      const row = requestsRef.current.find(r => r.id === shift.id)
       const { data, error } = await boardWrite(wherePrevious(
         db.from('dc_requests').update({ [target.order]: shift.value }).eq('id', shift.id),
-        { [target.field]: row?.[target.field] ?? null, deleted_at: null },
+        { [target.field]: shift.seen, deleted_at: null },
       ).select('id'))
       if (error) throw error
       if (data?.length) patchRow(shift.id, { [target.order]: shift.value })
@@ -1799,7 +1819,12 @@ function DcRequestsPage() {
     const key = setKey
     const target = BOARD_SETS[key]
     const id = shown.id
-    if (!requestsRef.current.some(r => r.id === id) || pendingRef.current.has(`${key}:${id}`)) return
+    if (!requestsRef.current.some(r => r.id === id)) return
+    // Смена этого же статуса из окна или реестра ещё не получила ответа.
+    if (pendingRef.current.has(`${key}:${id}`)) {
+      alert('Предыдущая смена статуса ещё сохраняется')
+      return
+    }
     const drop = beforeId !== undefined && canPlaceIn(key, who) ? { column, beforeId } : null
     const moved = target.valueOf({ [target.field]: seen }) !== column
     if (!moved && !drop) return
@@ -1821,8 +1846,13 @@ function DcRequestsPage() {
     if (pendingRef.current.has(mark)) return null
     pendingRef.current.add(mark)
     setPendingStatus(new Set(pendingRef.current))
+    // Второй вызов (finally после записи в «Историю») не снимает отметку следующей смены того же поля.
+    let held = true
     return () => {
-      if (pendingRef.current.delete(mark)) setPendingStatus(new Set(pendingRef.current))
+      if (!held) return
+      held = false
+      pendingRef.current.delete(mark)
+      setPendingStatus(new Set(pendingRef.current))
     }
   }
   const statusBusy = (key, id) => pendingStatus.has(`${key}:${id}`) || (moving?.id === id && moving.key === key)
@@ -2381,9 +2411,11 @@ function DcRequestsPage() {
   const submissionEnabled = hasSubmissionColumns(requests)
   // Ответственный за статус ОКС и фильтр по нему — когда есть и его колонки (миграция 20261117).
   const subRespEnabled = submissionEnabled && hasSubmissionRespColumns(requests)
-  // Фильтры из заголовков таблицы на доске не действуют: там их не видно (ответственный ОКС — виден при колонках «Статус ОКС»).
-  const subRespFilterOn = subRespEnabled && filterSubResps.length > 0 && (!isBoard || setKey === 'oks')
-  const subCheckFilterOn = submissionEnabled && filterSubChecks.length > 0 && !isBoard
+  // Фильтры «Статуса ОКС» действуют там, где их видно: в заголовках таблицы — в реестре и, на компьютере, в «Удалённых» доски
+  // (на телефоне там карточки без них). Ответственный ОКС виден ещё на доске при колонках «Статус ОКС».
+  const tableFiltersShown = !isBoard || (isDeletedTab && !isPhone)
+  const subRespFilterOn = subRespEnabled && filterSubResps.length > 0 && (tableFiltersShown || (!isDeletedTab && setKey === 'oks'))
+  const subCheckFilterOn = submissionEnabled && filterSubChecks.length > 0 && tableFiltersShown
   // Примечание — когда есть колонка (миграция 20261230). Сотруднику, привязанному к объектам, не показывается: это
   // внутренние заметки, как примечание юриста в реестре договоров (hideNotes в ContractsPage). Пишут те, кто правит
   // раздел, и «Отдел по удорожанию»: он рассматривает заявки, а права правки раздела у него нет.
@@ -2747,8 +2779,6 @@ function DcRequestsPage() {
     XLSX.writeFile(wb, `Заявки_на_ДС_${today}.xlsx`)
   }
 
-  // task 370: единый рендер чипа документа — используется и в «рабочих»,
-  // и в «итоговых» документах.
   const renderFolderPath = (req) => (
     pathEdit?.id === req.id ? (
       <div className="dcr-folder-path is-edit">
@@ -2826,6 +2856,8 @@ function DcRequestsPage() {
     ) : null
   )
 
+  // task 370: единый рендер чипа документа — используется и в «рабочих»,
+  // и в «итоговых» документах.
   const renderDocChip = (doc) => (
     <DcRequestDocChip
       key={doc.id}
@@ -3403,7 +3435,7 @@ function DcRequestsPage() {
       {canEditDc && externalLink && (
         <button type="button" className="dc-mode-toggle dcb-icon-btn" onClick={openLinkEditor} title="Изменить ссылку" aria-label="Изменить ссылку"><IconEdit size={14} /></button>
       )}
-      <button type="button" className="dc-mode-toggle" onClick={handleExportExcel} title="Выгрузить показанные заявки в Excel"><IconFileSpreadsheet size={15} />Excel</button>
+      <button type="button" className="dc-mode-toggle" onClick={handleExportExcel} title="Выгрузить заявки по фильтрам в Excel"><IconFileSpreadsheet size={15} />Excel</button>
       <button
         type="button" className={`dc-mode-toggle dc-mode-toggle--deleted${isDeletedTab ? ' is-active' : ''}`} aria-pressed={isDeletedTab}
         onClick={() => setBoardDeleted(!isDeletedTab)}
@@ -3428,7 +3460,7 @@ function DcRequestsPage() {
       ) : !requestsLoaded ? <div className="loading">Загрузка...</div> : (
         <DcBoard
           key={setKey} set={boardSet} requests={boardRowsRef.current} hideClosed={hideDone && setKey === 'stage'} canMove={boardCanMove}
-          canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} hasMenu waiting={!!moving} tracks={sets}
+          canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} waiting={!!moving} tracks={sets}
           titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} onOpen={setDetailId} {...boardProps}
         />
       )}
@@ -3463,7 +3495,8 @@ function DcRequestsPage() {
         cardId={req.id}
         title={titleOf(req)}
         sub={[`№ ${req.requestNo}`, req.objects?.name || 'объект не указан', `создана ${formatShortDate(req.created_at)}${req.created_by_name ? `, ${req.created_by_name}` : ''}`].join(' · ')}
-        covered={!!(showModal || verdictModal || historyFor || docUpload || previewDoc || deadlinePopover)}
+        layer={[showModal && 'form', verdictModal && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview'].filter(Boolean).join()}
+        popover={!!deadlinePopover}
         onEdit={canEditDc ? () => handleEdit(req) : null}
         onHistory={() => openHistory(req)}
         onClose={() => setDetailId(null)}

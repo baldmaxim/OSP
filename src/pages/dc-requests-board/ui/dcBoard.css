@@ -36,6 +36,13 @@
 .main-content > .doc-check-page.is-board + .dc-requests-page { display: contents; }
 .doc-check-page + .dc-requests-page.is-under-board { padding: 0.5rem 0.625rem 1rem; }
 
+/* «Удалённые» на компьютере: шапка доски и таблица делят окно, прокручивается только таблица — как в реестре (DcRequestsPage.css). */
+@media (min-width: 769px) {
+  .main-content:has(> .doc-check-page:not(.is-board) + .dc-requests-page.is-under-board) { display: flex; flex-direction: column; overflow: hidden; }
+  .main-content > .doc-check-page:not(.is-board) { flex: none; }
+  .main-content > .doc-check-page:not(.is-board) + .dc-requests-page.is-under-board { flex: 0 1 auto; min-height: 0; }
+}
+
 /* ── Окно заявки ── */
 .doc-check-page.dcb-window-host { padding: 0; }
 .doc-check-page .dcb-window.modal { width: min(66rem, calc(100vw - 2rem)); height: auto; max-height: calc(100vh - 2rem); outline: none; }

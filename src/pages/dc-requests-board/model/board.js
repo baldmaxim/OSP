@@ -73,7 +73,8 @@ const manualList = (set, rows) => [...rows].sort(COLUMN_SORTS.manual.compare(set
 
 // Место в базе — строго между этими числами (ограничение dc_requests_board_order_check).
 export const ORDER_LIMIT = 1e12
-const NO_PLACE = () => ({ value: null, shifts: [] })
+// Места не посылать: перенос пишет только статус, наверх колонки карточку поставит база.
+export const NO_PLACE = Object.freeze({ value: null, shifts: Object.freeze([]) })
 
 // Место карточки own перед beforeId (null — бросили в конец). rows — вся колонка (вместе со скрытыми фильтром и непоказанными) без самой
 // карточки. → { value, shifts }. value = null — места не посылать: колонка пуста (поставит база) или соседки в ней уже нет. shifts —
@@ -81,7 +82,7 @@ const NO_PLACE = () => ({ value: null, shifts: [] })
 export function placeFor(set, rows, beforeId, own) {
   const list = manualList(set, rows)
   const at = beforeId === null ? list.length : list.findIndex(r => r.id === beforeId)
-  if (!list.length || at < 0) return NO_PLACE()
+  if (!list.length || at < 0) return NO_PLACE
   const high = at > 0 ? orderOf(set, list[at - 1]) : ORDER_LIMIT
   const low = at < list.length ? orderOf(set, list[at]) : -ORDER_LIMIT
   // Прежнее место карточки не годится: база не отличит его от «места нет» и поставит карточку наверх.

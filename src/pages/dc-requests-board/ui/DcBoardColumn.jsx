@@ -23,7 +23,7 @@ function SortButton({ column, sort, canPlace, onSort }) {
 
 // Колонка доски. list — все её карточки по порядку, limit — сколько показать (закрывающие колонки — по CLOSED_PAGE).
 function DcBoardColumn({
-  col, setKey, sort, list, limit, isOver, slotBefore, liftedId, canAdd, titleOf, responsibleOf, filesOf, canMove, canPlace, hasMenu, tracks,
+  col, setKey, sort, list, limit, isOver, slotBefore, liftedId, canAdd, titleOf, responsibleOf, filesOf, canMove, canPlace, tracks,
   onSort, onMore, onOpen, onMenu, onAdd,
 }) {
   const cards = list.slice(0, limit)
@@ -42,17 +42,20 @@ function DcBoardColumn({
         </div>
       </header>
       <div className="dc-column-body">
-        {cards.map(req => (
-          <Fragment key={req.id}>
-            {slotBefore === req.id && slot}
-            <div className="dc-card-wrap" data-card={req.id} hidden={req.id === liftedId}>
-              <DcBoardCard
-                req={req} setKey={setKey} title={titleOf(req)} responsible={responsibleOf(req)} filesCount={filesOf(req)}
-                canMove={canMove} hasMenu={hasMenu} tracks={tracks} onOpen={onOpen} onMenu={onMenu}
-              />
-            </div>
-          </Fragment>
-        ))}
+        {cards.map((req) => {
+          const person = responsibleOf(req)
+          return (
+            <Fragment key={req.id}>
+              {slotBefore === req.id && slot}
+              <div className="dc-card-wrap" data-card={req.id} hidden={req.id === liftedId}>
+                <DcBoardCard
+                  req={req} setKey={setKey} title={titleOf(req)} respKey={person.key} respName={person.name} filesCount={filesOf(req)}
+                  canMove={canMove} tracks={tracks} onOpen={onOpen} onMenu={onMenu}
+                />
+              </div>
+            </Fragment>
+          )
+        })}
         {slotBefore === SLOT_AT_END && slot}
         {list.every(r => r.id === liftedId) && !slotBefore && <p className="dc-column-empty">Пусто</p>}
         {rest > 0 && (

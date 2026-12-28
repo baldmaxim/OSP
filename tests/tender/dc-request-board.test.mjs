@@ -30,6 +30,37 @@ const holdWrites = page => page.evaluate(() => {
   window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { wait: gate } : {})
 })
 const release = page => page.evaluate(() => { window.__fakeHold = null; window.__release() })
+const OTHER = 'Заявку уже изменил другой сотрудник, данные обновлены'
+const KEPT = `${OTHER}. Ваше заключение осталось в окне: проверьте и сохраните ещё раз.`
+// Правка «чужими руками»: в базе стенда, мимо страницы.
+const patchDb = (page, id, patch) => page.evaluate(([rid, p]) => {
+  Object.assign(window.__fakeDb.dc_requests.find(r => r.id === rid), p)
+  window.__fakeTouch('dc_requests')
+}, [id, patch])
+// Уйти из раздела и вернуться: страница перечитывает заявки, данные стенда живут.
+async function revisit(page) {
+  await page.evaluate(() => window.__navigate('/tasks'))
+  await page.locator('.dcb-board').waitFor({ state: 'detached' })
+  await page.evaluate(() => window.__navigate('/dc-requests'))
+  await page.locator('.dcb-board .dc-card').first().waitFor()
+}
+// Что перерисовалось: у карточки и у кнопки порядка колонки новые обработчики после каждой отрисовки, свойства узла меняются.
+const markRender = page => page.evaluate(() => {
+  const props = el => el[Object.keys(el).find(k => k.startsWith('__reactProps$'))]
+  window.__marks = [...document.querySelectorAll('.dcb-board .dc-card')].map(el => ['card', el.dataset.id, props(el)])
+    .concat([...document.querySelectorAll('.dcb-board > .dc-column')].map(el => ['column', el.dataset.status, props(el.querySelector('.dc-sort-btn'))]))
+})
+const redrawn = page => page.evaluate(() => {
+  const props = el => el[Object.keys(el).find(k => k.startsWith('__reactProps$'))]
+  const before = new Map(window.__marks.map(([kind, id, value]) => [`${kind}:${id}`, value]))
+  return {
+    cards: [...document.querySelectorAll('.dcb-board .dc-card')].filter(el => before.get(`card:${el.dataset.id}`) !== props(el)).map(el => el.dataset.id),
+    columns: [...document.querySelectorAll('.dcb-board > .dc-column')]
+      .filter(el => before.get(`column:${el.dataset.status}`) !== props(el.querySelector('.dc-sort-btn'))).map(el => el.dataset.status),
+  }
+})
+const focusedCard = page => page.evaluate(() => document.activeElement.closest('.dc-card')?.dataset.id
+  ?? (document.activeElement.classList.contains('dcb-board') ? 'board' : document.activeElement.tagName))
 
 // Нажать на карточку и донести до места. at — доля высоты цели: 0.25 — перед ней, 0.75 — после. Заглушка сдвигает карточки, пока
 // мышь едет, — как человек, наводимся повторно.
@@ -240,7 +271,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       await saveVerdict(page)
       await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
       const list = await writes(page)
-      assert.deepEqual(list[0].filters, [['eq', 'id', 'd1'], ['eq', 'check_status', 'not_checked'], ['is', 'checked_at', null]])
+      assert.deepEqual(list[0].filters, [['eq', 'id', 'd1'], ['eq', 'check_status', 'not_checked'], ['is', 'checked_at', null], ['is', 'deleted_at', null]])
       assert.deepEqual(Object.keys(list[0].patch).sort(), ['check_result_notes', 'check_status', 'checked_at', 'checked_by_name', 'updated_at'])
       noEqNull(list)
       assert.ok((await row(page, 'd1')).checked_at)
@@ -355,20 +386,90 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   }
 
-  it('окно «Результат проверки» открыто, а заявку изменил коллега: ничего не пишется', async () => {
+  const notes = page => page.locator('#dcr-verdict-notes')
+  const saveButton = page => page.locator('.dcr-verdict-modal .btn-primary')
+  const typeVerdict = async (page) => {
+    await page.locator('.dcr-verdict-modal .dcr-verdict-option').nth(1).click()
+    await notes(page).fill('Расхождения в приложении 2')
+  }
+
+  it('«Результат проверки» и правка коллеги: окно с набранным остаётся, второе сохранение проходит по свежей строке', async () => {
     await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
       await drag(page, 'd1', card(page, 'm2'))
       await page.locator('.dcr-verdict-modal').waitFor()
-      await page.evaluate(() => {
-        Object.assign(window.__fakeDb.dc_requests.find(r => r.id === 'd1'), { check_status: 'not_matches', checked_at: new Date().toISOString() })
-        window.__fakeTouch('dc_requests')
-      })
-      await saveVerdict(page)
+      await typeVerdict(page)
+      await patchDb(page, 'd1', { check_status: 'not_matches', checked_at: new Date().toISOString() })
+      await saveButton(page).click()
+      await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+      await settle(page)
+      assert.deepEqual(dialogs, [KEPT])
+      assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
+      assert.deepEqual([(await row(page, 'd1')).status, (await row(page, 'd1')).check_status], ['contract_check', 'not_matches'])
+      assert.deepEqual(await history(page, 'd1'), [])
+      assert.deepEqual(await ids(page, 'contract_check'), ['d1'], 'карточка на месте')
+      await saveButton(page).click()
       await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
       await settle(page)
-      assert.deepEqual(dialogs, [STALE])
       const saved = await row(page, 'd1')
-      assert.deepEqual([saved.status, saved.check_status], ['contract_check', 'not_matches'])
+      assert.deepEqual([saved.status, saved.check_status, saved.check_result_notes], ['in_work', 'matches_with_remarks', 'Расхождения в приложении 2'])
+      assert.deepEqual(await ids(page, 'in_work'), ['d3', 'd1', 'm2', 'm1'], 'место броска тоже')
+      assert.deepEqual((await writes(page)).at(-1).filters.slice(1, 3).map(f => f.slice(0, 2)), [['eq', 'check_status'], ['eq', 'checked_at']])
+      assert.deepEqual(dialogs, [KEPT])
+    })
+  })
+
+  it('«Результат проверки» и молчащий сервер: окно с набранным остаётся, повторное сохранение проходит', async () => {
+    await run(`${FULL}&dcMany=2`, { clock: true }, async ({ page, dialogs }) => {
+      await drag(page, 'd1', card(page, 'm2'))
+      await page.locator('.dcr-verdict-modal').waitFor()
+      await typeVerdict(page)
+      await holdWrites(page)
+      await saveButton(page).click()
+      await page.locator('.dcb-board.is-waiting').waitFor()
+      await page.clock.fastForward(21000)
+      await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+      assert.deepEqual(dialogs, ['Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.'])
+      assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
+      assert.deepEqual(await ids(page, 'contract_check'), ['d1'])
+      await page.evaluate(() => { window.__fakeHold = null })
+      await saveButton(page).click()
+      await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
+      assert.equal((await row(page, 'd1')).status, 'in_work')
+    })
+  })
+
+  it('заявку увели с этапа сверки, пока окно открыто: перевода нет, сохраняется только результат', async () => {
+    await run(`${FULL}&dcMany=2`, {}, async ({ page }) => {
+      await drag(page, 'd1', card(page, 'm2'))
+      await page.locator('.dcr-verdict-modal').waitFor()
+      await typeVerdict(page)
+      await patchDb(page, 'd1', { status: 'completed' })
+      await saveButton(page).click()
+      await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+      assert.equal(await saveButton(page).innerText(), 'Сохранить')
+      assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
+      await clearWrites(page)
+      await saveButton(page).click()
+      await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
+      const [write] = await writes(page)
+      assert.equal(write.patch.status, undefined)
+      assert.equal(write.patch.board_order_stage, undefined)
+      const saved = await row(page, 'd1')
+      assert.deepEqual([saved.status, saved.check_status], ['completed', 'matches_with_remarks'])
+    })
+  })
+
+  it('заявку удалили, пока окно открыто: результат не записывается, набранное видно, сохранить нельзя', async () => {
+    await run(FULL, {}, async ({ page, dialogs }) => {
+      await openWindow(page, 'd1')
+      await win(page).getByRole('button', { name: '+ Итог проверки' }).click()
+      await typeVerdict(page)
+      await patchDb(page, 'd1', { deleted_at: new Date().toISOString() })
+      await saveButton(page).click()
+      await saveButton(page).waitFor({ state: 'detached' })
+      assert.deepEqual(dialogs, [KEPT])
+      assert.equal((await row(page, 'd1')).check_status, 'not_checked')
+      assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
       assert.deepEqual(await history(page, 'd1'), [])
     })
   })
@@ -489,12 +590,13 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       await win(page).locator('select[aria-label="Этап"]:not(:disabled)').waitFor()
       const list = await writes(page)
       assert.deepEqual(list.map(w => Object.keys(w.patch).sort()), [['status', 'updated_at'], ['sto_status', 'updated_at']])
+      // Из поля суммы Escape окно не закрывает, с закрытого списка — закрывает.
+      await win(page).locator('.dca-input').first().focus()
       await page.keyboard.press('Escape')
-      // Escape в выпадающем списке отменяет ввод, а не закрывает окно: сначала увести фокус.
-      if (await win(page).count()) {
-        await win(page).locator('h3').click()
-        await page.keyboard.press('Escape')
-      }
+      await page.waitForTimeout(100)
+      assert.equal(await win(page).count(), 1)
+      await win(page).locator('select[aria-label="Этап"]').focus()
+      await page.keyboard.press('Escape')
       await win(page).waitFor({ state: 'detached' })
       assert.equal(await page.evaluate(() => document.activeElement.closest('.dc-card')?.dataset.id), 'm2')
       assert.equal(await column(page, 'completed').locator('.dc-card[data-id="m2"]').count(), 1)
@@ -626,13 +728,38 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   })
 
-  it('800 заявок: доска открывается и карточка переносится', async () => {
+  it('800 заявок: доска открывается и карточка переносится; перерисовываются только задетые колонки и сама карточка', async () => {
     await run(`${FULL}&dcMany=800`, {}, async ({ page }) => {
       assert.equal(await shownCount(page, 'in_work'), 801)
       const list = await ids(page, 'in_work')
-      await drag(page, list[2], card(page, list[0]))
+      const touched = (seen, allowed) => assert.deepEqual(seen.filter(c => !allowed.includes(c)), [])
+      await markRender(page)
+      await drag(page, list[2], card(page, 'd2'), { hold: async () => {
+        const seen = await redrawn(page)
+        assert.deepEqual(seen.cards, [], 'пока несут карточку, остальные не перерисовываются')
+        touched(seen.columns, ['in_work', 'check_result'])
+        await holdWrites(page)
+        await markRender(page)
+      } })
+      await page.locator('.dcb-board.is-waiting').waitFor()
+      let seen = await redrawn(page)
+      assert.deepEqual(seen.cards, [list[2]], 'начало переноса')
+      touched(seen.columns, ['in_work', 'check_result'])
+      await markRender(page)
+      await release(page)
       await settle(page)
-      assert.equal((await ids(page, 'in_work'))[0], list[2])
+      seen = await redrawn(page)
+      assert.deepEqual(seen.cards, [list[2]], 'конец переноса')
+      touched(seen.columns, ['in_work', 'check_result'])
+      await markRender(page)
+      await column(page, 'check_result').locator('.dc-sort-btn').click()
+      seen = await redrawn(page)
+      assert.deepEqual(seen.columns, ['check_result'])
+      touched(seen.cards, [list[2], 'd2'])
+      const next = await ids(page, 'in_work')
+      await drag(page, next[2], card(page, next[0]))
+      await settle(page)
+      assert.equal((await ids(page, 'in_work'))[0], next[2])
     })
   })
 
@@ -692,6 +819,358 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       await page.clock.fastForward(61000)
       await back()
       await column(page, 'completed').locator('.dc-card[data-id="d3"]').waitFor()
+    })
+  })
+  // ── Соседи при раздвижке, отказы и чужие правки ───────────────────────────
+
+  // m3, m2, m1 — с одним местом: между ними числа нет, соседей выше приходится раздвигать. Порядок: d3, m3, m2, m1.
+  async function tied(page) {
+    for (const id of ['m3', 'm2', 'm1']) await patchDb(page, id, { board_order_stage: 1000 })
+    await revisit(page)
+    assert.deepEqual(await ids(page, 'in_work'), ['d3', 'm3', 'm2', 'm1'])
+  }
+  const own = (id, place, column = 'in_work') => ({
+    patch: { board_order_stage: place }, filters: [['eq', 'id', id], ['eq', 'status', column], ['is', 'deleted_at', null]], select: 'id',
+  })
+
+  it('соседи с тем же местом: сначала их, сверху вниз и с условиями, потом карточка; порядок переживает перечитывание', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page, dialogs }) => {
+      await tied(page)
+      await drag(page, 'd3', card(page, 'm1'))
+      await settle(page)
+      assert.deepEqual(await writes(page), [own('m3', 1003), own('m2', 1002), own('d3', 1001)])
+      assert.deepEqual(await ids(page, 'in_work'), ['m3', 'm2', 'd3', 'm1'])
+      await revisit(page)
+      assert.deepEqual(await ids(page, 'in_work'), ['m3', 'm2', 'd3', 'm1'])
+      assert.deepEqual(dialogs, [])
+    })
+  })
+
+  it('соседа тем временем увёл коллега: его место не пишется, перенос проходит', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page, dialogs }) => {
+      await tied(page)
+      await patchDb(page, 'm2', { status: 'completed' })
+      await drag(page, 'd3', card(page, 'm1'))
+      await settle(page)
+      assert.deepEqual(await writes(page), [own('m3', 1003), own('m2', 1002), own('d3', 1001)])
+      assert.equal((await row(page, 'm2')).board_order_stage, 1000)
+      assert.equal((await row(page, 'd3')).board_order_stage, 1001)
+      assert.deepEqual(dialogs, [])
+    })
+  })
+
+  it('ошибка на соседе: сама карточка не пишется, сообщение, карточка возвращается', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page, dialogs }) => {
+      await tied(page)
+      await page.evaluate(() => {
+        window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { error: { message: 'сбой соседа' } } : {})
+      })
+      await drag(page, 'd3', card(page, 'm1'))
+      await settle(page)
+      assert.deepEqual(await writes(page), [own('m3', 1003)])
+      assert.deepEqual(dialogs, ['Не удалось переместить заявку: сбой соседа'])
+      assert.deepEqual(await ids(page, 'in_work'), ['d3', 'm3', 'm2', 'm1'])
+      assert.equal((await row(page, 'd3')).board_order_stage, null)
+    })
+  })
+
+  it('пока пишется первый сосед, второму сменили этап из окна: место, поставленное базой в новой колонке, не затирается', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page }) => {
+      await tied(page)
+      await page.evaluate(() => {
+        const gate = new Promise((resolve) => { window.__release = resolve })
+        let held = false
+        window.__fakeHold = ({ table, op, patch }) => {
+          if (held || table !== 'dc_requests' || op !== 'update' || patch.board_order_stage === undefined) return {}
+          held = true
+          return { wait: gate }
+        }
+      })
+      await drag(page, 'd3', card(page, 'm1'))
+      await page.locator('.dcb-board.is-waiting').waitFor()
+      await openWindow(page, 'm2')
+      await win(page).locator('select[aria-label="Этап"]').selectOption('completed')
+      await page.waitForFunction(() => window.__fakeDb.dc_requests.find(r => r.id === 'm2').status === 'completed')
+      await win(page).locator('select[aria-label="Этап"]:not(:disabled)').waitFor()
+      const placed = (await row(page, 'm2')).board_order_stage
+      assert.ok(placed > 1e8, String(placed))
+      await release(page)
+      await settle(page)
+      assert.equal((await row(page, 'm2')).board_order_stage, placed)
+      assert.equal((await row(page, 'd3')).board_order_stage, 1001)
+    })
+  })
+
+  for (const [name, setName, extra, field, value, target] of [
+    ['СТО', 'Статус СТО', '', 'sto_status', 'completed', 'in_progress'],
+    ['ОКС', 'Статус ОКС', '&dcSubResp=1&asRole=udorojanie&asUser=ud-2', 'submission_check', 'not_submitted', 'accepted'],
+  ]) {
+    it(`${name}: заявку изменил коллега — сообщение, строка и «История» остаются за ним`, async () => {
+      await run(`${FULL}&dcMany=2${extra}`, {}, async ({ page, dialogs }) => {
+        await setButton(page, setName).click()
+        await patchDb(page, 'm1', { [field]: value })
+        await drag(page, 'm1', column(page, target).locator('.dc-column-body'), { at: 0.8 })
+        await settle(page)
+        await column(page, value).locator('.dc-card[data-id="m1"]').waitFor()
+        assert.deepEqual(dialogs, [OTHER])
+        assert.equal((await row(page, 'm1'))[field], value)
+        assert.deepEqual(await history(page, 'm1'), [])
+        assert.equal((await writes(page)).length, 1)
+      })
+    })
+  }
+
+  it('перенос внутри колонки, а заявку увёл коллега: сообщение, место не пишется', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page, dialogs }) => {
+      await patchDb(page, 'm1', { status: 'completed' })
+      await drag(page, 'm1', card(page, 'm3'))
+      await settle(page)
+      await column(page, 'completed').locator('.dc-card[data-id="m1"]').waitFor()
+      assert.deepEqual(dialogs, [OTHER])
+      const saved = await row(page, 'm1')
+      assert.deepEqual([saved.status, saved.board_order_stage], ['completed', null])
+      assert.deepEqual(await history(page, 'm1'), [])
+    })
+  })
+
+  it('предыдущая смена этого статуса ещё сохраняется: перенос не начинается, о чём сказано', async () => {
+    await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
+      await openWindow(page, 'm2')
+      await holdWrites(page)
+      await win(page).locator('select[aria-label="Этап"]').selectOption('completed')
+      await closeWindow(page)
+      await menuMove(page, 'm2', 'Итог проверки')
+      await page.waitForTimeout(100)
+      assert.deepEqual(dialogs, ['Предыдущая смена статуса ещё сохраняется'])
+      assert.equal((await writes(page)).length, 1)
+      await release(page)
+    })
+  })
+
+  it('две смены одного поля подряд при медленной «Истории»: выбор выключен, пока пишется вторая', async () => {
+    await run(`${FULL}&dcMany=2&dcSubResp=1&asRole=udorojanie&asUser=ud-2`, {}, async ({ page }) => {
+      await openWindow(page, 'm2')
+      for (const [label, first, second] of [['Этап', 'completed', 'in_work'], ['Статус СТО', 'in_progress', 'completed'], ['Статус ОКС', 'incomplete', 'accepted']]) {
+        const select = win(page).locator(`select[aria-label="${label}"]`)
+        await page.evaluate(() => {
+          const audit = new Promise((resolve) => { window.__audit = resolve })
+          const update = new Promise((resolve) => { window.__release = resolve })
+          window.__holdUpdate = false
+          window.__fakeHold = ({ table, op }) => {
+            if (table === 'dc_request_audit_log' && op === 'insert') return { wait: audit }
+            return table === 'dc_requests' && op === 'update' && window.__holdUpdate ? { wait: update } : {}
+          }
+        })
+        await select.selectOption(first)
+        await page.waitForFunction(() => !document.querySelector('.dcb-window select:disabled'))
+        await page.evaluate(() => { window.__holdUpdate = true })
+        await select.selectOption(second)
+        await page.evaluate(() => window.__audit())
+        await page.waitForTimeout(200)
+        assert.equal(await select.isDisabled(), true, label)
+        await release(page)
+        await page.waitForFunction(() => !document.querySelector('.dcb-window select:disabled'))
+      }
+    })
+  })
+
+  // ── Точные поля ответа у СТО и ОКС ────────────────────────────────────────
+
+  const RESP = 'id, submission_check, submission_comment, submission_by_name, submission_at, submission_resp_user_id, submission_resp_name'
+  for (const [mode, extra, order] of [['с колонками места', '&dcOrder=1', ['m1', 'd2']], ['без колонок места', '', ['d2', 'm1']]]) {
+    it(`${mode}: из ответа берутся поля своего набора; место из ответа ставит карточку СТО и ОКС наверх`, async () => {
+      const withPlace = extra !== ''
+      await run(`&dcSto=1&dcSubmission=1&dcSubResp=1${extra}&dcMany=2&asRole=udorojanie&asUser=ud-2`, {}, async ({ page }) => {
+        await patchDb(page, 'd2', { sto_status: 'in_progress' })
+        await revisit(page)
+        await setButton(page, 'Статус СТО').click()
+        await menuMove(page, 'm1', 'В работе')
+        await settle(page)
+        assert.equal((await writes(page)).at(-1).select, withPlace ? 'id, board_order_sto' : 'id')
+        assert.deepEqual(await ids(page, 'in_progress'), order)
+        await setButton(page, 'Статус ОКС').click()
+        await menuMove(page, 'm1', 'Подано заказчику')
+        await settle(page)
+        assert.equal((await writes(page)).at(-1).select, withPlace ? `${RESP}, board_order_oks` : RESP)
+        assert.deepEqual(await ids(page, 'submitted'), order)
+      })
+    })
+  }
+
+  // ── Фокус, клавиатура, другие окна ────────────────────────────────────────
+
+  it('Escape во время переноса: ничего не пишется, карточка на месте', async () => {
+    await run(`${FULL}&dcMany=2`, {}, async ({ page }) => {
+      await drag(page, 'm1', card(page, 'd2'), { drop: false })
+      assert.equal(await page.locator('.dc-card-slot').count(), 1)
+      await page.keyboard.press('Escape')
+      await page.mouse.up()
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('.dc-card-slot, .dc-drag-ghost').count(), 0)
+      assert.deepEqual(await writes(page), [])
+      assert.deepEqual(await ids(page, 'in_work'), ['d3', 'm2', 'm1'])
+      assert.equal(await win(page).count(), 0)
+    })
+  })
+
+  it('после «Переместить» и «Удалить» из меню фокус на карточке, а если её нет — на доске', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page }) => {
+      await menuMove(page, 'm1', 'Итог проверки')
+      await settle(page)
+      assert.equal(await focusedCard(page), 'm1')
+      await page.evaluate(() => { window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { delay: 300, error: { message: 'сбой' } } : {}) })
+      await menuMove(page, 'm2', 'Итог проверки')
+      await settle(page)
+      assert.deepEqual(await ids(page, 'in_work'), ['d3', 'm3', 'm2'])
+      assert.equal(await focusedCard(page), 'm2', 'вернулась после отказа')
+      await page.evaluate(() => { window.__fakeHold = null; window.__confirm = window.confirm; window.confirm = () => false })
+      await menuMove(page, 'm2', 'Удалить')
+      await page.waitForTimeout(100)
+      assert.equal(await focusedCard(page), 'm2', 'удаление отменили')
+      await page.evaluate(() => { window.confirm = window.__confirm })
+      await menuMove(page, 'm2', 'Удалить')
+      await card(page, 'm2').waitFor({ state: 'detached' })
+      await page.waitForTimeout(100)
+      assert.equal(await focusedCard(page), 'board')
+    })
+  })
+
+  it('«История» поверх окна заявки: фокус и клавиши — у неё, после закрытия фокус возвращается', async () => {
+    await run(FULL, {}, async ({ page }) => {
+      const where = () => page.evaluate(() => (document.activeElement.closest('.dcr-history-modal') ? 'history'
+        : document.activeElement.closest('.dcb-window') ? 'window' : document.activeElement.tagName))
+      await openWindow(page, 'd3')
+      const button = win(page).getByRole('button', { name: 'История' })
+      await button.focus()
+      await page.keyboard.press('Enter')
+      await page.locator('.dcr-history-modal').waitFor()
+      await page.waitForTimeout(100)
+      assert.equal(await where(), 'history')
+      for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+        await page.keyboard.press(key)
+        assert.equal(await where(), 'history', key)
+      }
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(100)
+      assert.deepEqual([await win(page).count(), await page.locator('.dcr-history-modal').count()], [1, 1])
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Enter')
+      await page.locator('.dcr-history-modal').waitFor({ state: 'detached' })
+      assert.equal(await win(page).count(), 1, 'окно заявки на месте')
+      assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'История')
+      await page.keyboard.press('Escape')
+      await win(page).waitFor({ state: 'detached' })
+    })
+  })
+
+  // ── «Удалённые», порядок по дате, ссылки ──────────────────────────────────
+
+  const savedView = view => `if (!sessionStorage.getItem('dcRequests:view:v1')) sessionStorage.setItem('dcRequests:view:v1', '${JSON.stringify(view)}')`
+  const openDeleted = async (page) => {
+    if (await page.locator('.dc-filters-btn').count()) await page.locator('.dc-filters-btn').click()
+    await page.getByRole('button', { name: /^Удалённые \(/ }).click()
+    await page.locator('.dc-mode-banner').waitFor()
+    await page.waitForTimeout(150)
+  }
+  const deletedRows = page => page.locator('.dc-requests-page').getByText('ДС-d6').count()
+
+  for (const [filter, view] of [['статусу', { subChecks: ['submitted'] }], ['ответственному', { subResps: ['нет-такого'] }]]) {
+    it(`«Удалённые»: фильтр по ${filter} ОКС из заголовка таблицы действует`, async () => {
+      await run(`${FULL}&dcSubResp=1`, { init: savedView(view) }, async ({ page }) => {
+        assert.equal(await card(page, 'd3').count(), 1, 'на колонках этапа фильтр не виден и не действует')
+        await openDeleted(page)
+        assert.equal(await deletedRows(page), 0)
+      })
+    })
+  }
+
+  it('«Удалённые» на телефоне: фильтров «Статуса ОКС» на экране нет — они не действуют', async () => {
+    const init = `${savedView({ subChecks: ['submitted'], subResps: ['нет-такого'] })}; if (!localStorage.getItem('dcRequests:boardSet')) localStorage.setItem('dcRequests:boardSet', '"oks"')`
+    await run(`${FULL}&dcSubResp=1`, { init, width: 390, height: 844, wait: '.dcb-board' }, async ({ page }) => {
+      await openDeleted(page)
+      assert.equal(await deletedRows(page), 1)
+    })
+  })
+
+  it('«Удалённые»: прокручивается только таблица; подсказка Excel говорит о фильтрах', async () => {
+    await run(`${FULL}&dcMany=40`, { height: 700 }, async ({ page }) => {
+      assert.equal(await page.getByRole('button', { name: 'Excel' }).getAttribute('title'), 'Выгрузить заявки по фильтрам в Excel')
+      await page.evaluate(() => {
+        for (const r of window.__fakeDb.dc_requests) if (r.id.startsWith('m')) r.deleted_at = new Date().toISOString()
+        window.__fakeTouch('dc_requests')
+      })
+      await revisit(page)
+      await openDeleted(page)
+      const sizes = await page.evaluate(() => {
+        const over = el => el.scrollHeight - el.clientHeight
+        return [over(document.querySelector('.main-content')), over(document.querySelector('.dc-requests-page > .table-container'))]
+      })
+      assert.ok(sizes[0] <= 1 && sizes[1] > 100, sizes.join(' '))
+    })
+  })
+
+  it('ссылка из карточки контрагента на доске не трогает вкладку реестра; в реестре — сбрасывает', async () => {
+    const tab = page => page.evaluate(() => JSON.parse(sessionStorage.getItem('dcRequests:view:v1')).tab)
+    const options = { route: '/dc-requests?counterparty=cp-2', init: savedView({ tab: 'completed' }) }
+    await run(`${FULL}&dcMany=8`, options, async ({ page }) => {
+      await column(page, 'completed').waitFor()
+      await page.waitForTimeout(200)
+      assert.equal(await tab(page), 'completed')
+    })
+    const inList = { ...options, init: `${options.init}; localStorage.setItem('dcRequests:view', '"list"')`, wait: '.dcr-table' }
+    await run(`${FULL}&dcMany=8`, inList, async ({ page }) => {
+      await page.waitForTimeout(300)
+      assert.equal(await tab(page), 'all')
+    })
+  })
+
+  it('порядок колонки по дате и по сроку: бросок в неё меняет только статус, внутри — ничего; выбор переживает F5', async () => {
+    await run(`${FULL}&dcMany=3`, {}, async ({ page }) => {
+      const sortButton = value => column(page, value).locator('.dc-sort-btn')
+      for (let i = 0; i < 2; i += 1) await sortButton('in_work').click()
+      for (let i = 0; i < 3; i += 1) await sortButton('check_result').click()
+      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'due'])
+      assert.deepEqual(await ids(page, 'in_work'), ['m1', 'm2', 'm3', 'd3'])
+      await drag(page, 'm3', card(page, 'm1'))
+      await settle(page)
+      assert.deepEqual(await writes(page), [])
+      await drag(page, 'm1', card(page, 'd2'))
+      await settle(page)
+      assert.deepEqual((await writes(page)).map(w => Object.keys(w.patch).sort()), [['status', 'updated_at']])
+      // У d2 есть срок, у m1 нет: «ближайший срок сверху».
+      assert.deepEqual(await ids(page, 'check_result'), ['d2', 'm1'])
+      await page.reload()
+      await card(page, 'd3').waitFor()
+      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'due'])
+      assert.deepEqual(await ids(page, 'in_work'), ['m1', 'm2', 'm3', 'd3'])
+    })
+  })
+
+  it('ссылка на файл (?file=) на доске открывает его; после закрытия — доска', async () => {
+    await run(FULL, { route: '/dc-requests?file=dcf-1' }, async ({ page }) => {
+      const modal = page.locator('.s3-doc-modal')
+      await modal.waitFor({ timeout: 10000 })
+      assert.equal(await modal.locator('.s3-doc-modal-title').textContent(), 'Было-стало.pdf')
+      assert.equal(await page.locator('.dcb-board').count(), 1)
+      await modal.getByRole('button', { name: 'Закрыть' }).click()
+      await modal.waitFor({ state: 'detached' })
+      assert.equal(await page.locator('.dcb-board').count(), 1)
+    })
+  })
+
+  it('прокрутка реестра не теряется, если уйти на доску сразу, не дожидаясь отложенной записи', async () => {
+    await run(`${FULL}&dcMany=60`, {}, async ({ page }) => {
+      await viewButton(page, 'Реестр').click()
+      await page.locator('.dcr-table td.ui-rownum').first().waitFor()
+      await page.waitForTimeout(300)
+      await page.evaluate(() => {
+        document.querySelector('.dc-requests-page .table-container').scrollTop = 1200
+        ;[...document.querySelectorAll('.dc-view-switch[aria-label="Вид"] button')].find(b => b.textContent === 'Доска').click()
+      })
+      await card(page, 'd3').waitFor()
+      await viewButton(page, 'Реестр').click()
+      await page.waitForFunction(() => Math.abs((document.querySelector('.dc-requests-page .table-container')?.scrollTop ?? -1) - 1200) <= 2,
+        null, { timeout: 8000 })
     })
   })
 })

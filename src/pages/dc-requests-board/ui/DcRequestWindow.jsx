@@ -12,33 +12,48 @@ export function WinRow({ label, children }) {
   return <div className="dc-row-kv"><dt>{label}</dt><dd>{children}</dd></div>
 }
 
+// Самое верхнее из других окон страницы (окно заявки стоит в разметке раньше них).
+const upperOverlay = node => [...document.querySelectorAll('.modal-overlay, .s3-doc-modal-overlay')].filter(el => !el.contains(node)).at(-1)
+
+// Tab не уходит из окна: с последнего — на первое и обратно.
+function keepTab(e, node) {
+  const items = [...node.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null)
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement
+  if (!node.contains(active)) { e.preventDefault(); first?.focus() }
+  else if (e.shiftKey && (active === first || active === node)) { e.preventDefault(); last?.focus() }
+  else if (!e.shiftKey && active === last) { e.preventDefault(); first?.focus() }
+}
+
 // Окно заявки на ДС: слева описание, суммы и документы, справа этап, СТО, ОКС и примечание — всё правится на месте теми же действиями, что в
-// реестре. covered — поверх открыто другое окно страницы (правка, итог проверки, история): клавиши — его. cardId — заявка окна: закрытое,
-// оно возвращает фокус на её карточку.
-export default function DcRequestWindow({ cardId, title, sub, covered, onEdit, onHistory, onClose, left, right }) {
+// реестре. layer — какие окна страницы открыты поверх (правка, итог проверки, история, файл): пока они есть, это окно выключено (inert), а
+// клавиши и фокус — у верхнего. popover — открыто окошко срока: клавиши его. cardId — заявка окна: закрытое, оно возвращает фокус на карточку.
+export default function DcRequestWindow({ cardId, title, sub, layer, popover, onEdit, onHistory, onClose, left, right }) {
   const ref = useRef(null)
   const titleId = useId()
   const latest = useRef(null)
-  latest.current = { covered, onClose }
+  latest.current = { layer, popover, onClose }
+  // Где был фокус в этом окне — туда он вернётся, когда закроется окно поверх.
+  const inside = useRef(null)
 
   useEffect(() => {
     ref.current?.focus({ preventScroll: true })
     const onKey = (e) => {
       const node = ref.current
-      if (!node || latest.current.covered || document.querySelector(ABOVE)) return
-      if (e.key === 'Escape') {
-        // В поле Escape отменяет ввод, а не закрывает окно.
-        if (!e.target.closest?.('input, textarea, select')) latest.current.onClose()
+      const now = latest.current
+      if (!node || now.popover || document.querySelector(ABOVE)) return
+      if (now.layer) {
+        const top = upperOverlay(node)
+        if (e.key === 'Tab' && top) keepTab(e, top)
         return
       }
-      if (e.key !== 'Tab') return
-      const items = [...node.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null)
-      const first = items[0]
-      const last = items[items.length - 1]
-      const active = document.activeElement
-      if (!node.contains(active)) { e.preventDefault(); first?.focus() }
-      else if (e.shiftKey && (active === first || active === node)) { e.preventDefault(); last?.focus() }
-      else if (!e.shiftKey && active === last) { e.preventDefault(); first?.focus() }
+      if (e.key === 'Escape') {
+        // Из поля ввода Escape окно не закрывает: набранное ещё не сохранено.
+        if (!e.target.closest?.('input, textarea')) now.onClose()
+        return
+      }
+      if (e.key === 'Tab') keepTab(e, node)
     }
     document.addEventListener('keydown', onKey)
     return () => {
@@ -50,10 +65,25 @@ export default function DcRequestWindow({ cardId, title, sub, covered, onEdit, o
     }
   }, [cardId])
 
+  useEffect(() => {
+    if (!layer) return undefined
+    const node = ref.current
+    const dialog = upperOverlay(node)?.firstElementChild
+    if (dialog && !dialog.contains(document.activeElement)) {
+      if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1')
+      dialog.focus({ preventScroll: true })
+    }
+    // Пока другое окно поверх, focus() на выключенном ничего не делает.
+    return () => (inside.current?.isConnected ? inside.current : node)?.focus({ preventScroll: true })
+  }, [layer])
+
   return (
     <div className="doc-check-page dcb-window-host">
-      <div className="modal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-        <div ref={ref} className="modal dc-detail-modal dcb-window" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
+      <div className="modal-overlay" inert={layer ? '' : undefined} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+        <div
+          ref={ref} className="modal dc-detail-modal dcb-window" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+          onFocus={(e) => { inside.current = e.target }}
+        >
           <div className="modal-header dc-detail-head">
             <div className="dc-detail-heading"><h3 id={titleId}>{title}</h3><p className="dc-detail-sub">{sub}</p></div>
             <div className="dcb-win-actions">

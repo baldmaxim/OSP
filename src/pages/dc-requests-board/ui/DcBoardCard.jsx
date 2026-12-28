@@ -29,9 +29,10 @@ function Sum({ req }) {
   return has(value) ? <div className="dcb-sum"><span>{label}</span><b>{rub(value)} ₽</b></div> : null
 }
 
+// Свойства карточки — простые значения и устойчивые функции: memo не перерисовывает неизменившиеся.
 // Карточка заявки: контрагент и № ДС с описанием, номер, объект, дата, срок, файлы, ответственный; под ними сумма и статусы (tracks —
 // наборы, что есть в базе), кроме того, по которому сейчас стоят колонки. Остальное — в окне заявки по щелчку.
-function DcBoardCard({ req, setKey, title, responsible, filesCount, canMove, hasMenu, tracks, onOpen, onMenu }) {
+function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, canMove, tracks, onOpen, onMenu }) {
   const due = dueStateOf(req)
   const created = createdShort(req.created_at)
   const done = setKey === 'stage' && req.status === 'completed'
@@ -44,12 +45,10 @@ function DcBoardCard({ req, setKey, title, responsible, filesCount, canMove, has
           <span className="dc-card-name">{title}</span>
           {req.works_description && <span className="dc-card-notes"> {req.works_description}</span>}
         </button>
-        {hasMenu && (
-          <button
-            type="button" className="dc-card-more" aria-label="Действия с заявкой" title="Действия"
-            onClick={(e) => { e.stopPropagation(); onMenu(req, e.currentTarget) }}
-          ><IconMore size={16} /></button>
-        )}
+        <button
+          type="button" className="dc-card-more" aria-label="Действия с заявкой" title="Действия"
+          onClick={(e) => { e.stopPropagation(); onMenu(req, e.currentTarget) }}
+        ><IconMore size={16} /></button>
       </div>
       <div className="dc-card-foot">
         <div className="dc-card-chips">
@@ -65,10 +64,10 @@ function DcBoardCard({ req, setKey, title, responsible, filesCount, canMove, has
           )}
           {filesCount > 0 && <span className="dc-count" title="Файлы заявки"><PaperclipIcon size={12} />{filesCount}</span>}
         </div>
-        {responsible.name && (
-          <span className="dc-avatars" title={`Ответственный: ${responsible.name}`}>
-            <span className={`dc-avatar dc-avatar--t${avatarTone(responsible.key)}`} aria-hidden="true">{initials(responsible.name)}</span>
-            <span className="ui-sr-only">Ответственный: {responsible.name}</span>
+        {respName && (
+          <span className="dc-avatars" title={`Ответственный: ${respName}`}>
+            <span className={`dc-avatar dc-avatar--t${avatarTone(respKey)}`} aria-hidden="true">{initials(respName)}</span>
+            <span className="ui-sr-only">Ответственный: {respName}</span>
           </span>
         )}
       </div>

@@ -14,7 +14,7 @@ const CONTROLS = 'button:not(.dc-card-title), input, select, textarea, label'
 const EMPTY = []
 
 function DcBoard({
-  set, requests, hideClosed, canMove, canPlace, waiting, tracks, blockedReason, canEdit, hasMenu, titleOf, responsibleOf, filesOf,
+  set, requests, hideClosed, canMove, canPlace, waiting, tracks, blockedReason, canEdit, titleOf, responsibleOf, filesOf,
   onMove, onOpen, onAdd, onAction,
 }) {
   const [drag, setDrag] = useState(null) // { id, origin: { column, beforeId }, target: { column, beforeId } | null }
@@ -36,12 +36,30 @@ function DcBoard({
   }), [set])
 
   const columns = useMemo(() => set.columns.filter(c => !(hideClosed && c.closed)), [set, hideClosed])
+  // Неизменившаяся колонка остаётся тем же массивом: перерисовываются только задетые переносом.
+  const shownRef = useRef(new Map())
   const byColumn = useMemo(() => {
     const map = new Map(columns.map(c => [c.value, []]))
     for (const r of requests) map.get(set.valueOf(r))?.push(r)
-    for (const [value, list] of map) list.sort(COLUMN_SORTS[sortOf(sorts, sortKey(set, value))].compare(set))
+    for (const [value, list] of map) {
+      list.sort(COLUMN_SORTS[sortOf(sorts, sortKey(set, value))].compare(set))
+      const old = shownRef.current.get(value)
+      if (old && old.length === list.length && old.every((r, i) => r === list[i])) map.set(value, old)
+    }
+    shownRef.current = map
     return map
   }, [requests, columns, set, sorts])
+  // Подписи карточек зависят от всех заявок (одноимённые контрагенты, ответственные), а функции для них меняются с каждой правкой.
+  // Колонке — устойчивые функции и строка подписей: она перерисовывается, когда изменились её карточки или их подписи.
+  const texts = useRef(null)
+  texts.current = { titleOf, responsibleOf, filesOf }
+  const stable = useMemo(() => Object.fromEntries(
+    ['titleOf', 'responsibleOf', 'filesOf'].map(name => [name, req => texts.current[name](req)]),
+  ), [])
+  const labels = useMemo(() => new Map([...byColumn].map(([value, list]) => [value, list.map((r) => {
+    const person = responsibleOf(r)
+    return [titleOf(r), person.key, person.name, filesOf(r)].join('\u0001')
+  }).join('\u0002')])), [byColumn, titleOf, responsibleOf, filesOf])
   const limitOf = col => (col.closed ? limits[sortKey(set, col.value)] || CLOSED_PAGE : Infinity)
 
   const find = (id) => {
@@ -110,6 +128,29 @@ function DcBoard({
   }, [])
   useEffect(() => () => stopGesture.current?.(), [])
 
+  // После «Переместить» и «Удалить» из меню фокус — на названии карточки, а нет её на доске — на самой доске. Карточка переезжает,
+  // возвращается при отказе и пропадает после удаления — фокус восстанавливается, пока человек не ушёл сам.
+  const returnFocus = useRef(null)
+  const act = useCallback((req, type, value) => {
+    if (type === 'move' || type === 'delete') returnFocus.current = req.id
+    onAction(req, type, value)
+  }, [onAction])
+  useEffect(() => {
+    const forget = () => { returnFocus.current = null }
+    document.addEventListener('pointerdown', forget, true)
+    return () => document.removeEventListener('pointerdown', forget, true)
+  }, [])
+  useLayoutEffect(() => {
+    const id = returnFocus.current
+    if (!id || menu) return
+    const box = boardRef.current
+    const title = box.querySelector(`.dc-card[data-id="${CSS.escape(id)}"] .dc-card-title`)
+    const target = title?.offsetParent ? title : box
+    const active = document.activeElement
+    if (active && active !== document.body && active !== box && active !== target) returnFocus.current = null
+    else if (active !== target) target.focus({ preventScroll: true })
+  }, [byColumn, menu])
+
   // Положение доски переживает переход в реестр и обновление страницы — у каждого набора колонок своё.
   useLayoutEffect(() => {
     const box = boardRef.current
@@ -155,7 +196,7 @@ function DcBoard({
             key={`${set.key}:${col.value}`} col={col} setKey={set.key} sort={mode} list={byColumn.get(col.value) || EMPTY} limit={limitOf(col)}
             isOver={drag?.target?.column === col.value} slotBefore={slotIn(col, mode)} liftedId={drag?.origin.column === col.value ? drag.id : null}
             canAdd={canEdit && set.key === 'stage' && col.value === 'contract_check'}
-            titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} canMove={canMove} canPlace={canPlace} hasMenu={hasMenu} tracks={tracks}
+            labels={labels.get(col.value)} {...stable} canMove={canMove} canPlace={canPlace} tracks={tracks}
             onSort={changeSort} onMore={showMore} onOpen={onOpen} onMenu={openMenu} onAdd={onAdd}
           />
         )
@@ -163,7 +204,7 @@ function DcBoard({
       {menu && (
         <DcBoardMenu
           req={find(menu.req.id) || menu.req} anchor={menu.anchor} set={set} canMove={canMove} canEdit={canEdit}
-          blocked={blockedReason(find(menu.req.id) || menu.req)} waiting={waiting} onAction={onAction} onClose={closeMenu}
+          blocked={blockedReason(find(menu.req.id) || menu.req)} waiting={waiting} onAction={act} onClose={closeMenu}
         />
       )}
     </div>

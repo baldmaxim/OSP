@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 // (App.css); без обвязки приложения — окно; у страницы с закреплённой шапкой — свой блок (ownBox — его селектор
 // внутри корня, например таблица «Заявок на ДС»), если он и правда прокручивается. Возвращает ref для корня страницы.
 // Человек успел прокрутить сам, пока грузилось, — положение не возвращаем.
-// paused — страница показывает другое (доска вместо реестра): положение не пишется, а при снятии паузы возвращается заново.
+// paused — страница показывает другое (доска вместо реестра): при постановке на паузу положение пишется сразу, пока блок ещё на месте, дальше
+// не пишется, а при снятии паузы возвращается заново.
 const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '])
 
 function readTop(key) {
@@ -31,6 +32,9 @@ export default function useScrollMemory(key, ready, ownBox = null, paused = fals
   // Положение, которое ещё предстоит вернуть (null — нечего или уже вернули).
   const pendingRef = useRef(savedTop)
   const pausedRef = useRef(paused)
+  const flushRef = useRef(null)
+  // Начинается пауза: пишем на отрисовке — в эффектах прокручиваемого блока в DOM уже не будет, а отложенная запись (150 мс) не успела.
+  if (paused && !pausedRef.current) flushRef.current?.()
 
   // До возврата положения ниже: снятая пауза снова ставит сохранённое в очередь.
   useLayoutEffect(() => {
@@ -61,6 +65,7 @@ export default function useScrollMemory(key, ready, ownBox = null, paused = fals
       cancel()
     }
     const flush = () => { clearTimeout(timer); save() }
+    flushRef.current = flush
     // scroll не всплывает — ловим на погружении: так слышна прокрутка и окна, и .main-content, и своего блока.
     document.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('wheel', cancel, { passive: true })
@@ -68,6 +73,7 @@ export default function useScrollMemory(key, ready, ownBox = null, paused = fals
     window.addEventListener('keydown', onKey)
     window.addEventListener('pagehide', flush)
     return () => {
+      flushRef.current = null
       clearTimeout(timer)
       document.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('wheel', cancel)
