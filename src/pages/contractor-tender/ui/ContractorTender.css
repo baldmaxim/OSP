@@ -94,13 +94,26 @@
 .ctp-offer > .ctp-note { margin: 0; }
 .ctp-decline { align-self: flex-start; }
 
+/* Ноутбук: подписи «Сроки проведения работ» и «Ответственный инженер» с полным ФИО длинные — без значков и с узкими
+   промежутками сведения остаются одной строкой, таблица цен не опускается. */
+@media (min-width: 769px) and (max-width: 1440px) {
+  .ctp-screen .tsc-facts-line { margin: 0.25rem -0.5rem 0 calc(-0.5rem - 1px); clip-path: inset(0 0 0 calc(0.5rem + 1px)); }
+  .ctp-screen .tsc-facts-line > div { padding: 0 0.5rem; }
+  .ctp-screen .tsc-facts-line .tsc-fi { display: none; }
+}
+
 @media (max-width: 768px) {
+  /* ФИО и телефон не помещаются рядом с подписью — уходят под неё целиком. */
+  .ctp-screen .tsc-facts-line > [data-col="responsible"] { flex-wrap: wrap; column-gap: 0.375rem; row-gap: 0; }
   .ctp-screen { padding: 0.5rem 0.5rem 2rem; }
   /* Две вкладки — по половине ширины, сводка под названием, значки скрыты. */
   .ctp-screen .tsc-tab { flex: 1 1 auto; padding: 0.375rem 0.25rem; }
   .ctp-screen .tsc-tab-txt { flex-direction: column; align-items: center; gap: 0; }
   .ctp-screen .tsc-tab small, .ctp-screen .tsc-tab.active small { padding: 0; background: none; line-height: var(--ui-hint-lh); }
   .ctp-screen .tsc-tab-ic { display: none; }
+  /* Статус участия — в одной строке с №, название объекта — под ними. */
+  .ctp-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
+  .ctp-screen .tsc-title h1 { flex: 1 0 100%; }
   /* Кнопка участия — во всю ширину под сведениями названия. */
   .ctp-screen .tsc-tools { order: 3; width: 100%; }
   .ctp-join { width: 100%; justify-content: center; min-height: 2.5rem; }

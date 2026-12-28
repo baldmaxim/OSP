@@ -111,7 +111,7 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
       await openTender(page, 857)
       const head = page.locator('.tsc-head')
-      assert.equal(await head.locator('.tsc-facts-line [data-col="responsible"] .tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'ответственный — имя (полное — в подсказке)')
+      assert.equal(await head.locator('.tsc-facts-line [data-col="responsible"] .tsc-person').textContent(), 'Иванов Иван Иванович', 'ответственный инженер — ФИО целиком, без инициалов')
       assert.equal(await head.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+77010000000')
       assert.equal(await page.locator('.bid-ws').count(), 0, 'без заявки расценки нет')
       assert.equal(await page.locator('.ctp-files').count(), 0, 'без заявки файлов нет')
@@ -1725,11 +1725,13 @@ describe('Кабинет подрядчика: расценка на сайте'
         }
       })
       assert.deepEqual(grid.lefts, [...grid.lefts].sort((x, y) => x - y), 'столбцы идут слева направо в порядке шапки')
-      // Ширины в rem: 3,25 / 11,5 / авто / 8,25 / 6,75 / 9 / 9 (допуск 0,2rem на границы ячеек); описание берёт остаток.
-      const fixed = [3.25, 11.5, null, 8.25, 6.75, 9, 9]
+      // Ширины в rem: 3,25 / авто / авто / 8,25 / 6,75 / 9 / 9 (допуск 0,25rem на границы ячеек); объект и описание делят остаток поровну
+      // (решение владельца 28.12.2026).
+      const fixed = [3.25, null, null, 8.25, 6.75, 9, 9]
       fixed.forEach((w, i) => { if (w != null) assert.ok(Math.abs(grid.widths[i] - w) < 0.25, `столбец ${i + 1}: ${grid.widths[i]}rem вместо ${w}rem (${grid.widths})`) })
+      assert.ok(Math.abs(grid.widths[1] - grid.widths[2]) < 0.5, `объект и описание — одной ширины: ${grid.widths}`)
       assert.ok(grid.widths[2] > 12, `описанию остаётся не меньше 12rem: ${grid.widths[2]}`)
-      assert.equal(grid.tableMinRem, 56, 'min-width таблицы 56rem')
+      assert.equal(grid.tableMinRem, 59, 'min-width таблицы 59rem')
       assert.ok(grid.pageOver <= 1, `страница шире окна на ${grid.pageOver}px`)
       assert.ok(grid.wrapOver <= 1, `таблица прокручивается внутри обёртки на ${grid.wrapOver}px при 1280`)
 

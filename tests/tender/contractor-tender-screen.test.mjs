@@ -4,6 +4,7 @@
 //     тендеру, прежняя ссылка ?sub= раскрывает свой блок;
 //   • вход до заявки: «Отправка КП» недоступна (подсказка), «Участвовать и расценить» в шапке → заявка → вкладка доступна и открыта;
 //   • прямая ссылка ?view=offer и F5; у отклонённой заявки ссылка ведёт в пакет с объяснением;
+//   • шапка: статус участия — между номером и названием объекта, сведения «Сроки проведения работ» и ФИО инженера целиком;
 //   • один экземпляр рабочего места на тендер; цены не теряются при смене вкладки во время записи; отказ сервера → повтор;
 //   • анкета — в «Моей компании» (блок «Для тендера № N», стенд показывает его по ?tab=company&from=): ответ не теряется при уходе в
 //     тендер, повтор записи по отказу и сбою связи, отметка незаполненного у расценки и «Подставить»;
@@ -108,12 +109,12 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await text(head.locator('.tsc-addr')), 'г. Москва, ул. Лесная, вл. 12, корп. 1–3')
       assert.match(await head.locator('.tsc-addr a').getAttribute('href'), /^https:\/\/yandex\.ru\/maps\/\?text=/)
       assert.match(await text(head.locator('.tsc-works')), /Выполняемые работы: Устройство вентилируемого фасада/)
-      assert.deepEqual(await head.locator('.tsc-facts-line dt').allTextContents(), ['Приём КП', 'Работы', 'Инженер'])
+      assert.deepEqual(await head.locator('.tsc-facts-line dt').allTextContents(), ['Приём КП', 'Сроки проведения работ', 'Ответственный инженер'])
       assert.match(await text(fact(page, 'period')), /^10\.01\.2027 – \d{2}\.\d{2}\.\d{4}$/)
       assert.match(await text(fact(page, 'tenderEnd')), /^до \d{2}\.\d{2}\.\d{4}( через \d+ дн\.| сегодня)?$/)
       assert.equal(await head.locator('a[href^="tel:"]').getAttribute('href'), 'tel:+79000000001')
-      assert.match(await text(fact(page, 'responsible')), /Иванов И\. И\..*\+7 \(900\) 000-00-01/)
-      assert.equal(await fact(page, 'responsible').locator('.tsc-person').getAttribute('title'), 'Иванов Иван Иванович', 'полное имя — в подсказке')
+      assert.match(await text(fact(page, 'responsible')), /Иванов Иван Иванович.*\+7 \(900\) 000-00-01/)
+      assert.equal(await fact(page, 'responsible').locator('.tsc-person').textContent(), 'Иванов Иван Иванович', 'ФИО — целиком, без инициалов')
       assert.equal(await text(head.locator('[data-chip]')), 'Участник')
       assert.equal(await page.getByRole('button', { name: 'Участвовать и расценить' }).count(), 0, 'участник уже участвует')
 
@@ -284,6 +285,24 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await activeTab(page), 'package')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('шапка: статус участия — сразу после номера, перед названием объекта', async () => {
+    for (const [query, label] of [['s=participant', 'Участник'], ['s=open', 'Не участвуете']]) {
+      const { page, errors, close } = await open(query)
+      try {
+        const head = page.locator('.tsc-head')
+        const status = head.locator('[data-chip], .ctp-none')
+        await status.waitFor()
+        assert.equal(await text(status), label)
+        const [num, chip, title] = await Promise.all([head.locator('.tsc-crumbs').boundingBox(), status.boundingBox(), head.locator('h1').boundingBox()])
+        assert.ok(num.x + num.width <= chip.x, `статус правее номера: ${JSON.stringify({ num, chip })}`)
+        assert.ok(chip.x + chip.width <= title.x, `название объекта правее статуса: ${JSON.stringify({ chip, title })}`)
+        const middle = (box) => box.y + box.height / 2
+        assert.ok(Math.abs(middle(num) - middle(chip)) < 8 && Math.abs(middle(title) - middle(chip)) < 8, `в одну строку: ${JSON.stringify({ num, chip, title })}`)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    }
   })
 
   it('один экземпляр рабочего места: при смене вкладки не пересоздаётся и не читает ведомости заново', async () => {

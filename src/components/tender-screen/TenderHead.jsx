@@ -3,11 +3,13 @@ import PinIcon from '../icons/PinIcon'
 
 // Верх шапки одной строкой: путь │ заголовок объекта (h1), статус, отметка перезапуска, адрес; справа — плашки документов («ПЗ ↗»,
 // «Сводная КП ↗») и значки действий. Не хватает ширины — адрес уходит на свою строку (у сотрудника он там всегда: место занято
-// статусом и плашками). view — toTenderView(); marks, links, actions — узлы страницы.
-export default function TenderHead({ view, marks = null, links = null, actions = null }) {
+// статусом и плашками). view — toTenderView(); marks, links, actions — узлы страницы; lead — плашка между номером и объектом (статус
+// участия у подрядчика).
+export default function TenderHead({ view, lead = null, marks = null, links = null, actions = null }) {
   return (
     <div className="tsc-title">
       <TenderCrumbs items={view.crumbs} />
+      {lead}
       <h1>{view.title}</h1>
       {view.status.text && <span className={`status-badge ${view.status.tone}`}>{view.status.text}</span>}
       {marks}

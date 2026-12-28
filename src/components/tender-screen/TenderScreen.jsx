@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import ClampText from '../ClampText'
-import PersonName from '../PersonName'
 import BlacklistMark from '../BlacklistMark'
 import { IconTrophy, IconCalendar, IconClock, IconChevronDown } from '../icons/ActionIcons'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -14,10 +13,10 @@ import TenderArchive from './TenderArchive'
 
 const dash = <span className="tsc-muted">—</span>
 
-// «Работы»: начало и окончание одним сведением (общее для сотрудника и подрядчика).
+// «Сроки проведения работ»: начало и окончание одним сведением (общее для сотрудника и подрядчика).
 export function periodFact({ start, end }) {
   const content = start && end ? `${start} – ${end}` : start ? `с ${start}` : end ? `до ${end}` : dash
-  return { key: 'period', label: 'Работы', icon: <IconCalendar size={14} />, className: 'ui-num', content }
+  return { key: 'period', label: 'Сроки проведения работ', icon: <IconCalendar size={14} />, className: 'ui-num', content }
 }
 
 // Срок и отсчёт «через N дн.»: prefix — «до» у подрядчика.
@@ -51,7 +50,8 @@ function factColumns(facts, createdAt) {
       content: responsible.name
         ? (
           <>
-            <PersonName className="tsc-person" full={responsible.name} titlePrefix={responsible.position} />
+            {/* ФИО целиком, без инициалов (решение владельца 28.12.2026); должность — в подсказке. */}
+            <span className="tsc-person" title={responsible.position || undefined}>{responsible.name}</span>
             {responsible.phone && <> <a className="tsc-phone ui-num" href={`tel:${responsible.tel}`}>{responsible.phone}</a></>}
             {responsible.email && <> <a className="tsc-mail" href={`mailto:${responsible.email}`}>{responsible.email}</a></>}
           </>
@@ -107,6 +107,7 @@ function TenderNotes({ filled, children }) {
 // подвкладками и архивом. Без обращений к серверу: данные и содержимое вкладок — от страницы (props).
 //
 //   view      — toTenderView() из модели;
+//   lead      — плашка между номером и названием объекта (статус участия подрядчика);
 //   marks     — отметка перезапуска (узел); links — плашки документов («ПЗ ↗», «Сводная КП ↗»); actions — значки справа от
 //               названия; notes — поле примечания, notesFilled — в нём есть текст (раскрыто), alert — строка состояния под ним (узел);
 //   tabs      — [{ key, title, summary, subs: [{ key, label, count }], archive: [строки], render(sub) → узел }];
@@ -121,7 +122,7 @@ function TenderNotes({ filled, children }) {
 //   className — класс корня сверх базовых (стили экрана подрядчика);
 //   onArchiveDocs(row) — «Документы (N)» архивной строки; children — окна, им нужен корень экрана (стили ui-work).
 export default function TenderScreen({
-  view, marks = null, links = null, actions = null, notes = null, notesFilled = false, alert = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
+  view, lead = null, marks = null, links = null, actions = null, notes = null, notesFilled = false, alert = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
   facts = null, className = '',
 }) {
   const [archiveOpen, setArchiveOpen] = useState({})
@@ -136,7 +137,7 @@ export default function TenderScreen({
   return (
     <div className={`tender-detail-page tsc ui-work${className ? ` ${className}` : ''}`} data-audience={view.audience}>
       <header className="tsc-head">
-        <TenderHead view={view} marks={marks} links={links} actions={actions} />
+        <TenderHead view={view} lead={lead} marks={marks} links={links} actions={actions} />
         <TenderWorks works={view.facts.works} />
         <TenderFacts variant="line" columns={facts || factColumns(view.facts, view.createdAt)} />
         {notes && <TenderNotes key={view.id} filled={notesFilled}>{notes}</TenderNotes>}

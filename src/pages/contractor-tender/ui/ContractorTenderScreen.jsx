@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { useSearchParams } from 'react-router-dom'
 import TenderScreen, { deadlineFact, periodFact } from '../../../components/tender-screen/TenderScreen'
 import useTenderTabParam from '../../../components/tender-screen/useTenderTabParam'
-import PersonName from '../../../components/PersonName'
 import { IconUser, IconDocsStack } from '../../../components/icons/ToolbarIcons'
 import { requestParticipation, setParticipationStatus } from '../../../services/contractorBids'
 import { TENDER_MAILBOX, phoneHref } from '../../../utils/siteContacts'
@@ -30,7 +29,7 @@ import './ContractorTender.css'
 //     просмотр счёта; анкета — в «Моей компании») и «Отказаться от участия». Доступна после заявки или приглашения; до этого — недоступная карточка с подсказкой, а прямая
 //     ссылка ведёт в пакет (у отклонённой заявки — с объяснением). Завершённый тендер — только чтение. У подавшего заявку — та же
 //     строка «Что дальше», что у участника, без жёлтой плашки (решение 24.12.2026 № 8).
-// В шапке: статус участия (плашка), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
+// В шапке: статус участия (плашка между № и объектом), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
 // (bid_tender_result): «Вы победили» / «Вы на 2-м месте · победитель дешевле на N %» / «Итоги подводятся» / «Тендер завершён» /
 // «Тендер перезапущен».
 // Вкладка — в адресе ?view=package|offer (прежняя ссылка &sub=vor|rd|docs раскрывает свой блок пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
@@ -44,7 +43,7 @@ import './ContractorTender.css'
 const loadBidWorkspace = () => import('../../../components/contractor/BidWorkspace')
 const BidWorkspace = lazy(loadBidWorkspace)
 
-// Сведения подрядчика: те же, что у сотрудника, но «Приём КП» («до …») и «Инженер» (имя и телефон, без почты).
+// Сведения подрядчика: те же, что у сотрудника, но «Приём КП» («до …») и «Ответственный инженер» (ФИО целиком и телефон, без почты).
 function factColumns(facts) {
   const { responsible, tenderEnd, countdown } = facts
   const tel = phoneHref(responsible.phone)
@@ -53,12 +52,12 @@ function factColumns(facts) {
     periodFact(facts),
     {
       key: 'responsible',
-      label: 'Инженер',
+      label: 'Ответственный инженер',
       icon: <IconUser size={14} />,
       content: responsible.name
         ? (
           <>
-            <PersonName className="tsc-person" full={responsible.name} />
+            <span className="tsc-person">{responsible.name}</span>
             {responsible.phone && <> {tel ? <a className="tsc-phone ui-num" href={tel}>{responsible.phone}</a> : <span className="tsc-phone ui-num">{responsible.phone}</span>}</>}
           </>
         )
@@ -154,7 +153,7 @@ function ContractorTenderBody({
   }
 
   const chip = headChip(tender, result)
-  const marks = chip ? <HeadChip chip={chip} /> : null
+  const lead = chip ? <HeadChip chip={chip} /> : null
   const actions = canJoin(tender)
     ? <button type="button" className="ctp-join" disabled={joining} onClick={join}>{joining ? 'Подаём заявку…' : 'Участвовать и расценить'}</button>
     : null
@@ -269,7 +268,7 @@ function ContractorTenderBody({
     <TenderScreen
       className="ctp-screen"
       view={view}
-      marks={marks}
+      lead={lead}
       actions={actions}
       facts={factColumns(view.facts)}
       tabs={screenTabs}

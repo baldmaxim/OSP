@@ -3,12 +3,13 @@
    сильнее общих правил плотного реестра (.ui-work.ui-work.tp-dense .tp-grid { min-width: 92rem }), поэтому порядок
    подключения файлов не важен. */
 
-/* Кабинет подрядчика: семь столбцов (по замеру текста, окно 1280 с боковой панелью 200px). Описание берёт остаток ширины.
+/* Кабинет подрядчика: семь столбцов (по замеру текста, окно 1280 с боковой панелью 200px). Остаток ширины объект и описание
+   делят поровну (решение владельца 28.12.2026: описание уже, объект шире — адрес реже переносится).
    min-width: уже — таблица прокручивается внутри обёртки, шрифт не мельчает. */
-.ui-work.ui-work.tp-dense .tp-grid.rg-grid { min-width: 56rem; }
+.ui-work.ui-work.tp-dense .tp-grid.rg-grid { min-width: 59rem; }
 .ui-work.ui-work.tp-dense .rg-grid .rg-c-num { width: 3.25rem; }        /* «№ ↑», до четырёх цифр */
-.ui-work.ui-work.tp-dense .rg-grid .rg-c-object { width: 11.5rem; }
-.ui-work.ui-work.tp-dense .rg-grid .rg-c-desc { width: auto; }          /* остаток ширины — описанию */
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-object { width: auto; }
+.ui-work.ui-work.tp-dense .rg-grid .rg-c-desc { width: auto; }
 .ui-work.ui-work.tp-dense .rg-grid .rg-c-status { width: 8.25rem; }     /* «Заявка на рассмотрении» — в две строки */
 .ui-work.ui-work.tp-dense .rg-grid .rg-c-deadline { width: 6.75rem; }   /* «до 25.12.2026» */
 .ui-work.ui-work.tp-dense .rg-grid .rg-c-resp { width: 9rem; }          /* имя и телефон в строку */

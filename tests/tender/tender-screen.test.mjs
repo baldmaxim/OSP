@@ -151,7 +151,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
     }
   })
 
-  it('шапка: «Выполняемые работы» строкой под названием; сведения строкой — окончание тендера с отсчётом, работы, ответственный «Фамилия И. О.» с телефоном и почтой, «Создан»', async () => {
+  it('шапка: «Выполняемые работы» строкой под названием; сведения строкой — окончание тендера с отсчётом, работы, ответственный ФИО целиком с телефоном и почтой, «Создан»', async () => {
     const { page, errors, close } = await open()
     try {
       // «Выполняемые работы» — своя строка между названием и сведениями: подпись — для диктора и в подсказке, на экране — значок.
@@ -167,16 +167,16 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       })
       assert.deepEqual(order, { belowTitle: true, aboveFacts: true }, 'строка работ — между названием и сведениями')
       const facts = page.locator('.tsc-facts-line')
-      assert.deepEqual((await facts.locator('dt').allInnerTexts()).map(text), ['Окончание тендера', 'Работы', 'Ответственный', 'Создан'])
+      assert.deepEqual((await facts.locator('dt').allInnerTexts()).map(text), ['Окончание тендера', 'Сроки проведения работ', 'Ответственный', 'Создан'])
       assert.equal(await page.locator('.tsc-head table').count(), 0, 'таблицы сведений в шапке больше нет')
       assert.equal(text(await fact(page, 'period').innerText()), '10.01.2026 – 20.12.2026')
       const day = await page.evaluate(() => window.__moscowDay(2))
       const [y, m, d] = day.split('-')
       assert.equal(text(await fact(page, 'tenderEnd').innerText()), `${d}.${m}.${y} через 2 дн.`)
       const who = fact(page, 'responsible')
-      assert.equal(await seen(who), 'Архипов А. М. +7 701 000-00-01 tender.osp@su10.ru')
-      assert.equal(await who.locator('[title]').first().getAttribute('title'), 'Инженер ОСП: Архипов Антон Михайлович', 'должность и полное имя — в подсказке')
-      assert.equal(await who.locator('.ui-sr-only').innerText(), 'Архипов Антон Михайлович', 'и для экранного диктора')
+      assert.equal(await seen(who), 'Архипов Антон Михайлович +7 701 000-00-01 tender.osp@su10.ru')
+      assert.equal(await who.locator('.tsc-person').innerText(), 'Архипов Антон Михайлович', 'ФИО — целиком, без инициалов')
+      assert.equal(await who.locator('.tsc-person').getAttribute('title'), 'Инженер ОСП', 'в подсказке — только должность')
       assert.equal(await who.locator('a.tsc-phone').getAttribute('href'), 'tel:+77010000001')
       assert.equal(await who.locator('a.tsc-mail').getAttribute('href'), 'mailto:tender.osp@su10.ru')
       assert.equal(await facts.locator('[data-col="winners"]').count(), 0, 'без победителя сведения «Победитель» нет')
@@ -2664,7 +2664,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
         }
       })
       assert.equal(m.scrolls, true, 'вкладки прокручиваются')
-      assert.deepEqual(m.labels, ['Окончание тендера', 'Работы', 'Ответственный'])
+      assert.deepEqual(m.labels, ['Окончание тендера', 'Сроки проведения работ', 'Ответственный'])
       assert.equal(m.icons, 0)
       assert.equal(m.works, 'Выполняемые работы: ', 'работы — своей строкой и на телефоне')
       assert.equal(m.toolsByTitle, true, 'значки ✎ ⟲ — справа от названия')
