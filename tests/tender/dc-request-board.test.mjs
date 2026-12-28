@@ -34,6 +34,8 @@ const OTHER = 'Заявку уже изменил другой сотрудни�
 const KEPT = `${OTHER}. Ваше заключение осталось в окне: проверьте и сохраните ещё раз.`
 const DELETED = 'Заявку удалили: результат проверки не записан. Ваше заключение осталось в окне — его можно скопировать.'
 const GONE = 'Заявка больше не доступна: окно результата проверки закрыто.'
+const SILENT = 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.'
+const EARLIER = 'Прежняя редакция заключения сохранена, а правки после неё — нет. Они остались в окне: проверьте и сохраните ещё раз.'
 // Правка «чужими руками»: в базе стенда, мимо страницы.
 const patchDb = (page, id, patch) => page.evaluate(([rid, p]) => {
   Object.assign(window.__fakeDb.dc_requests.find(r => r.id === rid), p)
@@ -532,10 +534,9 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   })
 
-  for (const [late, name] of [['colleague', 'чужой результат'], ['applied', 'наша запись'], ['deleted', 'заявку удалили']]) {
+  for (const [late, name] of [['colleague', 'чужой результат'], ['applied', 'наша запись'], ['edited', 'наша запись, а в окне уже другое'], ['deleted', 'заявку удалили']]) {
     it(`молчат и запись, и перечитывание: одно сообщение и кнопки; поздний ответ применяется (${name})`, async () => {
       await run(`${FULL}&dcMany=2`, { clock: true }, async ({ page, dialogs }) => {
-        const silent = 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.'
         await drag(page, 'd1', card(page, 'm2'))
         await page.locator('.dcr-verdict-modal').waitFor()
         await typeVerdict(page)
@@ -556,29 +557,177 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
         assert.deepEqual(dialogs, [], 'ждём перечитывания')
         await page.clock.fastForward(21000)
         await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
-        assert.deepEqual(dialogs, [silent])
+        assert.deepEqual(dialogs, [SILENT])
         assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
+        if (late === 'edited') await notes(page).fill('Другая редакция')
         await patchDb(page, 'd1', {
           colleague: { check_status: 'not_matches', check_result_notes: 'Нет приложения 3', checked_at: new Date().toISOString() },
           applied: patch,
+          edited: patch,
           deleted: { deleted_at: new Date().toISOString() },
         }[late])
         await page.evaluate(() => { window.__fakeHold = null; window.__releaseRead() })
         if (late === 'applied') {
           await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
           await page.waitForFunction(() => window.__fakeDb.dc_request_audit_log.filter(e => e.dc_request_id === 'd1' && e.id !== 'al-1').length === 3)
-          assert.deepEqual(dialogs, [silent])
+          assert.deepEqual(dialogs, [SILENT])
+          return
+        }
+        if (late === 'edited') {
+          await page.waitForFunction(() => window.__fakeDb.dc_request_audit_log.filter(e => e.dc_request_id === 'd1' && e.id !== 'al-1').length === 3)
+          await page.waitForTimeout(150)
+          assert.deepEqual(dialogs, [SILENT, EARLIER])
+          assert.equal(await notes(page).inputValue(), 'Другая редакция')
+          assert.equal(await saveButton(page).innerText(), 'Сохранить', 'заявка уже ушла со сверки')
+          assert.equal(await page.locator('.dcr-verdict-current').count(), 0, 'сохранено своё')
+          assert.equal((await history(page, 'd1')).find(e => e.field_name === 'check_result_notes').new_value, 'Расхождения в приложении 2')
+          await saveButton(page).click()
+          await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
+          assert.equal((await row(page, 'd1')).check_result_notes, 'Другая редакция')
           return
         }
         if (late === 'colleague') await page.locator('.dcr-verdict-current').getByText('Нет приложения 3').waitFor()
         else await saveButton(page).waitFor({ state: 'detached' })
         await page.waitForTimeout(150)
-        assert.deepEqual(dialogs, late === 'deleted' ? [silent, DELETED] : [silent])
+        assert.deepEqual(dialogs, late === 'deleted' ? [SILENT, DELETED] : [SILENT])
         assert.equal(await notes(page).inputValue(), 'Расхождения в приложении 2')
         assert.deepEqual(await history(page, 'd1'), [])
       })
     })
   }
+
+  it('окно закрыли до позднего ответа: сообщений больше нет, своя запись всё равно попадает в «Историю»', async () => {
+    for (const late of ['applied', 'deleted', 'colleague']) {
+      await run(`${FULL}&dcMany=2`, { clock: true }, async ({ page, dialogs }) => {
+        await drag(page, 'd1', card(page, 'm2'))
+        await page.locator('.dcr-verdict-modal').waitFor()
+        await typeVerdict(page)
+        await page.evaluate(() => {
+          const gate = new Promise((resolve) => { window.__releaseRead = resolve })
+          window.__fakeHold = ({ table, op }) => {
+            if (table !== 'dc_requests' || (op !== 'update' && op !== 'select')) return {}
+            if (op === 'select') window.__reading = true
+            return { wait: op === 'select' ? gate : new Promise(() => {}) }
+          }
+        })
+        await saveButton(page).click()
+        await page.waitForFunction(() => window.__dcWrites.length === 1)
+        const [{ patch }] = await writes(page)
+        await page.clock.fastForward(21000)
+        await page.waitForFunction(() => window.__reading)
+        await page.clock.fastForward(21000)
+        await page.locator('.dcr-verdict-modal .btn-secondary:not(:disabled)').click()
+        await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
+        await patchDb(page, 'd1', {
+          applied: patch,
+          deleted: { deleted_at: new Date().toISOString() },
+          colleague: { check_status: 'not_matches', checked_at: new Date().toISOString() },
+        }[late])
+        await page.evaluate(() => { window.__fakeHold = null; window.__releaseRead() })
+        if (late === 'applied') {
+          await page.waitForFunction(() => window.__fakeDb.dc_request_audit_log.filter(e => e.dc_request_id === 'd1' && e.id !== 'al-1').length === 3)
+        } else if (late === 'deleted') await card(page, 'd1').waitFor({ state: 'detached' })
+        else await card(page, 'd1').locator('.dcb-verdict').waitFor()
+        await page.waitForTimeout(200)
+        assert.deepEqual(dialogs, [SILENT], late)
+        assert.equal(await page.locator('.dcr-verdict-modal').count(), 0)
+        assert.equal((await history(page, 'd1')).length, late === 'applied' ? 3 : 0)
+      })
+    }
+  })
+
+  // Перенос из «Проверки по договору» с итогом: запись уходит, а что с ней стало, страница не знает.
+  const sendVerdict = async (page, hook) => {
+    await drag(page, 'd1', card(page, 'm2'))
+    await page.locator('.dcr-verdict-modal').waitFor()
+    await typeVerdict(page)
+    await page.evaluate(hook)
+    await saveButton(page).click()
+    await page.waitForFunction(() => window.__dcWrites.length === 1)
+    const [{ patch }] = await writes(page)
+    return patch
+  }
+  const savedOnce = async (page, dialogs, message) => {
+    await page.evaluate(() => { window.__fakeHold = null })
+    await saveButton(page).click()
+    await page.locator('.dcr-verdict-modal').waitFor({ state: 'detached' })
+    await page.waitForFunction(() => window.__fakeDb.dc_request_audit_log.filter(e => e.dc_request_id === 'd1' && e.id !== 'al-1').length === 3)
+    await page.waitForTimeout(150)
+    assert.deepEqual((await history(page, 'd1')).map(e => e.field_name).sort(), ['check_result_notes', 'check_status', 'status'])
+    assert.deepEqual(dialogs, [message], 'своя запись — не «другой сотрудник»')
+    assert.ok((await ids(page, 'in_work')).includes('d1'))
+  }
+
+  it('запись дошла, а связь оборвалась: повторное «Сохранить» узнаёт свою запись и пишет «Историю»', async () => {
+    await run(`${FULL}&dcMany=2`, {}, async ({ page, dialogs }) => {
+      const patch = await sendVerdict(page, () => {
+        const gate = new Promise((resolve) => { window.__release = resolve })
+        window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update'
+          ? { wait: gate, error: { message: 'TypeError: Failed to fetch', code: '' } } : {})
+      })
+      await patchDb(page, 'd1', patch)
+      await page.evaluate(() => window.__release())
+      await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+      const failed = 'Ошибка сохранения результата проверки: TypeError: Failed to fetch'
+      assert.deepEqual(dialogs, [failed])
+      await savedOnce(page, dialogs, failed)
+    })
+  })
+
+  for (const [name, failRead] of [['отдаёт прежнюю строку', false], ['падает', true]]) {
+    it(`предел ожидания, перечитывание ${name}, запись доходит позже: следующее «Сохранить» узнаёт её`, async () => {
+      await run(`${FULL}&dcMany=2`, { clock: true }, async ({ page, dialogs }) => {
+        const patch = await sendVerdict(page, `window.__fakeHold = ({ table, op }) => {
+          if (table !== 'dc_requests') return {}
+          if (op === 'update') return { wait: new Promise(() => {}) }
+          return ${failRead} && op === 'select' ? { error: { message: 'сбой чтения', code: '' } } : {}
+        }`)
+        await page.locator('.dcb-board.is-waiting').waitFor()
+        await page.clock.fastForward(21000)
+        await page.locator('.dcr-verdict-modal .btn-primary:not(:disabled)').waitFor()
+        assert.deepEqual(dialogs, [SILENT])
+        await patchDb(page, 'd1', patch)
+        await savedOnce(page, dialogs, SILENT)
+      })
+    })
+  }
+
+  it('чужой результат виден у кнопок и при сорока файлах отчёта с прокруткой вниз', async () => {
+    await run(FULL, { height: 700 }, async ({ page }) => {
+      await page.evaluate(() => {
+        for (let i = 0; i < 40; i++) {
+          ;(window.__fakeDb.s3_documents ||= []).push({
+            id: `rep-${i}`, owner_type: 'dc_request', owner_id: 'd1', doc_category: 'check_report', file_name: `Отчёт ${i}.pdf`,
+            s3_key: `dc/${i}`, created_at: new Date().toISOString(),
+          })
+        }
+        window.__fakeTouch('s3_documents')
+      })
+      await revisit(page)
+      await openWindow(page, 'd1')
+      await win(page).getByRole('button', { name: '+ Итог проверки' }).click()
+      await typeVerdict(page)
+      await patchDb(page, 'd1', {
+        check_status: 'not_matches', check_result_notes: 'Замечание\n'.repeat(80), checked_by_name: 'Коллега', checked_at: new Date().toISOString(),
+      })
+      await saveButton(page).click()
+      await page.locator('.dcr-verdict-current').waitFor()
+      await page.locator('.dcr-verdict-body').evaluate((el) => { el.scrollTop = el.scrollHeight })
+      const seen = await page.evaluate(() => {
+        const box = selector => document.querySelector(selector).getBoundingClientRect()
+        const block = box('.dcr-verdict-current')
+        const button = box('.dcr-verdict-modal .btn-primary')
+        const hit = (x, y, selector) => !!document.elementFromPoint(x, y)?.closest(selector)
+        return {
+          files: document.querySelectorAll('.dcr-verdict-body .dcr-doc-chips > *').length,
+          block: hit(block.left + 20, block.top + 8, '.dcr-verdict-current') && hit(block.left + 20, block.bottom - 8, '.dcr-verdict-current'),
+          button: hit(button.left + button.width / 2, button.top + button.height / 2, '.btn-primary'),
+          order: block.bottom <= button.top, height: block.height <= window.innerHeight * 0.3 + 1,
+        }
+      })
+      assert.deepEqual(seen, { files: 40, block: true, button: true, order: true, height: true })
+    })
+  })
 
   it('медленное перечитывание после срока не затирает перенос', async () => {
     await run(`${FULL}&dcMany=2`, {}, async ({ page }) => {

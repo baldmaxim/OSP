@@ -1605,14 +1605,21 @@ function DcRequestsPage() {
     setDeadlinePopover({ id, rect: e.currentTarget.getBoundingClientRect() })
   }
 
+  const verdictRef = useRef(null)
+  verdictRef.current = verdictModal
+  // Записи открытого окна с неизвестным исходом ({ checkedAt, log, verdict, notes }): по checked_at своя запись узнаётся
+  // в перечитанной строке. Новое окно заводит новый список.
+  const attemptsRef = useRef([])
+  const savedResult = row => ({ check_status: row.check_status ?? null, check_result_notes: row.check_result_notes ?? null, checked_at: row.checked_at ?? null })
   // Открыть окно результата: на просмотр/правку или как обязательный шаг перед
   // сменой статуса (nextStatus). board — перенос на доске: { seen, drop }. Значения на открытии — условие записи.
   const openVerdictModal = (req, nextStatus = null, board = null) => {
+    attemptsRef.current = []
     setVerdictModal({
       board,
       seen: { status: board ? board.seen : req.status ?? null, check_status: req.check_status ?? null, checked_at: req.checked_at ?? null },
-      // Сохранённый результат на открытии: другой после конфликта — показывается над полями.
-      opened: { check_status: req.check_status ?? null, check_result_notes: req.check_result_notes ?? null, checked_at: req.checked_at ?? null },
+      // Сохранённый результат на открытии: другой после конфликта — показывается над кнопками.
+      opened: savedResult(req),
       requestId: req.id,
       nextStatus,
       verdict: hasVerdict(req) ? req.check_status : '',
@@ -1620,10 +1627,11 @@ function DcRequestsPage() {
     })
   }
 
-  // Не записалось не из-за самого заключения: сначала перечитываем. Наша запись всё же дошла (own) — это обычное сохранение.
-  // Иначе окно с набранным остаётся, прежние значения берутся из свежей строки, и повторное сохранение уже осознанное.
-  // Заявку увели со сверки или удалили — перевода этапа нет. Строки больше нет совсем — окно закрывает эффект ниже.
-  const keepVerdict = async (id, message, own = null) => {
+  // Не записалось не из-за самого заключения: сначала перечитываем. В строке наша запись (по любой из попыток) — это обычное
+  // сохранение; набранное после неё остаётся в окне. Иначе прежние значения берутся из свежей строки, и повторное сохранение
+  // уже осознанное. Заявку увели со сверки или удалили — перевода этапа нет. Строки нет совсем — окно закрывает эффект ниже.
+  const keepVerdict = async (id, message) => {
+    const attempts = attemptsRef.current
     let answered = false
     let told = false
     let timer
@@ -1643,13 +1651,23 @@ function DcRequestsPage() {
       clearTimeout(timer)
       const row = requestsRef.current.find(r => r.id === id)
       if (!row) return
-      // Время сравниваем как момент: сервер отдаёт его своим написанием.
-      if (own && Date.parse(row.checked_at) === Date.parse(own.checkedAt)) {
-        await own.log()
-        setVerdictModal(prev => (prev?.requestId === id ? null : prev))
+      // Время сравниваем как момент: сервер отдаёт его своим написанием. Узнанная попытка уходит из списка — «История» один раз.
+      const at = attempts.findIndex(a => Date.parse(row.checked_at) === Date.parse(a.checkedAt))
+      const own = at < 0 ? null : attempts.splice(at, 1)[0]
+      if (own) await own.log()
+      const shown = verdictRef.current
+      // Окно закрыто или открыто заново: показывать нечего.
+      if (attemptsRef.current !== attempts || shown?.requestId !== id) return
+      const edited = !!own && (shown.verdict !== own.verdict || (shown.notes.trim() || null) !== own.notes)
+      if (own && !edited) {
+        setVerdictModal(null)
         return
       }
-      if (row.deleted_at) alert('Заявку удалили: результат проверки не записан. Ваше заключение осталось в окне — его можно скопировать.')
+      if (edited) {
+        alert(row.deleted_at
+          ? 'Прежняя редакция заключения сохранена, а правки после неё — нет: заявку удалили. Они остались в окне — их можно скопировать.'
+          : 'Прежняя редакция заключения сохранена, а правки после неё — нет. Они остались в окне: проверьте и сохраните ещё раз.')
+      } else if (row.deleted_at) alert('Заявку удалили: результат проверки не записан. Ваше заключение осталось в окне — его можно скопировать.')
       else if (!told) alert(message)
       setVerdictModal((prev) => {
         if (prev?.requestId !== id) return prev
@@ -1657,6 +1675,7 @@ function DcRequestsPage() {
         return {
           ...prev,
           conflict: true,
+          ...(own ? { opened: savedResult(row) } : {}),
           seen: { status: row.status ?? null, check_status: row.check_status ?? null, checked_at: row.checked_at ?? null },
           ...(gone ? { nextStatus: null, board: null } : {}),
         }
@@ -1710,6 +1729,13 @@ function DcRequestsPage() {
         })
       }
     }
+    const attempts = attemptsRef.current
+    const attempt = { checkedAt, log, verdict: patch.check_status, notes }
+    // Исход записи известен — узнавать по ней нечего.
+    const forget = () => {
+      const at = attempts.indexOf(attempt)
+      if (at >= 0) attempts.splice(at, 1)
+    }
     const save = async (done) => {
       setVerdictSaving(true)
       try {
@@ -1723,10 +1749,12 @@ function DcRequestsPage() {
           ...(nextStatus ? { status: nextStatus } : {}),
         }
         const ordered = !!nextStatus && hasOrderColumns(requestsRef.current)
+        attempts.push(attempt)
         const { data, error } = await send(wherePrevious(db.from('dc_requests').update(full).eq('id', req.id), {
           check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status } : {}), deleted_at: null,
         }).select(ordered ? 'id, board_order_stage' : 'id'))
         if (error) throw error
+        forget()
         if (!data?.length) {
           done()
           await keepVerdict(req.id, 'Заявку уже изменил другой сотрудник, данные обновлены. Ваше заключение осталось в окне: проверьте и сохраните ещё раз.')
@@ -1742,8 +1770,10 @@ function DcRequestsPage() {
         setVerdictModal(null)
       } catch (err) {
         done()
+        // Код базы — запись точно не прошла. Обрыв связи, 5xx и молчание этого не говорят: попытка остаётся.
+        if (/^([0-9A-Z]{5}|PGRST\d+)$/.test(err?.code)) forget()
         if (err?.timeout) {
-          await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.', { checkedAt, log })
+          await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.')
           return
         }
         // PGRST204 / «column … in the schema cache» — в базе нет колонок результата
@@ -4469,16 +4499,6 @@ function DcRequestsPage() {
                   </div>
                 )}
 
-                {verdictModal.conflict && (req.check_status !== verdictModal.opened.check_status
-                  || (req.check_result_notes ?? null) !== verdictModal.opened.check_result_notes
-                  || new Date(req.checked_at || 0).getTime() !== new Date(verdictModal.opened.checked_at || 0).getTime()) && (
-                  <div className="dcr-verdict-note dcr-verdict-current">
-                    Сейчас в заявке: <strong>{CHECK_STATUS_LABEL[req.check_status || 'not_checked']}</strong>
-                    {' — '}<span style={{ whiteSpace: 'pre-wrap' }}>{req.check_result_notes || 'без заключения'}</span>
-                    <div>{req.checked_by_name || 'без имени'}{req.checked_at ? ` · ${formatDateTime(req.checked_at)}` : ''}</div>
-                  </div>
-                )}
-
                 <div className="dcr-verdict-field">
                   <label className="dcr-verdict-label">Исход проверки *</label>
                   <div className="dcr-verdict-options">
@@ -4539,6 +4559,17 @@ function DcRequestsPage() {
                   </div>
                 )}
               </div>
+
+              {/* Вне прокручиваемого тела: повторное сохранение после конфликта — только с этим перед глазами. */}
+              {verdictModal.conflict && (req.check_status !== verdictModal.opened.check_status
+                || (req.check_result_notes ?? null) !== verdictModal.opened.check_result_notes
+                || new Date(req.checked_at || 0).getTime() !== new Date(verdictModal.opened.checked_at || 0).getTime()) && (
+                <div className="dcr-verdict-note dcr-verdict-current">
+                  Сейчас в заявке: <strong>{CHECK_STATUS_LABEL[req.check_status || 'not_checked']}</strong>
+                  {' — '}<span style={{ whiteSpace: 'pre-wrap' }}>{req.check_result_notes || 'без заключения'}</span>
+                  <div>{req.checked_by_name || 'без имени'}{req.checked_at ? ` · ${formatDateTime(req.checked_at)}` : ''}</div>
+                </div>
+              )}
 
               <div className="modal-footer">
                 <button

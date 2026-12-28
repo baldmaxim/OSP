@@ -26,7 +26,7 @@ export default function DcBoardMenu({ req, anchor, set, canMove, blocked, waitin
       if (e.key === 'Escape') { onClose(); anchor.focus({ preventScroll: true }); return }
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
       e.preventDefault()
-      const items = [...ref.current.querySelectorAll('button:not(:disabled)')]
+      const items = [...ref.current.querySelectorAll('button:enabled')]
       const at = items.indexOf(document.activeElement)
       items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
     }
