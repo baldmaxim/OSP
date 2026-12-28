@@ -247,6 +247,12 @@ describe('состав договора и ПДЦ', () => {
 // ── Строки, материалы, разделы ──────────────────────────────────────────────
 
 describe('строки ПДЦ', () => {
+  it('прочитанные части отдаются как есть, пока ничего не прочитано — пустой список', () => {
+    const { contract, parts } = single([work('a')])
+    assert.deepEqual(derive(contract, null, undefined).parts, [])
+    assert.equal(derive(contract, parts, undefined).parts, parts)
+  })
+
   it('норма 1, другая, пустая и 0; ДМ; цена без текста; отрицательная цена; отброшенные строки', () => {
     const { part } = single([
       work('a', { volume: '10', materialPrice: '100', workPrice: '50', norm: '1.00', materials: 'Плитка', manufacturer: 'Завод' }),

@@ -220,6 +220,7 @@ const typedUnits = (value) => (value ? unitsOf(parseQty(value)) : 0)
  * drafts — { acts, requests } этого договора (можно не передавать).
  *
  * → Derived:
+ *   parts — прочитанные части в порядке refs, пока не читали — пустой список (из них названия и порядок разделов);
  *   loaded — части прочитаны (или читать нечего); rows, byId, rowsBySection (строки самого раздела),
  *   subtreeRows (вместе с вложенными разделами); pdc: Totals | null — по refs, done внутри — предъявлено;
  *   done — то же число; finished — всё предъявлено; incomplete — «ПДЦ неполная»; draftAct;
@@ -359,7 +360,7 @@ export function derive(contract, parts, drafts) {
   }), contract.number, contract.currency) : null
 
   return {
-    contract, loaded, rows, byId, rowsBySection, subtreeRows, pdc,
+    contract, parts: parts || [], loaded, rows, byId, rowsBySection, subtreeRows, pdc,
     done: pdc ? pdc.done : 0,
     // По объёмам, а не по деньгам: цены бывают отрицательными.
     finished: loaded && presentedActs.length > 0 && rows.every((r) => r.volumeUnits <= 0 || presentedUnits(r.id) >= r.volumeUnits),

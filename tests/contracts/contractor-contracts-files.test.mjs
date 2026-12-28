@@ -52,8 +52,7 @@ function setup(specs, { over = {}, acts = [], requests = [], docs = [] } = {}) {
     const { rows, rate, included } = specs[i]
     return buildPart(ref, { total: sumRows(rows), vatRate: rate === undefined ? '22.00' : rate, vatIncluded: included ?? true, rows, changes: null })
   })
-  // derive пока не отдаёт parts: разделы для ПДЦ и сметы берутся из них.
-  const derived = () => ({ ...derive(contract, parts, { acts, requests }), parts })
+  const derived = () => derive(contract, parts, { acts, requests })
   return { contract, parts, derived, acts, requests }
 }
 
