@@ -66,7 +66,8 @@ import { access } from '../lib/access.js'
 import { isFinalLoad, createdAfterLoad } from '../lib/loadStatus.js'
 import { READONLY_CODE, READONLY_TEXT } from '../lib/writeBarrier.js'
 import { cleanupUploadIntents, createUploadIntents } from '../lib/uploadIntents.js'
-import { SERVICE_PROFILES, TEXT as SERVICE_TEXT, hasKeyHeader } from '../lib/serviceApi.js'
+import { SERVICE_PROFILES, createKeyRoutes } from '../lib/serviceApi.js'
+import { registerDcRequestsCreateFiles } from './dcRequestsCreate.js'
 
 // owner_type → каталог в бакете. Расширять вместе с OWNER_TABLES и WRITE_RULES.
 export const FOLDER_BY_OWNER = {
@@ -395,7 +396,7 @@ export const SERVICE_FILES_BODY = PRESIGN_BODY.extend({ offset: any })
 const LIST_PAGE = 500
 const DOC_NOTE_MAX = 500
 
-export function registerS3Presign(app, { config, getS3, gatewayOn = false, isReadOnly = () => false, loadStatus = null, db = null, getServiceClient = null, security = null, serviceApi = null }) {
+export function registerS3Presign(app, { config, getS3, gatewayOn = false, isReadOnly = () => false, loadStatus = null, db = null, getServiceClient = null, security = null, serviceApi = null, dcRequestsCreate = null }) {
   const limits = {
     uploadMaxBytes: security?.uploadMaxBytes ?? 100 * 1024 * 1024,
     uploadMaxBytesRd: security?.uploadMaxBytesRd ?? 300 * 1024 * 1024,
@@ -985,39 +986,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
   }, handler: presign })
 
   // ── Служебные ключи: «Тендеры», «Заявки на ДС» (src/lib/serviceApi.js) ────────────────────────────────
-  // Проверка ключа: при успехе request.serviceCall = { key, profile, resource, release }; отказ — ответ { error, code }.
-  const keyCheck = (profile, resource) => async (request, reply) => {
-    request.serviceCall = { key: null, profile, resource, reason: null, rows: null, release: null }
-    const fail = (status, code, error, retryAfter = null) => {
-      if (retryAfter) reply.header('retry-after', String(retryAfter))
-      reply.code(status).header('cache-control', 'no-store').send({ error, code })
-      return false
-    }
-    if (!hasKeyHeader(request)) return fail(401, 'OSP_API_KEY_MISSING', SERVICE_TEXT.query)
-    if (request.headers.authorization) return fail(400, 'OSP_API_KEY_AUTH', SERVICE_TEXT.both)
-    if (!serviceApi || !gatewayOn) return fail(503, 'OSP_UNAVAILABLE', SERVICE_TEXT.off, 60)
-    const r = await serviceApi.admit(request, profile.scope)
-    request.serviceCall.key = r.key || null
-    if (!r.ok) {
-      request.serviceCall.reason = r.reason || null
-      return fail(r.status, r.code, r.message, r.retryAfter || null)
-    }
-    request.serviceCall.release = r.release
-    reply.raw.once('close', r.release)
-    // Клиент мог уйти, пока проверялся ключ: «close» уже был, второго не будет — место одновременного запроса осталось бы занятым.
-    if (reply.raw.destroyed) {
-      r.release()
-      return fail(499, 'OSP_CLIENT_CLOSED', 'Клиент закрыл соединение до ответа')
-    }
-    return true
-  }
-  const keyDone = async (request, reply) => {
-    const call = request.serviceCall
-    if (!call) return
-    call.release?.()
-    serviceApi?.log(request, reply, call)
-  }
-  if (!app.hasRequestDecorator('serviceCall')) app.decorateRequest('serviceCall', null)
+  const { check: keyCheck, done: keyDone } = createKeyRoutes(app, { serviceApi, ready: gatewayOn })
 
   for (const profile of SERVICE_PROFILES) {
     app.route({ method: 'GET', url: profile.meUrl, exposeHeadRoute: false, config: {
@@ -1050,4 +1019,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
       return presign(request, reply)
     } })
   }
+
+  // Клиентский ключ «Заявки на ДС: только создание»: из действий с файлами — только upload и confirm к заявке этого же ключа.
+  registerDcRequestsCreateFiles(app, { keyCheck, keyDone, presign, getServiceClient, origins: dcRequestsCreate })
 }

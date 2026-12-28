@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiKeys } from '../../api'
 import {
-  COUNTERPARTIES_KIND, DC_REQUESTS_SCOPE, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
+  COUNTERPARTIES_KIND, DC_REQUESTS_CREATE_SCOPE, DC_REQUESTS_SCOPE, DOC_REVIEW_SCOPE, ESTIMAT_SCOPE, TENDERS_SCOPE, KEY_LIMITS, KEY_STATUS, NAME_MAX, NOTE_MAX, accessEditable, callReasonText, callResourceText, checkUrl,
   curlExample, exampleUrl, formatDate, formatDateTime, kindLabel, keyFormError, keyLimits, keyPatch, keyResource, resourceLabel, scopeChoiceAllowed, scopeKind, usageText,
 } from '../../utils/apiKeys'
 import './ApiKeysTab.css'
@@ -113,7 +113,8 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
             <input type="text" value={form.name} maxLength={NAME_MAX} autoFocus={!editing}
               onChange={(e) => set({ name: e.target.value })}
               placeholder={kind === DOC_REVIEW_SCOPE ? 'Например: ПК юриста ОСП, к. 305'
-                : kind === COUNTERPARTIES_KIND ? 'Например: Система закупок — сверка контрагентов' : 'Например: Тендерный отдел — расчёты для заказчиков'} />
+                : kind === COUNTERPARTIES_KIND ? 'Например: Система закупок — сверка контрагентов'
+                  : kind === DC_REQUESTS_CREATE_SCOPE ? 'Например: ООО «Название» — подача заявок на ДС' : 'Например: Тендерный отдел — расчёты для заказчиков'} />
           </label>
 
           <fieldset className="ak-scopes" disabled={!editableAccess}>
@@ -134,12 +135,13 @@ function KeyDrawer({ keyRow = null, resources, today, onClose, onSaved }) {
               {kind === COUNTERPARTIES_KIND && 'Внешний API «Контрагенты»: поиск и карточки (чтение), отчёт Контур.Фокуса (чтение, загрузка). Каждое право открывает только свои адреса, не отмеченное ключ получить не сможет (ответ 403). Расценки, EstiMat и выгрузка заявок этому ключу недоступны.'}
               {kind === TENDERS_SCOPE && 'Служебный ключ без учётки: читает и меняет всё в «Тендерах», «Тендерах на материалы» и «ВОРах и РД», как веб-версия. Правила базы по строкам, запреты закрытия тендера ОС без понятийного соглашения и переноса раздела к нему не применяются; автор в журналах пуст. Выдавайте только доверенной системе.'}
               {kind === DC_REQUESTS_SCOPE && 'Служебный ключ без учётки: читает и меняет заявки на ДС всех объектов, их историю и файлы, как веб-версия, в том числе «Статус ОКС», который в портале меняет только отдел по удорожанию. Удалить заявку безвозвратно не может. Правила базы по строкам к нему не применяются. Выдавайте только доверенной системе.'}
+              {kind === DC_REQUESTS_CREATE_SCOPE && 'Клиентский ключ: создаёт заявки на ДС и в течение суток прикладывает файлы к своим заявкам. Изменить, удалить и прочитать заявку не может. Для выбора видит названия всех объектов, названия и ИНН всех контрагентов. Название ключа сотрудники увидят как автора заявки. Один ключ — одному клиенту.'}
               {kind === 'rates' && 'Расценки — только чтение. Не отмеченный ресурс ключ получить не сможет (ответ 403).'}
             </p>
             {canIssueOtherKinds && <p className="adm-drawer-note">
               {editing
                 ? 'Тип уже выданного ключа нельзя менять. Для другого типа отзовите ключ и выпустите новый.'
-                : 'Выберите права одного типа: расценки, «Контрагенты» или один из отдельных типов — EstiMat, выгрузку заявок, «Тендеры» либо «Заявки на ДС». Для каждого типа нужен свой ключ.'}
+                : 'Выберите права одного типа: расценки, «Контрагенты» или один из отдельных типов — EstiMat, выгрузку заявок, «Тендеры», «Заявки на ДС» с полным доступом или только с созданием. Для каждого типа нужен свой ключ.'}
             </p>}
           </fieldset>
 
@@ -224,6 +226,10 @@ function SecretDialog({ issued, resources, onClose }) {
           {kind === DC_REQUESTS_SCOPE && <> Это служебный ключ API «Заявки на ДС»: передаётся только в заголовке <code>X-API-Key</code> к
             {' '}<code>{origin}/api/db/…</code> и <code>{origin}/api/dc-requests-api/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
             {' '}пределы: {keyLimits(issued.key.scopes)}. Ключ меняет данные без автора — храните его как пароль администратора.</>}
+          {kind === DC_REQUESTS_CREATE_SCOPE && <> Это клиентский ключ «Заявки на ДС: только создание»: передаётся только в заголовке <code>X-API-Key</code>,
+            {' '}со страниц в браузере не работает. Новая заявка — <code>{origin}/api/dc-requests-create/v1/requests</code>, файлы к ней —
+            {' '}<code>{origin}/api/dc-requests-create/v1/files</code>; проверка — <code>{checkUrl(origin, resource)}</code>;
+            {' '}пределы: {keyLimits(issued.key.scopes)}.</>}
           {kind === 'rates' && <> Он передаёт его в заголовке <code>X-API-Key</code>; проверка — <code>{checkUrl(origin, resource)}</code>.</>}
         </p>
         <div className="ak-modal-actions">
@@ -408,6 +414,7 @@ export default function ApiKeysTab({ notify = () => {} }) {
   const counterpartiesResources = resources.filter((r) => scopeKind([r.code]) === COUNTERPARTIES_KIND)
   const tendersResource = resources.find((r) => r.code === TENDERS_SCOPE)
   const dcRequestsResource = resources.find((r) => r.code === DC_REQUESTS_SCOPE)
+  const dcRequestsCreateResource = resources.find((r) => r.code === DC_REQUESTS_CREATE_SCOPE)
 
   const hideHelp = () => {
     setHelpHidden(true)
@@ -489,6 +496,12 @@ export default function ApiKeysTab({ notify = () => {} }) {
               заголовке <code>X-API-Key</code>: данные — <code>{origin}/api/db/…</code> (как в веб-версии), файлы —
               {' '}<code>{origin}/api/dc-requests-api/v1/files</code>, проверка — <code>{checkUrl(origin, dcRequestsResource)}</code>.
               Пределы на ключ: {KEY_LIMITS[DC_REQUESTS_SCOPE]}. Ключ без учётки: видны заявки всех объектов.
+            </p>}
+            {dcRequestsCreateResource && <p>
+              Клиенту, который только подаёт заявки на ДС, — ключ «{dcRequestsCreateResource.label}». Передаётся только в заголовке
+              {' '}<code>X-API-Key</code>: новая заявка — <code>{origin}/api/dc-requests-create/v1/requests</code>, проверка —
+              {' '}<code>{checkUrl(origin, dcRequestsCreateResource)}</code>. Пределы на ключ: {KEY_LIMITS[DC_REQUESTS_CREATE_SCOPE]}.
+              Реестр, правка и удаление ему закрыты.
             </p>}
           </div>
           <button type="button" className="adm-drawer-close ak-help-close" onClick={hideHelp} aria-label="Скрыть подсказку">×</button>

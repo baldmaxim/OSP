@@ -408,9 +408,12 @@ describe('osp-api: права объявлены на маршруте, закр
     // Внешние API «Тендеры» и «Заявки на ДС» (src/lib/serviceApi.js): служебный ключ только в заголовке X-API-Key. `app` — прежний портал (без шлюза):
     // 503 на ключ. `newPortalApp` — шлюз есть, ключей в фальшивой базе нет: без ключа — 401, ключ с входом пользователя — 400,
     // неизвестный ключ — 401. Права ключа в шлюзе — tests/osp-api/tenders-api.test.mjs и dc-requests-api.test.mjs.
+    // Клиентский ключ «Заявки на ДС: только создание» — те же правила передачи ключа; его границы — dc-requests-create.test.mjs.
     for (const [method, url, owner_type] of [['GET', '/api/tenders-api/v1/me'], ['POST', '/api/tenders-api/v1/files', 'tender'],
-      ['GET', '/api/dc-requests-api/v1/me'], ['POST', '/api/dc-requests-api/v1/files', 'dc_request']]) {
-      const payload = method === 'POST' ? { action: 'list', owner_type, owner_id: '0f0e0d0c-0b0a-4908-8706-050403020100' } : undefined
+      ['GET', '/api/dc-requests-api/v1/me'], ['POST', '/api/dc-requests-api/v1/files', 'dc_request'],
+      ...['me', 'objects', 'counterparties'].map((name) => ['GET', `/api/dc-requests-create/v1/${name}`]),
+      ['POST', '/api/dc-requests-create/v1/requests'], ['POST', '/api/dc-requests-create/v1/files']]) {
+      const payload = method === 'POST' ? { ...(owner_type ? { action: 'list', owner_type } : {}), owner_id: '0f0e0d0c-0b0a-4908-8706-050403020100' } : undefined
       const off = async (headers = {}) => (await app.inject({ method, url, headers, payload })).statusCode
       const on = async (headers = {}, query = '') => (await newPortalApp.inject({ method, url: url + query, headers, payload })).statusCode
       measured[`${method} ${url}`] = {

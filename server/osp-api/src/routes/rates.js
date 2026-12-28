@@ -10,7 +10,7 @@
 // не логируется (app.js пишет в журнал только шаблон маршрута). Инструкция для потребителя — docs/RATES_API.md.
 import { access } from '../lib/access.js'
 import { dbUnavailable, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT } from '../lib/db.js'
-import { RATE_RESOURCE_CODES, NON_RATES_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE, DC_REQUESTS_SCOPE, COUNTERPARTIES_FAMILY, scopeFamily, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
+import { RATE_RESOURCE_CODES, NON_RATES_SCOPES, ESTIMAT_SCOPE, DOC_REVIEW_SCOPE, TENDERS_SCOPE, DC_REQUESTS_SCOPE, DC_REQUESTS_CREATE_SCOPE, COUNTERPARTIES_FAMILY, scopeFamily, isDedicatedEstimatKey, REFUSALS } from '../lib/apiKeys.js'
 import { OPEN_ROUTES } from '../open-routes.js'
 
 export const CORS_HEADERS = {
@@ -27,6 +27,7 @@ const NOT_FOR_RATES = {
   [COUNTERPARTIES_FAMILY]: 'Ключ «Контрагентов» не предназначен для API расценок',
   [TENDERS_SCOPE]: 'Ключ API «Тендеры» не предназначен для API расценок',
   [DC_REQUESTS_SCOPE]: 'Ключ API «Заявки на ДС» не предназначен для API расценок',
+  [DC_REQUESTS_CREATE_SCOPE]: 'Клиентский ключ «Заявки на ДС» не предназначен для API расценок',
 }
 const NOT_FOR_RATES_DEFAULT = 'Ключ не предназначен для API расценок'
 
