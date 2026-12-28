@@ -24,7 +24,7 @@ export const FILE = { id: UUID, category: STR, name: STR, size: nul(INT), mime: 
 
 // Словари значений — те же, что в ТЗ, раздел 2, и в CHECK базы (migration/yandex/20270219, 20270202, 20260906).
 export const REQUEST_TYPES = ['dp', 'ds', 'dp_conclusion']
-export const REQUEST_STATUSES = ['no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
+export const REQUEST_STATUSES = ['cancelled', 'no_iv_visa', 'new', 'in_progress', 'edo', 'signal', 'accounting', 'done', 'awaiting_scan']
 export const RECORD_TYPES = ['dp', 'ds_vor', 'ds_extra']
 // Статусы журнала обработки ИИ — те же, что в CHECK таблицы osp_private.doc_check_request_processing (миграция 20270406).
 export const PROCESSING_STATUS_VALUES = ['exported', 'processing', 'done', 'failed']

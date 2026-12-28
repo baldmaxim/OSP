@@ -35,6 +35,7 @@ import {
   CLOSED_DOC_CHECK_STATUSES,
   NO_ASSIGNEE,
   NO_CARD_COUNTS,
+  CANCELLED,
   NO_IV_VISA,
   assigneeIdsToSave,
   assigneeStaffOptions,
@@ -91,8 +92,9 @@ const VIEW_KEY = 'docCheckView'
 // нет ни на доске (и самой колонки), ни в реестре.
 const HIDE_NO_VISA_KEY = 'docCheckHideNoIvVisa'
 const NO_VISA_LABEL = DOC_CHECK_STATUS_LABEL[NO_IV_VISA]
-const HIDDEN_NO_VISA = [NO_IV_VISA]
-const NO_HIDDEN = []
+// «Скрыть «Отмена заявки»» (28.12.2026) — такая же кнопка для самой левой колонки.
+const HIDE_CANCELLED_KEY = 'docCheckHideCancelled'
+const CANCELLED_LABEL = DOC_CHECK_STATUS_LABEL[CANCELLED]
 const QUIET_RELOAD_MS = 30000
 
 function readStored(key, fallback) {
@@ -172,6 +174,11 @@ export default function DocCheckRequestsPage() {
   const [filterAssignees, setFilterAssignees] = useState([])
   const [filterDeadline, setFilterDeadline] = useState('')
   const [hideNoVisa, setHideNoVisa] = useState(() => readStored(HIDE_NO_VISA_KEY, false) === true)
+  const [hideCancelled, setHideCancelled] = useState(() => readStored(HIDE_CANCELLED_KEY, false) === true)
+  const hiddenStatuses = useMemo(
+    () => [hideCancelled && CANCELLED, hideNoVisa && NO_IV_VISA].filter(Boolean),
+    [hideCancelled, hideNoVisa],
+  )
 
   const [formFor, setFormFor] = useState(null)   // { request, status } | null
   // Кому всплывает большое окно о новой заявке на заключение ДП (DpRequestAlert) — список ведёт администратор; до 19.11.2026 —
@@ -182,6 +189,7 @@ export default function DocCheckRequestsPage() {
 
   useEffect(() => { writeStored(VIEW_KEY, view) }, [view])
   useEffect(() => { writeStored(HIDE_NO_VISA_KEY, hideNoVisa) }, [hideNoVisa])
+  useEffect(() => { writeStored(HIDE_CANCELLED_KEY, hideCancelled) }, [hideCancelled])
 
   // Имя в истории — и «кто удалил» в «Удалённых»: без ФИО в профиле — почта, а не безликое «Пользователь».
   const author = userProfile?.full_name || user?.email || 'Пользователь'
@@ -610,7 +618,7 @@ export default function DocCheckRequestsPage() {
     const q = search.trim().toLowerCase()
     const byNumber = requestNumberQuery(q)
     return inMode.filter(r => {
-      if (hideNoVisa && r.status === NO_IV_VISA) return false
+      if (hiddenStatuses.includes(r.status)) return false
       if (filterObjectIds.length && !filterObjectIds.includes(r.object_id)) return false
       if (filterCounterpartyIds.length && !filterCounterpartyIds.includes(r.counterparty_id)) return false
       if (filterTypes.length && !filterTypes.includes(r.doc_type)) return false
@@ -626,7 +634,7 @@ export default function DocCheckRequestsPage() {
       ].some(v => (v || '').toLowerCase().includes(q))
     })
   }, [inMode, search, filterObjectIds, filterCounterpartyIds, filterTypes, filterAssignees,
-    filterDeadline, employees, hideNoVisa])
+    filterDeadline, employees, hiddenStatuses])
 
   // Реестр — в порядке колонок доски, внутри колонки — как на доске; удалённые — сначала последние.
   const listRows = useMemo(() => {
@@ -680,8 +688,9 @@ export default function DocCheckRequestsPage() {
   const activeFilters = [filterObjectIds, filterCounterpartyIds, filterTypes, filterAssignees]
     .filter(list => list.length > 0).length + (filterDeadline ? 1 : 0)
   const hasFilters = activeFilters > 0 || search.trim() !== ''
-  // На кнопке «Фильтры» телефона считается и «Скрыть «Нет визы ИВ»» (сама кнопка — в той же панели), хоть «Сбросить» его не снимает.
-  const filtersBadge = activeFilters + (hideNoVisa ? 1 : 0)
+  // На кнопке «Фильтры» телефона считаются и «Скрыть «Отмена заявки»», «Скрыть «Нет визы ИВ»» (сами кнопки — в той же
+  // панели), хоть «Сбросить» их не снимает.
+  const filtersBadge = activeFilters + hiddenStatuses.length
   const resetFilters = () => {
     setSearch(''); setFilterObjectIds([]); setFilterCounterpartyIds([]); setFilterTypes([])
     setFilterAssignees([]); setFilterDeadline('')
@@ -694,6 +703,10 @@ export default function DocCheckRequestsPage() {
   const noVisaHint = hideNoVisa
     ? `Колонка «${NO_VISA_LABEL}» скрыта${hiddenNoVisa ? ` (заявок: ${hiddenNoVisa})` : ''}. Нажмите, чтобы показать`
     : `Скрыть колонку «${NO_VISA_LABEL}» на доске и её заявки в реестре`
+  const hiddenCancelled = hideCancelled ? inMode.filter(r => r.status === CANCELLED).length : 0
+  const cancelledHint = hideCancelled
+    ? `Колонка «${CANCELLED_LABEL}» скрыта${hiddenCancelled ? ` (заявок: ${hiddenCancelled})` : ''}. Нажмите, чтобы показать`
+    : `Скрыть колонку «${CANCELLED_LABEL}» на доске и её заявки в реестре`
 
   // Шапка над доской (название, поиск, фильтры) тоже двигает доску: нажать мышью на свободное место и вести влево-вправо
   // (11.11.2026, просьба пользователя). Кнопки, поля и списки работают как обычно. Тот же жест, что на самой доске.
@@ -994,6 +1007,13 @@ export default function DocCheckRequestsPage() {
         />
         <button
           type="button"
+          className={`dc-mode-toggle dc-hide-col${hideCancelled ? ' is-active' : ''}`}
+          aria-pressed={hideCancelled}
+          title={cancelledHint}
+          onClick={() => setHideCancelled(v => !v)}
+        ><IconEyeOff size={15} />Скрыть «{CANCELLED_LABEL}»{hiddenCancelled > 0 ? ` (${hiddenCancelled})` : ''}</button>
+        <button
+          type="button"
           className={`dc-mode-toggle dc-hide-col${hideNoVisa ? ' is-active' : ''}`}
           aria-pressed={hideNoVisa}
           title={noVisaHint}
@@ -1020,7 +1040,7 @@ export default function DocCheckRequestsPage() {
           canEdit={canEditSection}
           addOnly={createOnly ? 'new' : null}
           hasBoardFields={hasBoardFields}
-          hiddenStatuses={hideNoVisa ? HIDDEN_NO_VISA : NO_HIDDEN}
+          hiddenStatuses={hiddenStatuses}
           onOpen={setDetailId}
           onMove={actions.onMove}
           onAdd={actions.onAdd}
@@ -1030,7 +1050,7 @@ export default function DocCheckRequestsPage() {
         />
       ) : visible.length === 0 ? (
         <div className="dc-empty">
-          {(hasFilters || hiddenNoVisa > 0) && inMode.length > 0 ? 'Ничего не найдено — попробуйте изменить фильтры'
+          {(hasFilters || hiddenNoVisa > 0 || hiddenCancelled > 0) && inMode.length > 0 ? 'Ничего не найдено — попробуйте изменить фильтры'
             : mode === 'deleted' ? 'Удалённых заявок нет'
               : mode === 'archive' ? 'В архиве пусто'
                 : scopeIds.length ? 'По вашим объектам заявок пока нет.'
