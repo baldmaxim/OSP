@@ -115,7 +115,9 @@
   /* Действие шага — в нижней панели; в сводке оно не повторяется. */
   .ccn-screen .bid-ws:has(.kp-bar) .doc-tree-action { display: none; }
   /* В списках актов и заявок панели шагов нет, а подсказку наведением с телефона не увидеть: причина — текстом под кнопкой. */
-  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-confirm { flex-direction: column; }
+  /* Доля 40 %, а не длина причины: иначе она выталкивает соседнюю кнопку на отдельную строку. */
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action { align-items: flex-start; }
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-confirm { flex: 1 1 40%; flex-direction: column; }
   .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-left { position: static; width: auto; height: auto; margin-top: 0.25rem; clip-path: none; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
   .ccn-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
   .ccn-screen .tsc-title h1 { flex: 1 1 100%; }

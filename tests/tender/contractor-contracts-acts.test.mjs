@@ -556,6 +556,9 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
       return { shown: text.width > 100 && text.height > 10, under: text.top >= above.bottom - 1 }
     })
     assert.deepEqual(reason, { shown: true, under: true })
+    // Длинная причина не переносит «Новый акт» под соседнюю кнопку: обе в одном ряду.
+    const [template, create] = await Promise.all(['Шаблон КС-2', 'Новый акт'].map((name) => button(page, name).boundingBox()))
+    assert.equal(Math.round(create.y), Math.round(template.y))
     await has(page.locator('.bid-vs-wrap .kp-left'), 'Сначала предъявите или удалите черновик акта № 2')
     assert.equal(await sideways(page), 0)
     await done()
