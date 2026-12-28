@@ -104,7 +104,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env, st
       stderr.write('Получена команда остановки (stop): останавливаюсь после текущего шага.\n')
       abort.abort()
     }
-    const opts = { config, paths, secret, env, signal: abort.signal, onStopRequest, lockAddress: deps.lockAddress, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs, aiDeps: deps.aiDeps, notifyDeps: deps.notifyDeps }
+    const opts = { config, paths, secret, env, signal: abort.signal, onStopRequest, lockAddress: deps.lockAddress, fetchImpl: deps.fetchImpl, sleep: deps.sleep, now: deps.now, apply: deps.apply, reconcile: deps.reconcile, makeApply: deps.makeApply, makeReconcile: deps.makeReconcile, apiOptions: deps.apiOptions, pollMs: deps.pollMs, aiDeps: deps.aiDeps, notifyDeps: deps.notifyDeps, analysisDeps: deps.analysisDeps }
     const outcome = command === 'once' ? await runOnce(opts) : await runLoop(opts)
     if (outcome.exitCode === EXIT.LOCKED) stderr.write(`${outcome.error.message}. Вторая копия не нужна.\n`)
     else if (outcome.exitCode === EXIT.STOPPED) stderr.write(`Опрос остановлен: ${outcome.stopped?.message ?? 'ключ не принят'}\n`)

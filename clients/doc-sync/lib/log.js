@@ -5,7 +5,8 @@
 // файлов: логгер сам выбрасывает поля с именами ключей и вычищает известные секреты из любой строки.
 //
 // status.json (в папке данных) — для команды status и для человека: последний цикл, счётчики, последние ошибки с
-// HTTP-кодом и `code`, состояние «опрос остановлен: <текст>», сводка очереди ИИ (`ai`, ai.js). Пишется атомарно.
+// HTTP-кодом и `code`, состояние «опрос остановлен: <текст>», сводка очереди ИИ (`ai`, ai.js) и «ИИ-анализа» (`analysis`,
+// analysis.js). Пишется атомарно.
 import fs from 'node:fs'
 import path from 'node:path'
 import { atomicWriteFile } from './util.js'
@@ -115,6 +116,7 @@ const freshStatus = () => ({
   lastCycle: null,
   lastSuccessAt: null,
   ai: null,
+  analysis: null,
   counters: { cycles: 0, complete: 0, notModified: 0, partial: 0, failed: 0, packages: 0, errors: 0 },
   errors: [],
 })
@@ -125,7 +127,7 @@ export async function createStatus({ file, now = () => new Date(), secrets = () 
   let data = freshStatus()
   try {
     const previous = JSON.parse(await fsp.readFile(file, 'utf8'))
-    data = { ...data, counters: { ...data.counters, ...(previous.counters ?? {}) }, errors: Array.isArray(previous.errors) ? previous.errors.slice(-MAX_STATUS_ERRORS) : [], lastCycle: previous.lastCycle ?? null, lastSuccessAt: previous.lastSuccessAt ?? null, ai: previous.ai ?? null }
+    data = { ...data, counters: { ...data.counters, ...(previous.counters ?? {}) }, errors: Array.isArray(previous.errors) ? previous.errors.slice(-MAX_STATUS_ERRORS) : [], lastCycle: previous.lastCycle ?? null, lastSuccessAt: previous.lastSuccessAt ?? null, ai: previous.ai ?? null, analysis: previous.analysis ?? null }
   } catch { /* первого статуса ещё нет или он повреждён — начинаем с чистого */ }
   let chain = Promise.resolve()
 

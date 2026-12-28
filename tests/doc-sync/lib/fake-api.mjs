@@ -142,6 +142,11 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     if (fault) {
       fault.used++
       if (fault.drop) { req.socket.destroy(); return }
+      // loseReply: запрос выполнен, а ответ до клиента не дошёл.
+      if (fault.loseReply) {
+        res.writeHead = () => res
+        res.end = () => { req.socket.destroy(); return res }
+      }
       if (fault.hang) return
       if (fault.truncate) {
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': 100000 })
@@ -393,7 +398,7 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     revokeKey(key = TEST_KEY) { state.revoked.add(key) },
     // match — префикс пути, RegExp или функция({path, method}); skip — сколько подходящих запросов пропустить;
     // times — сколько раз сработать. Действие: status (+ retryAfter, html, code, error, noCode — JSON { error } без code, plainJson — JSON без
-    // строки error), drop, truncate, redirect,
+    // строки error), drop, loseReply, truncate, redirect,
     // invalidJson, corrupt (hash не совпадёт), badIndexEtag, hang (не отвечать).
     fault(spec) {
       const fault = { match: null, skip: 0, times: 1, ...spec, seen: 0, used: 0 }

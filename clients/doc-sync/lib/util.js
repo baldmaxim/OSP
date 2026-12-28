@@ -28,6 +28,17 @@ export const throwIfAborted = (signal) => {
   if (signal?.aborted) throw new AbortedError()
 }
 
+// Взаимное исключение в порядке очереди: вызовы выполняются по одному, и каждый дождётся своей очереди. Им цикл выгрузки
+// (раскладка файлов) и служба анализа (сбор путей) не мешают друг другу.
+export function createMutex() {
+  let tail = Promise.resolve()
+  return (fn) => {
+    const run = tail.then(() => fn())
+    tail = run.then(() => {}, () => {})
+    return run
+  }
+}
+
 // Предел одного таймера Node: сверх 2^31−1 мс значение превращается в 1 мс, и пауза «в сутки» выродилась бы в мгновенную.
 export const MAX_TIMER_MS = 2 ** 31 - 1
 
