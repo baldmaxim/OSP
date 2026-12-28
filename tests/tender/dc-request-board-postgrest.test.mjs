@@ -39,9 +39,11 @@ describe('Доска заявок на ДС: тест повторяет зап�
       '(isCheck ? selected : selected.single())',
       // openVerdictModal и handleSaveVerdict
       'seen: { status: board ? board.seen : req.status ?? null, check_status: req.check_status ?? null, checked_at: req.checked_at ?? null }',
-      "db.from('dc_requests').update(full).eq('id', req.id), { check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status, deleted_at: null } : {}), }).select(ordered ? 'id, board_order_stage' : 'id'))",
-      // writeShifts и movePlace
-      "db.from('dc_requests').update({ [target.order]: shift.value }).eq('id', shift.id), { [target.field]: row?.[target.field] ?? null, deleted_at: null }, ).select('id'))",
+      "db.from('dc_requests').update(full).eq('id', req.id), { check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status } : {}), deleted_at: null, }).select(ordered ? 'id, board_order_stage' : 'id'))",
+      // placeForDrop, writeShifts и movePlace
+      'const seenOf = id => rows.find(r => r.id === id)[target.field] ?? null',
+      'return { value: place.value, shifts: place.shifts.map(shift => ({ ...shift, seen: seenOf(shift.id) })) }',
+      "db.from('dc_requests').update({ [target.order]: shift.value }).eq('id', shift.id), { [target.field]: shift.seen, deleted_at: null }, ).select('id'))",
       "db.from('dc_requests').update({ [target.order]: place.value }).eq('id', id), { [target.field]: seen, deleted_at: null }, ).select('id'))",
     ]) assert.ok(page.includes(fragment), `страница изменилась, тест надо обновить: ${fragment}`)
   })
@@ -86,20 +88,23 @@ function openPage(db, userId) {
     if (!drop) return NO_PLACE
     const target = BOARD_SETS[key]
     const list = rows.filter((r) => !r.deleted_at && r.id !== req.id && target.valueOf(r) === drop.column)
-    return placeFor(target, list, drop.beforeId, row(req.id))
+    const place = placeFor(target, list, drop.beforeId, row(req.id))
+    const seenOf = (id) => list.find((r) => r.id === id)[target.field] ?? null
+    return { value: place.value, shifts: place.shifts.map((shift) => ({ ...shift, seen: seenOf(shift.id) })) }
   }
   const writeShifts = async (key, shifts) => {
     const target = BOARD_SETS[key]
     const written = []
     for (const shift of shifts) {
-      const current = row(shift.id)
       const { data, error } = await boardWrite(wherePrevious(
         db.from('dc_requests').update({ [target.order]: shift.value }).eq('id', shift.id),
-        { [target.field]: current?.[target.field] ?? null, deleted_at: null },
+        { [target.field]: shift.seen, deleted_at: null },
       ).select('id'))
       if (error) throw error
       written.push(data.length)
-      if (data?.length) patchRow(shift.id, { [target.order]: shift.value })
+      // Пока ответ шёл, соседа могли увести: в новой колонке у него своё место.
+      const current = row(shift.id)
+      if (data?.length && current && (current[target.field] ?? null) === shift.seen) patchRow(shift.id, { [target.order]: shift.value })
     }
     return written
   }
@@ -145,7 +150,7 @@ function openPage(db, userId) {
     }
     const ordered = !!nextStatus && hasOrderColumns(rows)
     const res = await send(wherePrevious(db.from('dc_requests').update(full).eq('id', req.id), {
-      check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status, deleted_at: null } : {}),
+      check_status: seen.check_status, checked_at: seen.checked_at, ...(nextStatus ? { status: seen.status } : {}), deleted_at: null,
     }).select(ordered ? 'id, board_order_stage' : 'id'))
     if (res.data?.length) {
       patchRow(req.id, {
@@ -475,7 +480,11 @@ describe('Доска заявок на ДС: запросы страницы ч�
         nothing(await cost.saveSubmission(ids.work, 'submission_check', 'submitted'), `${what}: ОКС`)
         const modal = editor.openVerdictModal(editor.row(ids.check), 'in_work')
         nothing(await editor.saveVerdict({ ...modal, verdict: 'matches', notes: '' }), `${what}: итог проверки`)
-        assert.deepEqual(await editor.writeShifts('stage', [{ id: ids.work, value: 5 }]), [0], `${what}: раздвижка соседа`)
+        // Только заключение, без смены этапа: у удалённой заявки прежние значения те же — не пускает одно deleted_at.
+        nothing(await editor.saveVerdict({ ...editor.openVerdictModal(editor.row(ids.check)), verdict: 'matches', notes: 'правка' }),
+          `${what}: итог без смены этапа`)
+        // seen — статус соседа, каким он был при расчёте сдвигов.
+        assert.deepEqual(await editor.writeShifts('stage', [{ id: ids.work, value: 5, seen: 'in_work' }]), [0], `${what}: раздвижка соседа`)
         assert.deepEqual(ids.all.map(stored), before_, `${what}: строки не тронуты`)
       }
       const seed = () => {
