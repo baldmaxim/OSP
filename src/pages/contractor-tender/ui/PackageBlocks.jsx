@@ -1,7 +1,6 @@
+import { Block, EmptyBlock, Files } from '../../../components/contractor/cabinet-files'
 import { pluralRu } from '../../../utils/tenderScreenModel'
 import { PACKAGE_BLOCK_TITLES } from '../model/contractorTenderModel'
-import ContractorFiles from './ContractorFiles'
-import { IconChevron } from './icons'
 
 const FILE_WORDS = ['файл', 'файла', 'файлов']
 
@@ -15,25 +14,13 @@ export default function PackageBlocks({ blocks, closed, onToggle, onDownload }) 
       {blocks.map(({ key, files, loading, failed }) => {
         const title = PACKAGE_BLOCK_TITLES[key]
         if (!files.length) {
-          return (
-            <div key={key} className="ctp-block is-empty" data-block={key}>
-              <div className="ctp-block-head">
-                <span className="ctp-chev" aria-hidden="true" />
-                <span className="ctp-block-title">{title}</span> <span className="ctp-block-count">· {loading ? 'загрузка…' : failed ? 'не удалось загрузить' : 'ещё не опубликовано'}</span>
-              </div>
-            </div>
-          )
+          return <EmptyBlock key={key} name={key} title={title} text={loading ? 'загрузка…' : failed ? 'не удалось загрузить' : 'ещё не опубликовано'} />
         }
         return (
-          <details key={key} className="ctp-block" data-block={key} open={!closed.includes(key)} onToggle={(e) => onToggle(key, e.currentTarget.open)}>
-            <summary>
-              <span className="ctp-chev"><IconChevron /></span>
-              <span className="ctp-block-title">{title}</span> <span className="ctp-block-count">· {files.length} {pluralRu(files.length, ...FILE_WORDS)}</span>
-            </summary>
-            <div className="ctp-block-body">
-              <ContractorFiles files={files} onDownload={onDownload} label={title} />
-            </div>
-          </details>
+          <Block key={key} name={key} title={title} count={`${files.length} ${pluralRu(files.length, ...FILE_WORDS)}`}
+            open={!closed.includes(key)} onToggle={(open) => onToggle(key, open)}>
+            <Files files={files} onDownload={onDownload} label={title} />
+          </Block>
         )
       })}
     </div>

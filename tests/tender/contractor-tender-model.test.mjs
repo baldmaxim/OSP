@@ -6,9 +6,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   isTenderOpen, hasAccess, canOpenOffer, canEditOffer, canJoin, canDecline, offerDisabledReason, headChip, resultChip, packageSummary,
-  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageClosedKey, readClosedBlocks, writeClosedBlocks, previewSeesTemplate,
+  offerSummary, groupTenderFiles, fileCounts, packageLink, CAN_PRICE, packageClosedKey, readClosedBlocks, writeClosedBlocks, previewSeesTemplate,
 } from '../../src/pages/contractor-tender/model/contractorTenderModel.js'
 import { isMissingResultFn, parseTenderResult, TENDER_RESULT_KINDS } from '../../src/utils/tenderResult.js'
+import { fileExt } from '../../src/components/contractor/cabinet-files/fileExt.js'
 
 const REPO = path.resolve(import.meta.dirname, '..', '..')
 const open = (extra = {}) => ({ id: 't', status: 'Идет тендерная процедура', isOpen: true, access: 'invited', participationStatus: 'request_sent', pricedCount: 0, ...extra })

@@ -22,6 +22,8 @@ import '../../../components/Tenders.css'
 import '../../../components/tender-screen/TenderScreen.css'
 import '../../../styles/fonts.css'
 import '../../../styles/workUi.css'
+// Общее с разделом «Договоры» — строго перед стилями экрана: при равной силе правил решает порядок.
+import '../../../components/contractor/CabinetScreen.css'
 import './ContractorTender.css'
 
 // Экран тендера подрядчика (кабинет, 12.2026, решение владельца В6; вид — утверждённое превью П2): каркас экрана сотрудника
