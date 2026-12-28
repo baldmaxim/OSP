@@ -574,6 +574,51 @@ describe('«ИИ-анализ» в карточке заявки: браузер
     } finally { await close() }
   })
 
+  it('прежний вердикт при сбое и повторе: сказано, что он прежний, и пометка «Документы изменились» остаётся', async () => {
+    const { page, errors, close } = await openPage('&docCheckAi=1', { viewport: { width: 390, height: 844 }, touch: true })
+    try {
+      const failed = ['failed', { failedAt: '2026-12-28T10:02:00.000Z', failure: { code: 'timeout', text: 'истекло время ожидания ответа' } }]
+      const changed = 'Документы изменились после анализа'
+      const cases = [
+        [failed, 'сбой', /^Анализ не выполнен .*: истекло время ожидания ответа\. Ниже прежний вердикт\.$/],
+        [['waiting', {}], 'в очереди', /^Заявка на анализ в очереди: .* Ниже прежний вердикт, новый его заменит\.$/],
+        [['processing', { startedAt: '2026-12-28T12:41:00.000Z' }], 'в работе', /^Анализ выполняется с .* Ниже прежний вердикт, новый его заменит\.$/],
+      ]
+      const notices = (win) => win.locator('.dc-box').first().getByRole('status')
+      const check = async ([state, extra], badge, first, outdated) => {
+        await set(page, 'dcr-3', { outdated })
+        await setJob(page, 'dcr-3', state, extra)
+        const win = await openAi(page, 'dcr-3')
+        await win.getByText(first).waitFor()
+        const texts = await notices(win).allTextContents()
+        assert.match(texts[0], first, state)
+        assert.deepEqual(texts.slice(1), outdated ? [changed] : [], state)
+        assert.match(await openButton(page).textContent(), new RegExp(badge), `${state}: метка карточки`)
+        if (outdated) {
+          const [one, two] = [await notices(win).first().boundingBox(), await notices(win).last().boundingBox()]
+          const verdict = await win.locator('.dc-ai-verdict').boundingBox()
+          assert.ok(two.y >= one.y + one.height && verdict.y >= two.y + two.height, `${state}: пометка под состоянием, вердикт под ней`)
+          assert.ok(Math.abs(two.x - one.x) <= 0.5 && Math.abs(two.width - one.width) <= 0.5, `${state}: уведомления одной ширины`)
+          assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.dc-ai, .dc-ai *')]
+            .filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible' && e.tagName !== 'TEXTAREA')
+            .map((e) => e.className)), [], `${state}: без сдвига вбок`)
+          if (SHOTS) await page.screenshot({ path: `${SHOTS}/390-outdated-${state}.png` })
+        }
+        await button(win, 'Закрыть').first().click()
+        await page.locator('.dc-detail-modal .modal-close').click()
+      }
+      for (const [job, badge, first] of cases) {
+        await check(job, badge, first, true)
+        await check(job, badge, first, false)
+      }
+      // Прежнего вердикта нет — и говорить о нём нечего.
+      const win = await openAi(page, 'dcr-6')
+      assert.match(await notices(win).first().textContent(), /истекло время ожидания ответа$/)
+      assert.equal(await notices(win).count(), 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   const STATES = [
     ['dcr-1', null, /Анализа пока нет/, 'Оставить заявку'],
     ['dcr-2', 'готов', /Подписывать в текущей редакции не рекомендуется/, 'Запросить повторно'],

@@ -107,14 +107,20 @@ function badgeOf(data) {
   return data?.result ? { text: 'готов', tone: 'ok' } : null
 }
 
+// Что с анализом сейчас. Прежний вердикт при новой заявке и после сбоя остаётся на экране, поэтому пометка о
+// изменившихся документах стоит и под таким уведомлением.
 function JobNotice({ data }) {
   const { job, result, outdated } = data
-  const again = result ? ' Ниже прежний вердикт, новый его заменит.' : ''
-  if (job?.state === 'waiting') return <Notice icon={<IconClock />} role="status">Заявка на анализ в очереди: {job.requestedBy}, {fmtDocDateTime(job.requestedAt)}.{again}</Notice>
-  if (job?.state === 'processing') return <Notice icon={<IconRefresh />} role="status">Анализ выполняется с {fmtDocDateTime(job.startedAt)}.{again}</Notice>
-  if (job?.state === 'failed') return <Notice tone="danger" icon={<IconAlertCircle />} role="status">Анализ не выполнен {fmtDocDateTime(job.failedAt)}: {job.failure?.text}</Notice>
-  if (result && outdated) return <Notice tone="warning" icon={<IconAlert />} role="status">Документы изменились после анализа</Notice>
-  return null
+  const previous = (tail) => (result ? tail : '')
+  const again = previous(' Ниже прежний вердикт, новый его заменит.')
+  return (
+    <>
+      {job?.state === 'waiting' && <Notice icon={<IconClock />} role="status">Заявка на анализ в очереди: {job.requestedBy}, {fmtDocDateTime(job.requestedAt)}.{again}</Notice>}
+      {job?.state === 'processing' && <Notice icon={<IconRefresh />} role="status">Анализ выполняется с {fmtDocDateTime(job.startedAt)}.{again}</Notice>}
+      {job?.state === 'failed' && <Notice tone="danger" icon={<IconAlertCircle />} role="status">Анализ не выполнен {fmtDocDateTime(job.failedAt)}: {job.failure?.text}{previous('. Ниже прежний вердикт.')}</Notice>}
+      {result && outdated && <Notice tone="warning" icon={<IconAlert />} role="status">Документы изменились после анализа</Notice>}
+    </>
+  )
 }
 
 function ActionError({ children }) {
