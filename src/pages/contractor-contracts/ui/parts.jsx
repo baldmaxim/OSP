@@ -23,7 +23,11 @@ export const ChangeMark = ({ text }) => <span className="ccn-changed" title={`И
 
 // ── Подписи договора ────────────────────────────────────────────────────────
 
-export const contractNo = (number) => (number ? `№ ${number}` : 'без номера')
+export const contractNo = (number) => (number ? `№\u00a0${number}` : 'без номера')
+
+const COLLATOR = new Intl.Collator('ru', { numeric: true })
+// ДС договора по номерам: в портале они идут в порядке изменения друг друга.
+export const agreementsOf = (contract) => contract.docs.slice(1).sort((a, b) => COLLATOR.compare(a.number, b.number))
 
 export function statusOf(contract, derived) {
   if (contract.status === 'signing') return { label: 'На подписании', cls: 'is-wait' }
@@ -75,7 +79,8 @@ export function footTotals(totals, label = 'ИТОГО') {
   }
   const main = { id: 'main', label: `${label} без НДС`, value: totals.net }
   if (totals.rate === 0) return [main]
-  return [main, { id: 'vat', label: vat ? `Всего с НДС; ${vat}` : `Всего с НДС, в том числе ${vatWithRate} — ${money(totals.vat)}`, value: totals.gross }]
+  const rate = totals.rate == null ? '' : ` ${String(totals.rate).replace('.', ',')}\u00a0%`
+  return [main, { id: 'vat', label: vat ? `Всего с НДС; ${vat}` : `Всего с НДС${rate}, в том числе НДС ${money(totals.vat)}`, value: totals.gross }]
 }
 
 // ── «ПДЦ неполная» ──────────────────────────────────────────────────────────

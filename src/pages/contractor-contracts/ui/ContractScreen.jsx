@@ -15,7 +15,7 @@ import { derive } from '../model/contracts'
 import { useDrafts, useFiles, useParts } from '../model/data'
 import { money, pct, ruDate } from '../model/format'
 import { objectLink, registryLink, useGo } from './links'
-import { Chip, GapsNote, LoadError, mainOf, statusOf, totalsHint, vatWords } from './parts'
+import { Chip, GapsNote, LoadError, agreementsOf, mainOf, statusOf, totalsHint, vatWords } from './parts'
 import PdcTab from './PdcTab'
 import MaterialsTab from './MaterialsTab'
 import RequestsTab from './RequestsTab'
@@ -76,7 +76,7 @@ export default function ContractScreen({ contract, contracts, organization }) {
   const noPdc = derived.pdc == null
   const props = { contract, contracts, derived, drafts, organization }
   const person = contract.engineer
-  const agreements = contract.docs.slice(1)
+  const agreements = agreementsOf(contract)
 
   const price = () => {
     if (noPdc) return contract.amount == null ? '—' : `${money(contract.amount)} ${currencySymbol(contract.currency)}`
