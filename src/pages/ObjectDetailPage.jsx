@@ -172,7 +172,7 @@ const docDragClasses = (drag, id) => (drag ? [
 function DocTreeName({ level, kidsCount, isExpanded, onToggle, title, children }) {
   const label = isExpanded ? 'Свернуть приложения' : `Развернуть приложения (${kidsCount})`
   return (
-    <div className="doc-tree doc-name-line" style={level ? { '--doc-level': Math.min(level, 3) } : undefined}>
+    <div className="doc-name-line" style={level ? { '--doc-level': Math.min(level, 3) } : undefined}>
       {level > 0 && <span className="doc-tree-elbow" aria-hidden="true" />}
       {kidsCount > 0 ? (
         <button
