@@ -14,6 +14,7 @@
 | «Планы затрат» | `/cost-plans` | `CostPlansPage.jsx`: корень `cost-plans-page ui-work` |
 | Хаб «Тендеры» | `/tenders` | срез `src/pages/tenders-hub/` на общих компонентах `src/shared/ui`; класса `ui-work` на корне нет (см. «Хаб «Тендеры» и общие компоненты `src/shared/ui`») |
 | «Тендеры» — реестр подрядчика | `/contractor` (кабинет подрядчика, вне layout'а сотрудника) | `ContractorCabinetPage.jsx`: корень `tenders-page ui-work tp-dense cab-registry`, ячейки и сетка — `src/components/tender-registry/`, чип почты — `src/shared/ui/contact-chip` (см. «Реестр кабинета подрядчика и общие ячейки реестров тендеров») |
+| Кабинет подрядчика, «Договоры» (бета) | `/contractor?tab=contracts` | срез `src/pages/contractor-contracts/`: корни `ccn-registry` и `ccn-screen` с `ui-work` (см. «Раздел «Договоры» кабинета (бета)») |
 | «Тендеры» (ОС, ГО, совместные, прочее) | `/tenders/construction` | `TendersPage.jsx`: `uiWork = true`; с 08.12.2026 направления — переключателем в шапке, один реестр (плотный вариант ОС, см. ниже) |
 | «Тендеры на материалы» | `/tenders/materials` | то же, `tenderType="materials"` |
 | «Заявка на ДС» | `/dc-requests` | `DcRequestsPage.jsx`: корень `dc-requests-page contract-registry ui-work` |
@@ -215,6 +216,22 @@ rose). На телефоне переключатель — своей стро�
   без плотного реестра обёртка `display: contents`, вид прежний). Статус,
   срок, ответственный и «Проверка РД» — своими строками.
 - Заголовок «Действия» над колонкой иконок — видимый.
+
+### Раздел «Договоры» кабинета (бета)
+
+Экран `src/pages/contractor-contracts/` (кто видит и что читает — `docs/claude-reference/contractors.md`). Вид — утверждённое превью
+28.12.2026; новых общих элементов нет.
+
+- **Корни** — `ccn-registry` (реестр: плотный реестр кабинета `tenders-page ui-work tp-dense cab-registry`) и `ccn-screen` (договор и смета:
+  `TenderScreen` с `ctp-screen`). Таблицы — `VorTable` и `RegistryTable`, сводка — дерево документов (`bid-vs-wrap`), шаги — `KpSteps`,
+  блоки файлов — `cabinet-files`.
+- **Стили** — после `TenderScreen.css`, `workUi.css` и `CabinetScreen.css`: `ui/ContractorContracts.css`, у заявок и актов — свои
+  `ui/Requests.css` и `ui/Acts.css`; классы `ccn-`. Правила экрана тендера отсюда не менять: общее — в `CabinetScreen.css`.
+- **Деньги** в заголовках названы с режимом: «… с НДС, ₽» или «… без НДС, ₽»; при разных режимах у частей режим стоит у части. «ПДЦ
+  неполная» с номером ДС — в строке реестра, шапке договора, смете, черновике и просмотре акта.
+- **Телефон** — карточками; действие черновика — в нижней панели шагов (`.kp-bar`). В списках актов и заявок причина недоступной кнопки
+  написана под ней (на компьютере — в подсказке). У готового документа на краю карточки количество и сумма — двумя строками. Свёрнутые
+  блоки «Документов» и акта запоминаются (`localStorage` `contractor-contracts:closed:<блок>`).
 
 ### Реестр кабинета подрядчика и общие ячейки реестров тендеров
 
@@ -857,6 +874,9 @@ ID, сумма ДГП и % ГП. `ContractDetailPage.jsx` — одна стра�
 «Отправка КП», шапка и вкладки — решения владельца 25.12.2026.
 Корень — `tender-detail-page tsc ui-work ctp-screen` с `data-audience="contractor"`; правила экрана — `ContractorTender.css` под `.ctp-screen`
 (подключается после `TenderScreen.css` и `workUi.css`), классы с префиксом `ctp-`; `.cab-btn` и `.cab-chip` — из `ContractorCabinetPage.css`.
+Общее с разделом «Договоры» (каркас, кнопка в шапке, сообщения, «Скачать все документы», блоки и списки файлов) — в
+`components/contractor/CabinetScreen.css`, она подключается экранами сразу перед `ContractorTender.css`; сами блоки —
+`components/contractor/cabinet-files` (`Block`, `EmptyBlock`, `Files`).
 
 - **Шапка** — как у сотрудника, строками. Первая: путь «Тендеры / № 451» («Тендеры» — ссылка в реестр кабинета), сразу после номера —
   плашка **статуса участия** (свойство `lead` у `TenderScreen` / `TenderHead`; «Участник» — и у подавшего заявку, «Отклонена»,
