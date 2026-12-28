@@ -208,7 +208,7 @@ describe('«ИИ-анализ» в карточке заявки: браузер
       // Заявку взяли в работу — отказ отзыва сообщением, состояние перечитано.
       await setJob(page, 'dcr-1', 'processing', { startedAt: '2026-12-28T12:41:00.000Z' })
       await button(win, 'Отозвать заявку').click()
-      await win.getByRole('alert').filter({ hasText: 'отозвать заявку нельзя' }).waitFor()
+      await win.getByRole('alert').filter({ hasText: 'Анализ уже выполняется — отозвать нельзя' }).waitFor()
       await win.getByText(/Анализ выполняется с 28\.12\.2026/).waitFor()
       assert.equal(await button(win, 'Отозвать заявку').count(), 0)
       assert.equal(await win.getByRole('button', { name: /Запросить|Оставить/ }).count(), 0)

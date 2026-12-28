@@ -54,7 +54,7 @@ function install() {
   api.set = (id, patch) => api.states.set(id, { ...stateOf(id), ...patch })
   api.job = job
 
-  const conflict = (s) => [409, { error: 'Комментарий уже изменён', code: 'comment_conflict', comment: s.comment, commentVersion: s.commentVersion }]
+  const conflict = (s) => [409, { error: 'Комментарий уже изменён другим пользователем', code: 'comment_conflict', comment: s.comment, commentVersion: s.commentVersion }]
   const commented = (id, text) => ({ comment: text ? { text, by: ME, at: new Date().toISOString() } : null, commentVersion: stateOf(id).commentVersion + 1 })
 
   // → [статус, тело].
@@ -79,7 +79,7 @@ function install() {
       return [200, stateOf(id)]
     }
     if (part === 'job' && method === 'POST') {
-      if (active) return [409, { error: 'Анализ уже запрошен', code: 'job_active' }]
+      if (active) return [409, { error: 'Заявка на анализ уже ждёт или в работе', code: 'job_active' }]
       if ('comment' in body) {
         if (body.commentVersion !== s.commentVersion) return conflict(s)
         api.set(id, commented(id, body.comment.trim()))
@@ -88,7 +88,7 @@ function install() {
       return [201, stateOf(id)]
     }
     if (part === 'job' && method === 'DELETE') {
-      if (s.job?.state === 'processing') return [409, { error: 'Анализ уже выполняется, отозвать заявку нельзя', code: 'job_processing' }]
+      if (s.job?.state === 'processing') return [409, { error: 'Анализ уже выполняется — отозвать нельзя', code: 'job_processing' }]
       api.set(id, { job: null })
       return [200, stateOf(id)]
     }

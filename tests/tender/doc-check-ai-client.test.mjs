@@ -42,7 +42,8 @@ describe('Клиент «ИИ-анализа»', () => {
       ['GET', '/api/doc-check-ai/files/f%2F1/link?download=1', null],
     ])
     assert.ok(calls.every((c) => c.credentials === 'same-origin' && c.headers.authorization === 'Bearer tok'))
-    assert.equal(calls[4].headers['content-type'], 'application/json')
+    // POST и DELETE шлют объект JSON даже без значений: иначе общая проверка входа отвечает 400 «Invalid JSON».
+    assert.deepEqual(calls.filter((c) => c.method !== 'GET').map((c) => c.headers['content-type']), Array(4).fill('application/json'))
   })
 
   it('функции нет: 503, 404, 403 и страница сайта вместо ответа (прежний портал)', async () => {
