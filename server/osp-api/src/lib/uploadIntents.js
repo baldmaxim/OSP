@@ -90,15 +90,18 @@ export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now
     }
     // Отбор мог устареть: пока удалялись прежние объекты, загрузку с тем же ключом повторили. Запись снимается, только если она всё
     // ещё просрочена и файла нет, а объект удаляется, пока снятие не зафиксировано: повтор загрузки ждёт и заводит запись заново.
-    // Хранилище отказало — откат, запись остаётся до следующего такта.
+    // Хранилище отказало — откат, запись остаётся до следующего такта. Не уложилось в срок — кончается и весь проход: молчащее
+    // хранилище держало бы подключение к базе на всю пачку, а с ним такт службы и её остановку.
     let refused = null
+    let signal = null
     try {
       const done = await db.write(null, async (tx) => {
         const { rowCount } = await tx.query(
           `delete from osp_private.s3_upload_intents i where i.s3_key = $1 and i.created_at < $2 and not (${live})`, [r.s3_key, cutoff])
         if (!rowCount) return false
+        signal = AbortSignal.timeout(INTENT_DELETE_TIMEOUT_MS)
         try {
-          await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: r.s3_key }), { abortSignal: AbortSignal.timeout(INTENT_DELETE_TIMEOUT_MS) })
+          await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: r.s3_key }), { abortSignal: signal })
         } catch (e) {
           refused = e
           throw new Error('osp-api: объект не удалён')
@@ -109,6 +112,7 @@ export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now
     } catch (err) {
       if (!refused) throw err
       log?.warn({ msg: String(refused?.message || refused).slice(0, 120) }, 's3 upload intent: object not removed')
+      if (signal?.aborted) break
     }
   }
   return { checked: rows.length, removed }

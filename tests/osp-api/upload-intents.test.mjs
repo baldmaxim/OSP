@@ -86,13 +86,14 @@ describe('незавершённые загрузки на настоящей б
     assert.equal(sql(`select string_agg(s3_key, ',' order by s3_key) from osp_private.s3_upload_intents`), 'tenders/t/fresh.pdf')
   })
 
-  it('сбой хранилища — запись остаётся до следующей уборки', async () => {
-    sql(`insert into osp_private.s3_upload_intents (s3_key, user_id, size_bytes, created_at)
-      values ('tenders/t/retry.pdf', '${USER}', 1, now() - interval '2 hours')`)
-    s3.fail = true
-    await lib.cleanupUploadIntents({ db, s3, bucket: 'osp' })
-    s3.fail = false
-    assert.equal(sql(`select count(*) from osp_private.s3_upload_intents where s3_key = 'tenders/t/retry.pdf'`), '1')
+  it('отказ хранилища — запись остаётся до следующей уборки, остальные объекты убираются сейчас', async () => {
+    sql(`delete from osp_private.s3_upload_intents;
+      insert into osp_private.s3_upload_intents (s3_key, user_id, size_bytes, created_at) values
+        ('tenders/t/retry.pdf', '${USER}', 1, now() - interval '3 hours'),
+        ('tenders/t/next.pdf', '${USER}', 1, now() - interval '2 hours')`)
+    const refusing = { send: async (cmd) => { if (cmd.input.Key === 'tenders/t/retry.pdf') throw new Error('AccessDenied') } }
+    assert.deepEqual(await lib.cleanupUploadIntents({ db, s3: refusing, bucket: 'osp' }), { checked: 2, removed: 1 })
+    assert.equal(sql(`select string_agg(s3_key, ',') from osp_private.s3_upload_intents`), 'tenders/t/retry.pdf')
   })
 
   it('файл записан между отбором и удалением — объект цел, запись снимет следующая уборка', async () => {
@@ -111,12 +112,15 @@ describe('незавершённые загрузки на настоящей б
     assert.equal(sql('select count(*) from osp_private.s3_upload_intents'), '0')
   })
 
-  it('хранилище не отвечает на удаление — запрос обрывается раньше, чем база закроет простаивающий сеанс; запись остаётся', async () => {
+  it('хранилище не отвечает на удаление — запрос обрывается раньше, чем база закроет простаивающий сеанс; проход заканчивается, записи остаются', async () => {
     sql(`delete from osp_private.s3_upload_intents;
-      insert into osp_private.s3_upload_intents (s3_key, user_id, size_bytes, created_at)
-      values ('tenders/t/hang.pdf', '${USER}', 1, now() - interval '2 hours')`)
+      insert into osp_private.s3_upload_intents (s3_key, user_id, size_bytes, created_at) values
+        ('tenders/t/hang.pdf', '${USER}', 1, now() - interval '3 hours'),
+        ('tenders/t/waits.pdf', '${USER}', 1, now() - interval '2 hours')`)
     let signal = null
+    const asked = []
     const hanging = { send: (cmd, options) => new Promise((resolve, reject) => {
+      asked.push(cmd.input.Key)
       signal = options?.abortSignal ?? null
       const guard = setTimeout(resolve, 15_000)
       signal?.addEventListener('abort', () => { clearTimeout(guard); reject(new Error('aborted')) })
@@ -124,8 +128,9 @@ describe('незавершённые загрузки на настоящей б
     const warned = []
     const res = await lib.cleanupUploadIntents({ db, s3: hanging, bucket: 'osp', log: { warn: (info) => warned.push(info.msg) } })
     assert.ok(signal?.aborted, 'запрос к хранилищу оборван по сроку')
-    assert.deepEqual([res, warned], [{ checked: 1, removed: 0 }, ['aborted']])
-    assert.equal(sql(`select count(*) from osp_private.s3_upload_intents where s3_key = 'tenders/t/hang.pdf'`), '1')
+    assert.deepEqual([res, warned], [{ checked: 2, removed: 0 }, ['aborted']])
+    assert.deepEqual(asked, ['tenders/t/hang.pdf'], 'после молчания хранилища следующие объекты не запрашиваются')
+    assert.equal(sql(`select string_agg(s3_key, ',' order by s3_key) from osp_private.s3_upload_intents`), 'tenders/t/hang.pdf,tenders/t/waits.pdf')
   })
 
   it('нет таблицы (база раньше миграции) — без учёта, как раньше', async () => {
