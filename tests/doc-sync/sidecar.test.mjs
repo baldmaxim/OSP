@@ -4,7 +4,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import { analysisPrompt } from '../../clients/doc-sync/sidecar/prompt.js'
 import { conversationIdOf, exeFromBat, findAgentapi } from '../../clients/doc-sync/sidecar/agentapi.js'
 import { createSidecar, SIDECAR_STATE_FILE } from '../../clients/doc-sync/sidecar/service.js'
 import { workPaths } from '../../clients/doc-sync/lib/workdir.js'
@@ -44,6 +46,8 @@ const writeTask = ({ number = 1051, requestId = uuid(1), jobId = uuid(0x7001), a
 }
 let handOffs = 0
 const dispatchOf = (folders) => readJson(folders.dispatchFile)
+// Ключ записи сайдкара о поручении: сам код в его состоянии не лежит.
+const codeKey = (code) => crypto.createHash('sha256').update(code).digest('hex')
 
 describe('Сайдкар без ключа и адреса портала', () => {
   it('не загружает secret.js, api.js и config.js — ни прямо, ни через другие модули', () => {
@@ -63,6 +67,18 @@ describe('Сайдкар без ключа и адреса портала', () =
     const names = [...seen].map((f) => path.basename(f))
     assert.ok(names.includes('workdir.js') && names.includes('agentapi.js'), 'обход дошёл до модулей')
     for (const forbidden of ['secret.js', 'api.js', 'config.js']) assert.ok(!names.includes(forbidden), forbidden)
+  })
+})
+
+describe('Шаблон правил анализа', () => {
+  it('образца ответа в нём нет: формат называет только запрос, в правилах — смысл тех же полей', () => {
+    const rules = fs.readFileSync(fileURLToPath(new URL('../../clients/doc-sync/sidecar/Правила анализа.md', import.meta.url)), 'utf8')
+    assert.ok(!/```|[{}]|"format"|jobId|code/.test(rules))
+    const format = analysisPrompt('job.json', 'x').split('\n').find((line) => line.startsWith('{"format"'))
+    for (const field of ['verdict', 'files', 'documentIds']) {
+      assert.ok(rules.includes(`\`${field}\``), field)
+      assert.ok(format.includes(`"${field}"`), field)
+    }
   })
 })
 
@@ -134,7 +150,8 @@ describe('Передача заданий', { skip: !posix && 'подделка 
     assert.ok(!JSON.stringify(log.records).includes(code), 'в журнале кода нет')
     assert.ok(!fs.readFileSync(folders.jobFile, 'utf8').includes(code))
     assert.ok(!prompt.includes('СЕКРЕТНЫЙ') && !prompt.includes('Имя документа'))
-    assert.equal(calls[0].sidecarState.sent[code].intentAt, clock.toISOString(), 'намерение записано до вызова')
+    assert.equal(calls[0].sidecarState.sent[codeKey(code)].intentAt, clock.toISOString(), 'намерение записано до вызова')
+    assert.ok(!fs.readFileSync(path.join(base, 'data', SIDECAR_STATE_FILE), 'utf8').includes(code), 'в состоянии сайдкара кода нет')
     assert.deepEqual(dispatchOf(folders), { format: 1, code, state: 'sent', at: clock.toISOString(), error: null })
     assert.ok(readJson(path.join(base, 'data', SIDECAR_STATE_FILE)).requests[requestId].conversationId)
 
@@ -182,7 +199,7 @@ describe('Передача заданий', { skip: !posix && 'подделка 
 
   it('обрыв между намерением и итогом — задание отправляется ещё раз', async () => {
     const { code } = writeTask()
-    writeJson(path.join(base, 'data', SIDECAR_STATE_FILE), { format: 1, requests: {}, sent: { [code]: { failures: 0, intentAt: clock.toISOString() } } })
+    writeJson(path.join(base, 'data', SIDECAR_STATE_FILE), { format: 1, requests: {}, sent: { [codeKey(code)]: { failures: 0, intentAt: clock.toISOString() } } })
     await sidecar().scan()
     assert.equal(agent.calls().length, 1)
   })

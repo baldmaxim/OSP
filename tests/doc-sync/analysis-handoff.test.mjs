@@ -4,6 +4,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { collectFiles } from '../../clients/doc-sync/lib/analysis-job.js'
 import { createSidecar } from '../../clients/doc-sync/sidecar/service.js'
 import { startFakeApi } from './lib/fake-api.mjs'
 import { fakeAgentapi } from './lib/fake-agentapi.mjs'
@@ -130,7 +131,7 @@ describe('Код передачи', { skip: !posix && 'подделка agentapi
     await side.scan()
     codes.push(env.send().code)
     assert.notEqual(codes[0], codes[1], 'повтор — новый код')
-    const elsewhere = [...readAllFiles(env.work.jobs), ...readAllFiles(env.work.outputs), ...readAllFiles(env.buffer.dir)]
+    const elsewhere = [...readAllFiles(env.work.jobs), ...readAllFiles(env.work.outputs), ...readAllFiles(env.buffer.dir), ...readAllFiles(path.join(env.base, 'sidecar-data'))]
       .filter(({ file }) => !file.startsWith(env.work.sends))
     assert.ok(elsewhere.some(({ file }) => file === env.stateFile))
     for (const code of codes) {
@@ -150,34 +151,47 @@ describe('Код передачи', { skip: !posix && 'подделка agentapi
   })
 })
 
-describe('В сроки входит только время работы', () => {
-  const services = [
-    ['программу запустили утром', () => env.service()],
-    ['компьютер проснулся, программа та же', (evening) => evening],
-  ]
+// Шаг наблюдения за файлами: не длиннее двух интервалов очереди — больше за один взгляд не засчитывается.
+const STEP = 2 * MINUTE
+
+// Убирает с диска выгруженный документ заявки: на портале он есть, а на компьютере его нет. -> вернуть на место.
+async function hideFile(requestId, fileId) {
+  const record = await env.buffer.facade().readLayout('request', requestId)
+  const file = path.join(env.root, ...record.files[fileId].path.split('/'))
+  const bytes = fs.readFileSync(file)
+  fs.rmSync(file)
+  return () => fs.writeFileSync(file, bytes)
+}
+
+const services = [
+  ['программу запустили утром', () => env.service()],
+  ['компьютер проснулся, программа та же', (evening) => evening],
+]
+
+describe('Ожидание файлов — только наблюдаемое', () => {
   for (const [title, morningOf] of services) {
-    it(`ожидание файлов начинается заново после ночи: ${title}`, async () => {
+    it(`ночь в два часа ожидания не входит и наблюдённое не обнуляет: ${title}`, async () => {
       const { jobId, requestId, service } = await prepared()
       addFile(requestId, 78)
       await env.drive(service)
-      assert.equal(api.job(jobId).state, 'waiting')
+      await env.pass(service, HOUR, STEP)
       env.advance(14 * HOUR)
       env.alive()
       const morning = morningOf(service)
       await env.drive(morning)
-      assert.equal(api.job(jobId).state, 'waiting', 'ночь в срок не входит')
-      await env.pass(morning, 2 * HOUR + MINUTE)
+      assert.equal(api.job(jobId).state, 'waiting')
+      await env.pass(morning, HOUR - 6 * MINUTE, STEP)
+      assert.equal(api.job(jobId).state, 'waiting')
+      await env.pass(morning, 6 * MINUTE, STEP)
       assert.equal(api.job(jobId).failure, 'files_incomplete')
     })
 
-    it(`задание взято, файлы не готовы, ночь: не сбой: ${title}`, async () => {
-      const { jobId, service } = await prepared()
+    it(`задание взято, файлы не готовы, ночь — не сбой: ${title}`, async () => {
+      const { jobId, requestId, files, service } = await prepared()
       await service.tick()
       await service.tick()
       assert.equal(env.state().job.stage, 'prepare')
-      const taken = env.state().job.items[0]
-      const record = await env.buffer.facade().readLayout('request', env.state().job.requestId)
-      fs.rmSync(path.join(env.root, ...record.files[taken.id].path.split('/')))
+      await hideFile(requestId, files[0].id)
       await env.drive(service)
       env.advance(14 * HOUR)
       env.alive()
@@ -186,23 +200,98 @@ describe('В сроки входит только время работы', () =
       assert.equal(env.state().job.stage, 'prepare')
       assert.equal(api.job(jobId).failure, null)
     })
+  }
 
-    it(`ответа ещё нет — задание передаётся снова: новый код и срок, та же попытка, пустая папка ответа: ${title}`, async () => {
+  for (const [title, claimed] of [['заявка в очереди', false], ['задание уже взято', true]]) {
+    it(`пока сайдкар не готов (Antigravity закрыт), ожидание не копится: ${title}`, async () => {
+      const { jobId, requestId, files, service } = await prepared()
+      if (claimed) {
+        await service.tick()
+        await service.tick()
+        await hideFile(requestId, files[0].id)
+      } else addFile(requestId, 78)
+      await env.drive(service)
+      for (let i = 0; i < 90; i += 1) {
+        env.advance(STEP)
+        await env.drive(service)
+      }
+      assert.equal(api.job(jobId).failure, null, 'три часа без сайдкара')
+      env.alive()
+      await env.pass(service, 2 * HOUR - 4 * MINUTE, STEP)
+      assert.equal(api.job(jobId).failure, null)
+      await env.pass(service, 8 * MINUTE, STEP)
+      assert.equal(api.job(jobId).failure, 'files_incomplete')
+    })
+  }
+
+  it('сон внутри шага (ожидание раскладки файлов) заявку не проваливает', async () => {
+    const { jobId, requestId } = await prepared()
+    addFile(requestId, 78)
+    const service = env.service({ exclusive: async (fn) => { env.advance(3 * HOUR); env.alive(); return fn() } })
+    for (let i = 0; i < 4; i += 1) await env.drive(service)
+    assert.equal(api.job(jobId).state, 'waiting')
+    assert.equal(env.state().waited[jobId].ms, 6 * MINUTE, 'не больше двух интервалов очереди за взгляд')
+  })
+
+  it('готовая папка обнуляет счёт: при повторной передаче файл ждут заново два часа и без него задание не передают', async () => {
+    const { jobId, requestId, files, service } = await prepared()
+    const first = await hideFile(requestId, files[0].id)
+    await env.drive(service)
+    await env.pass(service, 90 * MINUTE, STEP)
+    first()
+    await env.drive(service)
+    assert.equal(env.state().job.stage, 'wait')
+    answer(env, { result: { verdict: '' } })
+    const back = await hideFile(requestId, files[0].id)
+    await env.drive(service)
+    await env.pass(service, 90 * MINUTE, STEP)
+    assert.equal(env.state().job.stage, 'prepare')
+    assert.equal(api.job(jobId).failure, null)
+    assert.equal(fs.existsSync(env.folder().sendFile) && env.send().attempt === 2, false, 'без занятого документа задание не передано')
+    back()
+    await env.drive(service)
+    assert.equal(env.state().job.stage, 'wait')
+    assert.equal(env.job().attempt, 2)
+    assert.equal(env.job().files.length, 3)
+  })
+
+  it('повторная передача пропускает только то, чего нет на портале; остальное ждёт', async () => {
+    const record = { state: 'ok', sha256: 'a'.repeat(64), size: 1, path: 'x/нет.docx', mtimeMs: 0 }
+    const look = (files, repeat = true) => collectFiles({
+      root: env.root, requestId: 'r', items: [{ id: 'd', name: 'Док.docx' }], repeat,
+      buffer: { readLayout: async () => ({ folder: 'x', files }) },
+    })
+    for (const files of [{}, { d: { ...record, goneAt: '2027-01-11T00:00:00Z' } }, { d: { ...record, unlinked: true } }, { d: { ...record, state: 'missing-in-storage' } }]) {
+      const found = await look(files)
+      assert.deepEqual([found.ready, found.files, found.removed], [true, [], ['Док.docx']], JSON.stringify(files))
+      assert.equal((await look(files, false)).ready, false)
+    }
+    for (const files of [{ d: record }, { d: { ...record, state: 'pending' } }, { d: { ...record, modifiedOnPc: true } }]) {
+      assert.equal((await look(files)).ready, false, JSON.stringify(files))
+    }
+  })
+})
+
+describe('Простой и передача задания', () => {
+  for (const [title, morningOf] of services) {
+    it(`ответа ещё нет — задание берётся снова и передаётся: новый код и срок, та же попытка, файлы ИИ на месте: ${title}`, async () => {
       const { jobId, service } = await prepared()
       await env.drive(service)
       const before = { code: env.send().code, deadline: env.job().deadlineAt }
       fs.writeFileSync(path.join(env.job().outputDir, 'черновик.md'), 'недописано')
+      fs.writeFileSync(`${env.job().resultFile}.tmp`, '{')
       env.advance(14 * HOUR)
       api.expireLease(jobId)
       env.alive()
       const morning = morningOf(service)
       await env.drive(morning)
       assert.equal(env.state().job.stage, 'wait')
+      assert.equal(api.job(jobId).state, 'processing', 'задание снова взято')
       assert.notEqual(env.send().code, before.code)
       assert.equal(Date.parse(env.job().deadlineAt), env.clock.value.getTime() + HOUR)
       assert.ok(env.job().deadlineAt > before.deadline)
       assert.equal(env.job().attempt, 1)
-      assert.deepEqual(fs.readdirSync(env.job().outputDir), [])
+      assert.deepEqual(fs.readdirSync(env.job().outputDir), ['черновик.md'])
       answer(env)
       await env.drive(morning)
       await env.drive(morning)
@@ -222,16 +311,50 @@ describe('В сроки входит только время работы', () =
     })
   }
 
-  it('долгий шаг — не простой: сроки идут своим чередом', async () => {
+  const refusals = [
+    ['юрист отозвал', 'withdrawn', ({ jobId }) => api.withdrawJob(jobId)],
+    ['задание забрал другой ключ', 'taken', ({ jobId }) => api.takeJob(jobId)],
+    ['документы изменились', 'corpus_changed', ({ requestId }) => addFile(requestId, 77)],
+  ]
+  for (const [title, reason, change] of refusals) {
+    it(`после простоя портал спрашивают раньше, чем ИИ: ${title} — задание не передаётся`, async () => {
+      const all = await prepared()
+      await env.drive(all.service)
+      change(all)
+      // За ночь аренда истекла: при захвате портал сверяет документы заново.
+      if (reason === 'corpus_changed') api.expireLease(all.jobId)
+      env.advance(14 * HOUR)
+      env.alive()
+      await env.drive(all.service)
+      assert.deepEqual(env.logged('analysis_dropped').map((r) => r.reason), [reason])
+      assert.equal(env.logged('analysis_job_written').length, 1)
+    })
+  }
+
+  it('передач одного задания не больше пяти, дальше — timeout', async () => {
+    const { jobId, service } = await prepared()
+    await env.drive(service)
+    const codes = new Set()
+    for (let i = 0; i < 8 && env.state().job; i += 1) {
+      codes.add(env.send().code)
+      env.advance(20 * MINUTE)
+      env.alive()
+      await env.drive(service)
+    }
+    assert.equal(codes.size, 5)
+    assert.equal(env.logged('analysis_job_written').length, 5)
+    assert.equal(api.job(jobId).failure, 'timeout')
+  })
+
+  it('долгий шаг — не простой: задание второй раз не передаётся', async () => {
     await prepared()
-    const started = env.clock.value.toISOString()
     // Раскладка файлов держала замок четверть часа.
     const service = env.service({ exclusive: async (fn) => { env.advance(15 * MINUTE); env.alive(); return fn() } })
     await env.drive(service)
     const { code } = env.send()
     await env.drive(service)
     assert.equal(env.send().code, code)
-    assert.equal(env.state().job.firstSeenAt, started)
+    assert.equal(env.logged('analysis_resumed_after_idle').length, 0)
   })
 
   it('перезапуск при обновлении программы — не простой: запись освежается каждым продлением, и неудачным', async () => {
@@ -249,23 +372,58 @@ describe('В сроки входит только время работы', () =
     assert.equal(env.send().code, code)
   })
 
-  it('пока заявка ждёт файлы, перезапуск срок не сдвигает', async () => {
-    const { jobId, requestId, service } = await prepared()
-    addFile(requestId, 79)
-    await env.drive(service)
-    const seen = env.state().seen[jobId]
-    await env.pass(service, 30 * MINUTE)
-    env.advance(MINUTE)
-    env.alive()
-    await env.drive(env.service())
-    assert.equal(env.state().seen[jobId], seen)
-  })
-
   it('срок вышел, а сайдкар задание так и не передал — agent_unavailable, а не timeout', async () => {
     const { jobId, service } = await prepared()
     await env.drive(service)
     await env.pass(service, HOUR + MINUTE)
     assert.equal(api.job(jobId).failure, 'agent_unavailable')
+  })
+
+  // Одно чтение файла не удаётся: занят антивирусом или индексатором.
+  function busyOnce(target) {
+    const state = { armed: false, thrown: 0 }
+    state.fsp = { ...fs.promises, readFile: async (file, ...args) => {
+      if (state.armed && String(file) === target()) {
+        state.armed = false
+        state.thrown += 1
+        throw Object.assign(new Error('занят'), { code: 'EBUSY' })
+      }
+      return fs.promises.readFile(file, ...args)
+    } }
+    return state
+  }
+
+  for (const [name, target] of [['send.json', () => env.folder().sendFile], ['job.json', () => env.folder().jobFile]]) {
+    it(`${name} разово не читается — новый код не выдаётся и файл не переписывается, готовый ответ принимается`, async () => {
+      const { jobId } = await prepared()
+      const busy = busyOnce(target)
+      const service = env.service({ fsp: busy.fsp })
+      await env.drive(service)
+      const { code } = env.send()
+      const old = new Date('2020-01-01T00:00:00Z')
+      fs.utimesSync(target(), old, old)
+      answer(env)
+      busy.armed = true
+      await env.drive(service)
+      assert.equal(busy.thrown, 1)
+      assert.equal(env.send().code, code)
+      assert.equal(fs.statSync(target()).mtimeMs, old.getTime())
+      await env.drive(service)
+      await env.drive(service)
+      assert.equal(api.job(jobId).state, 'done')
+    })
+  }
+
+  it('повреждённый или пропавший send.json — поручение пишется заново с новым кодом', async () => {
+    const { service } = await prepared()
+    await env.drive(service)
+    let { code } = env.send()
+    for (const spoil of [(file) => fs.writeFileSync(file, '{'), (file) => fs.rmSync(file)]) {
+      spoil(env.folder().sendFile)
+      await env.drive(service)
+      assert.notEqual(env.send().code, code)
+      code = env.send().code
+    }
   })
 })
 
@@ -312,6 +470,7 @@ describe('Повтор и пропавшие документы', () => {
     assert.equal(env.state().job.stage, 'wait', 'часов не ждёт')
     assert.equal(env.job().attempt, 2)
     assert.ok(!env.job().files.some((file) => file.id === gone))
+    assert.match(env.job().errors.join('\n'), /больше нет на портале.*Проект соглашения\.docx/)
     assert.equal(env.job().files.length, 2)
     answer(env, { result: { documentIds: [gone] } })
     await env.drive(service)

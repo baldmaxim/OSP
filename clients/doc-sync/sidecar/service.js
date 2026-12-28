@@ -8,7 +8,8 @@
 //   • после трёх отказов agentapi в dispatch.json пишется «error», и программа не ждёт срока.
 //
 // Состояние — sidecar-state.json в папке данных сайдкара: { format, requests: { requestId: { conversationId } },
-// sent: { "<код передачи>": { intentAt, state, failures, nextAt, at, error } } }. Код в журнал не пишется.
+// sent: { "<SHA-256 кода передачи>": { intentAt, state, failures, nextAt, at, error } } }. Самого кода нет ни здесь, ни в журнале.
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { UUID_RE, atomicWriteFile, isPlainObject, readJsonFile, sleep } from '../lib/util.js'
@@ -90,7 +91,7 @@ export function createSidecar({ dir, stateDir, log, env = process.env, platform 
   }
 
   async function dispatch({ task, folders }, tool) {
-    const key = task.code
+    const key = crypto.createHash('sha256').update(task.code).digest('hex')
     const record = state.sent[key] ?? { failures: 0 }
     if (record.state) return report(folders, task, record)
     if (record.nextAt && Date.parse(record.nextAt) > now().getTime()) return

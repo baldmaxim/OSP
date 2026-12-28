@@ -53,9 +53,9 @@ export async function makeAnalysisEnv(api, { timeoutMin = 60, apiOptions = {}, e
     throw new Error('служба не останавливается')
   }
   // Время идёт, а программа работает: часы двигаются шагами меньше порога простоя.
-  env.pass = async (service, ms) => {
-    for (let left = ms; left > 0; left -= 5 * 60_000) {
-      env.advance(Math.min(left, 5 * 60_000))
+  env.pass = async (service, ms, step = 5 * 60_000) => {
+    for (let left = ms; left > 0; left -= step) {
+      env.advance(Math.min(left, step))
       env.alive()
       await env.drive(service)
     }

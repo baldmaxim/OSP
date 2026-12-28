@@ -125,11 +125,11 @@ describe('Готовность папки заявки', () => {
     const { jobId, service } = await prepared()
     fs.rmSync(fileOf('Смета.xlsx'))
     assert.equal(await env.drive(service), 'idle')
-    await env.pass(service, 2 * HOUR - 60_000)
+    await env.pass(service, 2 * HOUR - 60_000, 60_000)
     assert.equal(api.job(jobId).state, 'waiting')
     assert.equal(written(), false)
 
-    await env.pass(service, 2 * 60_000)
+    await env.pass(service, 2 * 60_000, 60_000)
     assert.equal(api.job(jobId).state, 'failed')
     assert.equal(api.job(jobId).failure, 'files_incomplete')
     assert.equal(written(), false)
@@ -478,12 +478,21 @@ describe('Срок, сбои и отзыв', () => {
     assert.equal(api.job(jobId).claims, 0, 'пять минут задание не трогается')
   })
 
-  it('документы изменились к моменту взятия — ждёт следующую выгрузку, срок считается с первого раза', async () => {
-    const { jobId, service } = await prepared()
+  it('документы изменились, пока взятое задание ждало файлы, — наблюдённое ожидание того же задания не обнуляется', async () => {
+    const { jobId, requestId, files, service } = await prepared()
+    await service.tick()
+    await service.tick()
+    const record = await env.buffer.facade().readLayout('request', requestId)
+    fs.rmSync(path.join(env.root, ...record.files[files[0].id].path.split('/')))
+    await env.drive(service)
+    await env.pass(service, HOUR, 2 * 60_000)
+    const { ms } = env.state().waited[jobId]
+    assert.equal(ms, HOUR)
     api.fault({ match: `/analysis/jobs/${jobId}/claim`, status: 409, code: 'OSP_ANALYSIS_CORPUS_CHANGED' })
+    await service.renew()
     await env.drive(service)
     assert.equal(env.state().job, null)
-    assert.ok(env.state().seen[jobId])
+    assert.equal(env.state().waited[jobId].ms, ms)
   })
 
   for (const status of [404, 503]) {

@@ -66,21 +66,27 @@ export async function acceptedCorpus(buffer, requestId) {
 }
 
 // Пути файлов корпуса на диске. items — элементы корпуса { id, section, recordId, name }.
-// -> { ready: true, files, stats } | { ready: false, gone, reason }. gone — файла нет в хранилище портала: ждать нечего.
-// partial — повторная передача того же задания: чего не найти, в список не входит, ждать этого не нужно.
-export async function collectFiles({ root, buffer, requestId, items, fsp = fs.promises, partial = false }) {
+// -> { ready: true, files, stats, removed } | { ready: false, gone, reason }. gone — файла нет в хранилище портала: ждать нечего.
+// repeat — повторная передача того же задания: документы, которых на портале больше нет, в список не входят и названы в removed.
+// Остальное (занят, изменён на ПК, не докачан) ждётся, как при первой передаче.
+export async function collectFiles({ root, buffer, requestId, items, fsp = fs.promises, repeat = false }) {
   const layout = normalizeLayout(await buffer.readLayout('request', requestId))
   if (!layout.folder) return { ready: false, gone: false, reason: 'папки заявки ещё нет' }
   const files = []
   const stats = []
+  const removed = []
   let waiting = null
   const pairs = new Map(Object.values(layout.files).filter((rec) => rec.pairOf && !rec.goneAt).map((rec) => [rec.pairOf, rec]))
   for (const item of items) {
     const rec = layout.files[item.id]
-    if (rec?.state === 'missing-in-storage' && !partial) return { ready: false, gone: true, reason: 'файла нет в хранилище портала' }
+    if (repeat && (!rec || rec.unlinked || rec.goneAt || rec.state === 'missing-in-storage')) {
+      removed.push(item.name)
+      continue
+    }
+    if (rec?.state === 'missing-in-storage') return { ready: false, gone: true, reason: 'файла нет в хранилище портала' }
     const found = await locate(root, rec, fsp)
     if (!found) {
-      if (!partial) waiting ??= 'не все файлы выгружены'
+      waiting ??= 'не все файлы выгружены'
       continue
     }
     const md = pairs.has(item.id) ? await locate(root, pairs.get(item.id), fsp) : null
@@ -88,7 +94,7 @@ export async function collectFiles({ root, buffer, requestId, items, fsp = fs.pr
     stats.push(found, ...(md ? [md] : []))
   }
   if (waiting) return { ready: false, gone: false, reason: waiting }
-  return { ready: true, files, stats }
+  return { ready: true, files, stats, removed }
 }
 
 // Готова ли папка под версию документов портала (corpusHash из очереди).
