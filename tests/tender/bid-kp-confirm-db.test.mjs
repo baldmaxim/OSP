@@ -10,6 +10,9 @@
 //   • «устарело»: новая версия ВОР, новый или удалённый файл, новое поле анкеты; у закрытого тендера — только то, что
 //     случилось не позже конца дня окончания процедуры;
 //   • доступ: своя отметка — подрядчику, чужая — только администратору; прямой записи в таблицу нет;
+//   • версии разбора bid:5 (20270420, накатывается следом): перечитанное подтверждённое КП не устаревает, разобранная заново
+//     пропущенная ведомость — устарела у идущего тендера и нет у закрытого; учётке с регистрации новые поля и примечания —
+//     только при доступе, набор файлов тот же, что до миграции;
 //   • проверка миграции (.check.sql), повтор и откат.
 // Как у соседних «Яндекс-заготовок»: слепок схемы прода плюс миграции-кандидаты линии Supabase, к ним — только то, что
 // даёт линия Яндекса и нужно функциям. Это не замена migrate.sh на проверенной копии прода. Нужны Docker и psql.
@@ -32,6 +35,8 @@ const CHECK = path.join(ROOT, 'migration', 'yandex', `${NAME}.check.sql`)
 const CHECK_COPY = path.join(ROOT, 'migration', 'backup', 'checks', `${NAME}.sql`)
 const ROLLBACK = path.join(ROOT, 'migration', 'rollback', `${NAME}_rollback.sql`)
 const YANDEX = (n) => path.join(ROOT, 'migration', 'yandex', `${n}.sql`)
+// Версии разбора одной функцией: тела bid_kp_grown и соседей из 20270409 — поверх 20270413.
+const VERSIONS = YANDEX('20270420_bid_parser_v5')
 const skip = skipReason()
 
 // Идентификаторы: последняя группа — 12 символов (метка вида + номер).
@@ -41,7 +46,10 @@ const CP = Object.fromEntries(ORGS.map((k, i) => [k, id('b', i + 1)]))
 const USER = Object.fromEntries(ORGS.map((k, i) => [k, id('a', i + 1)]))
 const U = { admin: id('a', 100), staff: id('a', 101), noorg: id('a', 102) }
 const OBJ = id('f', 1)
-const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone', 'seen', 'held', 'skipped', 'locks', 'chain']
+// Тендеры проверок bid:5: ведомости у них свои.
+const RIGHTS = ['rights', 'closedRights', 'rejectedRights', 'declinedRights', 'foreignRights']
+const TENDERS = ['main', 'partial', 'closed', 'closedForm', 'race', 'supply', 'docs', 'empty', 'gone', 'seen', 'held', 'skipped', 'locks', 'chain',
+  'reread', 'grownOpen', 'closedGrown', ...RIGHTS]
 const T = Object.fromEntries(TENDERS.map((k, i) => [k, id('c', i + 1)]))
 const F = { term: id('e', 1), vat: id('e', 2), inn: id('e', 3), late: id('e', 4), lateClosed: id('e', 5), afterClose: id('e', 6) }
 
@@ -63,6 +71,8 @@ const parsed = (positions) => positions.map((p) => ({ ...p, itemKey: p.key, unit
 describe('Подтверждение КП — база Яндекса (слепок + кандидаты)', { skip, timeout: 900000 }, () => {
   let db
   let checkBefore = ''
+  let accessBefore
+  const rightsDocs = {}
   let docNo = 0
   const sql = (text) => psqlAt(db.port, text)
   const sqlAs = (uid, text) => `begin;
@@ -96,13 +106,13 @@ describe('Подтверждение КП — база Яндекса (слеп�
   }
 
   // Файл ВОР и его разбор службой (positions = null — разбора нет).
-  const vorFile = (tender, { name = 'ВОР.xlsx', at = "now() - interval '20 days'", positions = [PIPE, CRANE], group = null, category = 'vor_statement' } = {}) => {
+  const vorFile = (tender, { name = 'ВОР.xlsx', at = "now() - interval '20 days'", positions = [PIPE, CRANE], group = null, category = 'vor_statement', version = 'bid:5' } = {}) => {
     const doc = id('9', ++docNo)
     sql(`insert into public.s3_documents (id, owner_type, owner_id, s3_key, file_name, doc_category, created_at, version_group_id)
       values ('${doc}', 'tender', '${T[tender]}', 'test/${doc}', '${q(name)}', '${category}', ${at}, ${group ? `'${group}'` : 'null'})`)
     if (positions) {
       sql(`insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions)
-        values ('${doc}', '${T[tender]}', 'bid:4', 'ok', ${json(parsed(positions))})`)
+        values ('${doc}', '${T[tender]}', '${version}', 'ok', ${json(parsed(positions))})`)
     }
     return doc
   }
@@ -112,6 +122,23 @@ describe('Подтверждение КП — база Яндекса (слеп�
               ${source ? `'${source}'` : 'null'}, 10, ${at})`)
   const dropField = (fid) => sql(`delete from public.bid_form_fields where id = '${fid}'`)
   const setStatus = (tender, status) => sql(`update public.tenders set status = '${status}' where id = '${T[tender]}'`)
+
+  // Что отдаётся организации по тендерам проверки прав: ведомости bid_positions (или отказ), файлы bid_vor_file и сколько
+  // строк файлов портала ей видно напрямую.
+  const access = () => Object.fromEntries(['S', 'C'].flatMap((org) => RIGHTS.map((tender) => {
+    let listed
+    try {
+      listed = as(USER[org], `select coalesce(string_agg(file_id::text, ','), '') from public.bid_positions('${T[tender]}')`)
+    } catch (e) {
+      assert.match(e.message, /Сначала подайте заявку/)
+      listed = 'отказ'
+    }
+    return [`${org} ${tender}`, {
+      listed,
+      file: as(USER[org], `select count(*) from public.bid_vor_file('${rightsDocs[tender]}')`),
+      direct: as(USER[org], 'select count(*) from public.s3_documents'),
+    }]
+  })))
 
   before(() => {
     db = startSnapshot()
@@ -149,6 +176,11 @@ describe('Подтверждение КП — база Яндекса (слеп�
     upTo('20270301_bid_site_pricing', '-- ── 5.')
     for (const m of ['20270303_bid_supply_items', '20270307_s3_document_versions', '20270404_contractor_tender_result',
       '20270408_bid_archive_origin', '20270409_bid_visible_sheets']) whole(m)
+    // Из 20261226 — только файл ВОР для расценки: карточка организации этому тесту не нужна.
+    const org = fs.readFileSync(YANDEX('20261226_contractor_org_card_vor_file'), 'utf8')
+    const vorFileFn = org.indexOf('CREATE OR REPLACE FUNCTION public.bid_vor_file(')
+    assert.ok(vorFileFn > 0, '20261226: bid_vor_file на месте')
+    sql(org.slice(vorFileFn))
 
     sql(`
       insert into public.roles (key, label, is_system) values ('tr_staff', 'Тест: тендерный отдел', false) on conflict (key) do nothing;
@@ -174,20 +206,40 @@ describe('Подтверждение КП — база Яндекса (слеп�
     field(F.term, { label: 'Срок выполнения' })
     field(F.vat, { label: 'Ставка НДС', kind: 'select', options: ['20%', '22%'], code: 'vat' })
     field(F.inn, { label: 'ИНН участника', scope: 'company', source: 'inn' })
-    for (const k of TENDERS) if (!['docs', 'empty', 'partial', 'held', 'skipped'].includes(k)) vorFile(k)
+    for (const k of TENDERS) if (!['docs', 'empty', 'partial', 'held', 'skipped', 'reread', 'grownOpen', 'closedGrown', ...RIGHTS].includes(k)) vorFile(k)
     // partial: один файл разобран, второй — нет (состав тендера неизвестен).
     vorFile('partial')
     vorFile('partial', { name: 'ВОР 2.xlsx', positions: null })
 
+    // Права: у каждого тендера — разбор новой версии с полями строк и перечнем примечаний. S — учётка с регистрации:
+    // в closedRights тендер завершён, в rejectedRights её заявка отклонена, в declinedRights отказалась от участия,
+    // в foreignRights её нет вовсе.
+    for (const tender of RIGHTS) {
+      rightsDocs[tender] = vorFile(tender)
+      sql(`update osp_private.bid_vor_files set
+        structure = ${json([{ type: 'work', name: 'Монтаж', factor: 1.05, workType: 'Монолит', note: 'первая строка\nвторая' }])},
+        conditions = ${json(['ГУ 5 %', '!!!!!! Примечания из ВОР', 'первый пункт'])}
+        where s3_document_id = '${rightsDocs[tender]}'`)
+    }
+    setStatus('closedRights', 'Завершен')
+    sql(`delete from public.tender_counterparties where counterparty_id = '${CP.S}' and tender_id in ('${T.rejectedRights}', '${T.foreignRights}');
+      insert into public.tender_bid_requests (tender_id, counterparty_id, status, decided_by_name)
+        values ('${T.rejectedRights}', '${CP.S}', 'rejected', 'Инженеров И. И.');
+      update public.tender_counterparties set status = 'declined' where counterparty_id = '${CP.S}' and tender_id = '${T.declinedRights}'`)
+
     checkBefore = psqlAt(db.port, null, { file: CHECK })
     psqlAt(db.port, null, { file: MIGRATION })
+    accessBefore = access()
+    psqlAt(db.port, null, { file: VERSIONS })
   })
   after(() => db?.stop())
 
   it('проверка миграции: до неё — FAIL, а не ошибка; после — все OK; миграция повторяется; копия проверки дословная', () => {
     assert.match(checkBefore, /^FAIL /m)
     assert.equal(checkBefore.split('\n').filter((l) => /^(OK|FAIL) /.test(l)).length, 9)
+    // Повтор 20270413 возвращает bid_kp_grown список версий из её файла — следом снова 20270420.
     psqlAt(db.port, null, { file: MIGRATION })
+    psqlAt(db.port, null, { file: VERSIONS })
     const out = psqlAt(db.port, null, { file: CHECK })
     assert.doesNotMatch(out, /^FAIL/m, out)
     assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 9, out)
@@ -458,7 +510,7 @@ describe('Подтверждение КП — база Яндекса (слеп�
     const good = vorFile('skipped', { name: 'ВОР фасад.xlsx' })
     const bad = vorFile('skipped', { name: 'ВОР кровли.xlsx', positions: null })
     sql(`insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error)
-      values ('${bad}', '${T.skipped}', 'bid:4', 'error', 'no_positions')`)
+      values ('${bad}', '${T.skipped}', 'bid:5', 'error', 'no_positions')`)
     priced('A', 'skipped')
     answered('A', 'skipped')
     const page = { docs: pageOf('skipped').docs, priced: [good], skipped: [bad] }
@@ -471,6 +523,58 @@ describe('Подтверждение КП — база Яндекса (слеп�
     assert.throws(() => confirm('A', 'skipped', KEYS, page), /ВОР обновились — обновите страницу/)
     assert.equal(confirm('A', 'skipped', KEYS, pageOf('skipped')), '2|false|false|false')
     assert.equal(skippedOf(), '')
+  })
+
+  it('подтверждённое КП перечитали новой версией разбора — не устарело, повторное подтверждение проходит', () => {
+    const doc = vorFile('reread', { version: 'bid:4' })
+    assert.equal(full('A', 'reread'), '2|false|false|false')
+    // Служба перечитала файл: версия и поля строк новые, состав позиций прежний.
+    sql(`update osp_private.bid_vor_files set source_version = 'bid:5', parsed_at = now(),
+      structure = ${json([{ type: 'material', name: 'Труба', factor: 1.1 }])} where s3_document_id = '${doc}'`)
+    assert.equal(state('A', 'reread'), '2|false|false|false')
+    assert.equal(confirm('A', 'reread'), '2|false|false|false')
+  })
+
+  it('пропущенную ведомость разобрала новая версия — «устарело» у идущего тендера, у закрытого — нет', () => {
+    const bad = {}
+    for (const tender of ['grownOpen', 'closedGrown']) {
+      const good = vorFile(tender, { name: 'ВОР фасад.xlsx' })
+      bad[tender] = vorFile(tender, { name: 'ВОР кровли.xlsx', positions: null })
+      sql(`insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, error)
+        values ('${bad[tender]}', '${T[tender]}', 'bid:4', 'error', 'no_positions')`)
+      priced('A', tender)
+      answered('A', tender)
+      assert.equal(confirm('A', tender, KEYS, { docs: pageOf(tender).docs, priced: [good], skipped: [bad[tender]] }), '2|false|false|false')
+    }
+    setStatus('closedGrown', 'Завершен')
+    sql(`update osp_private.bid_vor_files set source_version = 'bid:5', status = 'ok', error = null, parsed_at = now(),
+      positions = ${json(parsed([PIPE]))} where s3_document_id in ('${bad.grownOpen}', '${bad.closedGrown}')`)
+    assert.equal(state('A', 'grownOpen'), '2|false|true|false')
+    // У закрытого разбор появился после конца процедуры — переподтвердить там нельзя, пометки нет.
+    assert.equal(state('A', 'closedGrown'), '2|false|false|false')
+  })
+
+  it('учётка с регистрации: поля строк и примечания — только у идущего тендера при доступе; набор файлов прежний', () => {
+    const rows = (tender) => JSON.parse(as(USER.S, `select coalesce(json_agg(p), '[]') from public.bid_positions('${T[tender]}') p`))
+    const [row, ...rest] = rows('rights')
+    assert.equal(rest.length, 0)
+    assert.equal(row.status, 'ok')
+    assert.equal(row.positions.length, 2)
+    assert.deepEqual(row.structure, [{ type: 'work', name: 'Монтаж', factor: 1.05, workType: 'Монолит', note: 'первая строка\nвторая' }])
+    assert.deepEqual(row.conditions, ['ГУ 5 %', '!!!!!! Примечания из ВОР', 'первый пункт'])
+    assert.deepEqual(rows('closedRights'), [], 'тендер завершён')
+    assert.deepEqual(rows('rejectedRights'), [], 'заявку отклонили')
+    for (const tender of RIGHTS) assert.throws(() => as(USER.C, `select * from public.bid_positions('${T[tender]}')`), /подайте заявку/, `чужая организация: ${tender}`)
+    assert.throws(() => rows('foreignRights'), /подайте заявку/, 'тендер, где организации нет')
+
+    // Миграция меняет только то, какие разборы доверенные: кому какие ведомости и файлы — как до неё. Участник со статусом
+    // «Отказ» для этих функций по-прежнему участник (bid_access), и это тоже не меняется.
+    const after = access()
+    assert.deepEqual(after, accessBefore)
+    assert.deepEqual(after['S rights'], { listed: rightsDocs.rights, file: '1', direct: '0' })
+    for (const key of ['S closedRights', 'S rejectedRights']) assert.deepEqual(after[key], { listed: '', file: '0', direct: '0' }, key)
+    assert.deepEqual(after['S foreignRights'], { listed: 'отказ', file: '0', direct: '0' })
+    for (const tender of RIGHTS) assert.deepEqual(after[`C ${tender}`], { listed: 'отказ', file: '0', direct: '0' }, `C ${tender}`)
   })
 
   it('отпечатки ключей страницы сходятся с базой (кириллица, длинные наименования); ключ вместо отпечатка не принимается', async () => {
@@ -573,6 +677,7 @@ describe('Подтверждение КП — база Яндекса (слеп�
     assert.equal(sql(`select count(*) from osp_meta.schema_migrations where name = '${NAME}'`), '0')
     saveRates('A', 'race', [{ ...PIPE, price: 222 }])
     psqlAt(db.port, null, { file: MIGRATION })
+    psqlAt(db.port, null, { file: VERSIONS })
     assert.doesNotMatch(psqlAt(db.port, null, { file: CHECK }), /^FAIL/m)
   })
 })

@@ -38,6 +38,10 @@ const SELF_ROWS = new Set(['user_roles', 'bid_form_fields', 'tender_bid_requests
 // их закрывает ещё и список шлюза (кроме витрины — она открыта и без входа).
 const OPEN_TO_EVERYONE = new Set(['roles', 'role_permissions', 'public_open_tenders'])
 
+// Разбор bid:5: у работ и материалов — коэффициент, тип и примечание, в условиях за отметкой — перечень примечаний.
+const STRUCTURE = [{ type: 'section', name: 'Плита' }, { type: 'work', name: 'Кладка', factor: 1.05, workType: 'Кладочные', note: 'уточнить марку' }]
+const CONDITIONS = ['ГУ 5 %', '!!!!!! Примечания из ВОР', 'первый пункт']
+
 const SEED = `
   insert into auth.users (id, aud, role, email) select u, 'authenticated', 'authenticated', u || '@example.invalid'
     from unnest(array['${U.admin}', '${U.self}', '${U.bound}', '${U.managed}', '${U.foreign}', '${U.engineer}', '${U.superadmin}']::uuid[]) u;
@@ -75,7 +79,7 @@ const SEED = `
     ('${DOC.pack}', 'tender', '${T.open}', 'tenders/open/pack.zip', 'Пакет.zip', 'tender_package'),
     ('${DOC.contract}', 'contract', '${C.old}', 'contracts/old/dp.pdf', 'ДП.pdf', 'general');
   insert into osp_private.bid_vor_files (s3_document_id, tender_id, source_version, status, positions, structure, conditions) values
-    ('${DOC.vor}', '${T.open}', '${BID_PARSER_VERSION}', 'ok', '${JSON.stringify(POSITIONS)}'::jsonb, '[{"type":"section","name":"Плита"}]'::jsonb, '["ГУ 5 %"]'::jsonb);`
+    ('${DOC.vor}', '${T.open}', 'bid:5', 'ok', '${JSON.stringify(POSITIONS)}'::jsonb, '${JSON.stringify(STRUCTURE)}'::jsonb, '${JSON.stringify(CONDITIONS)}'::jsonb);`
 
 describe('Учётка с регистрации на сайте: база (копия прода под одной учёткой)', { skip, timeout: 1800000 }, () => {
   let db
@@ -108,6 +112,7 @@ describe('Учётка с регистрации на сайте: база (ко
     assert.match(res.stdout, /OK 20261226_contractor_org_card_vor_file: применена/)
     assert.match(res.stdout, /OK 20261229_signup_phone_ext: применена/)
     assert.match(res.stdout, /OK 20270304_bid_positions_preview: применена/)
+    assert.match(res.stdout, /OK 20270420_bid_parser_v5: применена/)
     sql(SEED)
     as(U.self, `select public.bid_request('${T.open}')`)
     sql(`insert into public.tender_bid_rates (tender_id, counterparty_id, kind, item_key, unit_key, name, unit, volume, price, total) values
@@ -217,7 +222,8 @@ describe('Учётка с регистрации на сайте: база (ко
     assert.equal(rows[0].title, 'ВОР паркинга')
     assert.equal(rows[0].status, 'ok')
     assert.equal(rows[0].positions.length, 2)
-    assert.deepEqual(rows[0].conditions, ['ГУ 5 %'])
+    assert.deepEqual(rows[0].structure, STRUCTURE)
+    assert.deepEqual(rows[0].conditions, CONDITIONS)
     assert.ok(!JSON.stringify(rows[0]).includes('s3_key') && !JSON.stringify(rows[0]).includes('tenders/open'), 'пути к файлу нет')
     assert.throws(() => as(U.self, `select * from public.bid_positions('${T.foreign}')`), /подайте заявку/)
     assert.equal(as(U.self, `select count(*) from public.bid_positions('${T.rejected}')`), '0')
