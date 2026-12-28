@@ -6,13 +6,15 @@
 //   • файлы: типы по расширению и содержимому, имя, размер, повтор, предел, общая очередь загрузок с вложениями обсуждения;
 //   • результат: отказ чужим ссылкам и файлам, повтор, конфликт, прежний вердикт виден до нового, прежние объекты уходят в уборку;
 //     уборка не трогает живой файл анализа;
-//   • сбой, аренда, отозванное задание, удалённая заявка; ключ, выключатели, барьер записи, журнал вызовов.
+//   • сбой, аренда, отозванное задание, удалённая заявка; ключ, выключатели, барьер записи, журнал вызовов;
+//   • настоящие ответы всех пяти методов — по схемам OpenAPI (docs/doc-review-api.v1.yaml).
 // Нужны зависимости сервера и PostgreSQL (PG_BIN или Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
+import { checkSchema } from './lib/openapi-check.mjs'
 import { docCheckAiDbSkip } from './lib/doc-check-ai-db.mjs'
 import { ANALYSES, BUCKET, DOCX, FILES, PDF, sha, startStand } from './lib/doc-check-ai-app.mjs'
 import { cleanupUploadIntents } from '../../server/osp-api/src/lib/uploadIntents.js'
@@ -379,6 +381,38 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
     }
     assert.deepEqual(log.split('\n'), ['doc_review:analysis_claim 200', 'doc_review:analysis_failure 200', 'doc_review:analysis_file 201',
       'doc_review:analysis_queue 200', 'doc_review:analysis_result 409'])
+  })
+
+  it('настоящие ответы методов и отказы — по схемам OpenAPI: те же поля, без лишних', async () => {
+    const { default: yaml } = await import('js-yaml')
+    const { components } = yaml.load(fs.readFileSync(new URL('../../docs/doc-review-api.v1.yaml', import.meta.url), 'utf8'))
+    // checkSchema лишние поля пропускает, поэтому набор полей сверяется отдельно.
+    const fits = (res, status, name, value = res.json(), schema = components.schemas[name]) => {
+      assert.equal(res.statusCode, status, res.body)
+      assert.deepEqual(checkSchema(schema, value, components), [], name)
+      assert.deepEqual(Object.keys(value).sort(), [...schema.required].sort(), `${name}: поля`)
+    }
+    const scene = stand.scenario()
+    const job = (await stand.portal('POST', `/requests/${scene.request}/job`, U.lawyer, { payload: { comment: 'Проверьте аванс', commentVersion: 0 } })).json().job.id
+    const listed = await stand.keyApi('GET', '/analysis/queue')
+    fits(listed, 200, 'AnalysisQueue')
+    fits(listed, 200, 'AnalysisQueue.items', listed.json().items[0], components.schemas.AnalysisQueue.properties.items.items)
+
+    const stale = await claimWith(job, { corpusHash: 'a'.repeat(64) })
+    assert.deepEqual(checkSchema(components.schemas.Error, stale.json(), components), [], stale.body)
+    assert.deepEqual(Object.keys(stale.json()).sort(), Object.keys(components.schemas.Error.properties).sort())
+    const taken = await stand.claim(job, scene.request)
+    fits(taken, 200, 'AnalysisClaimResult')
+    fits(taken, 200, 'AnalysisClaimResult.comment', taken.json().comment, components.schemas.AnalysisClaimResult.properties.comment)
+
+    const id = randomUUID()
+    const file = await stand.putFile(job, id, 'Отчёт.pdf', PDF)
+    fits(file, 201, 'AnalysisFilePutResult')
+    fits(file, 201, 'AnalysisFilePutResult.file', file.json().file, components.schemas.AnalysisFilePutResult.properties.file)
+    fits(await stand.finish(job, { fileIds: [id], documentIds: [scene.source] }), 201, 'AnalysisResultPutResult')
+
+    const second = stand.scenario()
+    fits(await fail(await stand.taken(second.request)), 200, 'AnalysisFailureResult')
   })
 
   it('без миграции 20270422 — 503 на всех методах анализа, остальная выгрузка работает', async () => {

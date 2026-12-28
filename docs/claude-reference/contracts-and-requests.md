@@ -364,3 +364,14 @@
 - Проверка — `migration/yandex/20270419_doc_check_contract_party.check.sql`, откат —
   `migration/rollback/20270419_doc_check_contract_party_rollback.sql`. Тесты — `tests/contracts/counterparty-identity.test.mjs`,
   `tests/tender/counterparty-namesakes.test.mjs` (стенд), `tests/tender/doc-check-contract-party-db.test.mjs` (база).
+
+## «ИИ-анализ» заявки ДП/ДС (миграция 20270422, только база Яндекса; 28.12.2026)
+
+- **Что это.** Юрист или администратор оставляет в карточке заявки запрос на анализ, программа на ПК юриста забирает его ключом выгрузки и
+  возвращает вердикт с файлами и ссылками на документы заявки. Анализ запускает только человек; прежний вердикт виден, пока не записан новый.
+  Контракт — [docs/DOC_CHECK_AI.md](../DOC_CHECK_AI.md), методы для разработчика программы — `docs/DOC_REVIEW_API.md`, раздел 9.
+- **Не заявка и не документ.** Данные анализа лежат в закрытых таблицах `osp_private.doc_check_ai_*`: в `s3_documents`, историю заявки,
+  `hash`, `corpusHash` и `ETag` индекса они не попадают. Переходы и аренда — функции базы, сервер — `server/osp-api/src/lib/docCheckAi.js`.
+- **Права.** Окно — только юрист и администратор в своём охвате объектов; ключ — раздел `doc_review`, комментарий юриста не меняет и ФИО не
+  получает. Выключатель `OSP_DOC_CHECK_AI`.
+- Тесты — `tests/db/doc-check-ai-analysis-db.test.mjs`, `tests/osp-api/doc-check-ai.test.mjs`, `tests/osp-api/doc-check-ai-key.test.mjs`.

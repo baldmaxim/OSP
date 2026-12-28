@@ -58,7 +58,7 @@ export const ANALYSIS_TEXT = Object.freeze({
 })
 
 // Отказ библиотеки → [код ответа, код, текст, причина в журнале вызовов].
-const REFUSALS = Object.freeze({
+export const ANALYSIS_REFUSALS = Object.freeze({
   invalid: [400, 'OSP_BAD_REQUEST', 'Неверный запрос', 'bad_param'],
   key_invalid: [401, 'OSP_API_KEY_INVALID', ANALYSIS_TEXT.keyChanged, 'key_changed'],
   forbidden: [401, 'OSP_API_KEY_INVALID', ANALYSIS_TEXT.keyChanged, 'key_changed'],
@@ -88,7 +88,7 @@ export function registerDocReviewAnalysis(app, { config, db, getS3, isReadOnly, 
   app.decorateRequest('analysisUpload', null)
 
   const refuse = (request, reply, err) => {
-    const known = REFUSALS[err.kind]
+    const known = ANALYSIS_REFUSALS[err.kind]
     if (!known) throw err
     const [status, code, error, reason] = known
     if (err.cause) {

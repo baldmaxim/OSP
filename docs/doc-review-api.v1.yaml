@@ -1,13 +1,14 @@
 openapi: 3.1.0
 info:
   title: API выгрузки заявок ДП/ДС — портал ОСП
-  version: 1.4.0
-  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки; сообщения в обсуждение карточки заявки; распознанный текст («.md») к PDF заявки
+  version: 1.5.0
+  summary: Чтение заявок на проверку ДП/ДС, связанных записей реестра договоров и оригиналов их файлов для программы на ПК; журнал обработки ИИ по хешу корпуса документов заявки; сообщения в обсуждение карточки заявки; распознанный текст («.md») к PDF заявки; задания «ИИ-анализа», оставленные юристом, — очередь, файлы и вердикт
   description: |
-    Заявки, файлы и записи реестра — чтение (`GET`, `HEAD`). Изменить через этот доступ можно три вещи: журнал обработки ИИ
+    Заявки, файлы и записи реестра — чтение (`GET`, `HEAD`). Изменить через этот доступ можно четыре вещи: журнал обработки ИИ
     (`PUT /requests/{id}/processing/{corpusHash}`, см. «Журнал обработки ИИ»), сообщения в обсуждение карточки заявки
-    (`PUT /requests/{id}/messages/{messageId}`, только добавление; вложения загружаются заранее `PUT /requests/{id}/files/{fileId}`) и
-    распознанный текст «.md» к PDF заявки (`PUT /files/{id}/md`, не больше одного на файл); карточка
+    (`PUT /requests/{id}/messages/{messageId}`, только добавление; вложения загружаются заранее `PUT /requests/{id}/files/{fileId}`),
+    распознанный текст «.md» к PDF заявки (`PUT /files/{id}/md`, не больше одного на файл) и задания «ИИ-анализа»
+    (`PUT /analysis/jobs/{jobId}/…`: захват, файлы результата, вердикт или сбой); карточка
     заявки, сами файлы и реестр не меняются. Доступ — по ключу
     API портала с разделом `doc_review` («Заявки на проверку ДП/ДС: выгрузка»), ключ передаётся **только** в заголовке `X-API-Key` и
     только по HTTPS: параметр адреса `?key=` не принимается, адреса попадают в журналы. Один ключ — одна установка; ключ видит все
@@ -18,7 +19,8 @@ info:
     (`GET /requests/{id}`, `GET /contracts/{id}`) и скачивает новые файлы (`GET /files/{id}`). Любой запрос можно безопасно повторить.
     Сверх данных портала сервер по этому доступу хранит только записанное методами `PUT`: журнал обработки ИИ (на хеши состояния
     и корпуса не влияет), сообщения в обсуждение с их вложениями (меняют `hash` заявки и `ETag` индекса; `corpusHash` — только сообщения с вложениями)
-    и «.md» к PDF (меняет `hash` заявки и `ETag` индекса, `corpusHash` не меняет).
+    и «.md» к PDF (меняет `hash` заявки и `ETag` индекса, `corpusHash` не меняет). Записанное «ИИ-анализом» на `hash`, `corpusHash` и
+    `ETag` индекса не влияет и в пакет заявки не входит.
 
     **Общие правила ответов**
 
@@ -48,8 +50,13 @@ info:
     (`exported` — выгружено, `processing` — в работе, `done` — обработано, `failed` — сбой обработки) и три даты событий. Его пишет сторона
     ИИ; программа на ПК в журнал не пишет.
 
+    **ИИ-анализ.** Юрист оставляет в карточке заявки запрос на анализ; программа забирает его из очереди (`GET /analysis/queue`),
+    берёт задание с арендой на 30 минут (`PUT …/claim`), загружает файлы результата и записывает вердикт или сбой. Включается отдельно
+    (`OSP_DOC_CHECK_AI`): выключен — все пять методов отвечают `503 OSP_UNAVAILABLE`. Состояния, коды сбоев и порядок — в
+    `docs/DOC_CHECK_AI.md`, разделы 1 и 3, и в `docs/DOC_REVIEW_API.md`, раздел 9.
+
     **Пределы** (начальные): 300 запросов в минуту на ключ по всем методам, в том числе по записи в журнал, сообщениям и вложениям; не больше 4 одновременных скачиваний файлов на ключ;
-    вложение до 25 МиБ, «.md» до 5 МиБ, одновременно не больше 2 загрузок (вложения и «.md» вместе) на ключ и 4 на сервере;
+    вложение и файл результата анализа до 25 МиБ, «.md» до 5 МиБ, одновременно не больше 2 загрузок (вложения, «.md» и файлы анализа вместе) на ключ и 4 на сервере;
     неверные ключи ограничиваются по адресу. Предела размера скачиваемого файла API не вводит. Индекс собирается в памяти службы целиком:
     больше 20 000 элементов (заявки и записи реестра) он не выдаётся (`503`), порог — настройка `OSP_DOC_REVIEW_MAX_ITEMS`.
 
@@ -71,6 +78,8 @@ tags:
     description: Запись и чтение состояния обработки версии корпуса документов заявки
   - name: Обсуждение заявки
     description: Отправка сообщения и его вложений в обсуждение карточки заявки
+  - name: ИИ-анализ
+    description: Задания на анализ, оставленные юристом в карточке заявки, — очередь, захват, файлы, вердикт и сбой
 paths:
   /me:
     get:
@@ -1223,6 +1232,325 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "503":
           $ref: "#/components/responses/UploadUnavailable"
+  /analysis/queue:
+    get:
+      operationId: getAnalysisQueue
+      tags: [ИИ-анализ]
+      summary: Очередь заданий на анализ
+      description: |
+        Ждущие задания и свои в работе, раньше оставленные — первыми, не больше 100. Заявки вне выгрузки (удалённые) не входят.
+        `corpusHash` — нынешняя версия документов заявки. Истёкшая аренда при этом вызове возвращает задание в очередь.
+      responses:
+        "200":
+          description: "Очередь; пустая — `items: []`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisQueue"
+              examples:
+                queue:
+                  value:
+                    schema: 1
+                    items:
+                      - jobId: 4b7e2c10-9d35-4a81-b6f4-2e0c5a9d7f13
+                        requestId: 7d3a1f52-0c84-4e6b-9a2d-5b1e8c4f6a90
+                        number: 1051
+                        state: waiting
+                        requestedAt: "2027-01-11T09:00:00.000Z"
+                        leaseUntil: null
+                        corpusHash: c41d7a90e5b2f8136d04ac9e27b5f3081c6a4d2e9f7b50a83e1d6c2b4f90a7e5
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/AnalysisUnavailable"
+  /analysis/jobs/{jobId}/claim:
+    put:
+      operationId: claimAnalysisJob
+      tags: [ИИ-анализ]
+      summary: Взять задание или продлить аренду
+      description: |
+        Ждущее задание берётся только с нынешним `corpusHash`. Своё задание в работе тем же запросом продлевается (на 30 минут,
+        продлевать каждые 5): сверяется `corpusHash`, с которым оно взято, поэтому новые файлы заявки начатый анализ не обрывают.
+        `attempt` — номер захвата, при продлении не растёт; после третьего захвата с истёкшей арендой задание получает сбой
+        `lease_expired`. Тело строгое: других полей нет.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: ID задания из очереди (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalysisClaim"
+            examples:
+              claim:
+                value:
+                  corpusHash: c41d7a90e5b2f8136d04ac9e27b5f3081c6a4d2e9f7b50a83e1d6c2b4f90a7e5
+      responses:
+        "200":
+          description: Задание взято или аренда продлена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisClaimResult"
+              examples:
+                taken:
+                  value:
+                    schema: 1
+                    jobId: 4b7e2c10-9d35-4a81-b6f4-2e0c5a9d7f13
+                    requestId: 7d3a1f52-0c84-4e6b-9a2d-5b1e8c4f6a90
+                    state: processing
+                    attempt: 1
+                    leaseUntil: "2027-01-11T09:30:00.000Z"
+                    comment:
+                      text: Проверьте размер аванса
+                      at: "2027-01-11T08:55:00.000Z"
+        "400":
+          $ref: "#/components/responses/AnalysisBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AnalysisNotFound"
+        "409":
+          $ref: "#/components/responses/AnalysisClaimConflict"
+        "413":
+          $ref: "#/components/responses/AnalysisTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/AnalysisUnavailable"
+  /analysis/jobs/{jobId}/files/{fileId}:
+    put:
+      operationId: putAnalysisFile
+      tags: [ИИ-анализ]
+      summary: Загрузить файл результата в своё задание
+      description: |
+        Тело запроса — байты файла (не `multipart`), от 1 байта до 25 МиБ. `fileId` — UUID клиента, новый для каждого файла. Типы: pdf,
+        docx, xlsx, md, txt, png, jpg (jpeg): тип определяется по расширению имени и должен соответствовать содержимому, `Content-Type`
+        запроса сервер не использует. В задании не больше 20 файлов. Повтор с теми же байтами и именем — `200` с `created: false`.
+        Файл виден юристу только после записи результата, в котором он назван.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: ID задания из очереди (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: fileId
+          in: path
+          required: true
+          description: ID файла — UUID клиента, новый для каждого файла; при повторе той же загрузки — тот же
+          schema:
+            $ref: "#/components/schemas/Uuid"
+        - name: X-File-Name
+          in: header
+          required: true
+          description: "Имя файла в UTF-8, закодированное процентами (`encodeURIComponent`) — как у вложений обсуждения"
+          schema:
+            type: string
+          example: "%D0%9E%D1%82%D1%87%D1%91%D1%82.docx"
+      requestBody:
+        required: true
+        description: Байты файла
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "201":
+          description: Файл загружен
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisFilePutResult"
+              examples:
+                created:
+                  value:
+                    schema: 1
+                    created: true
+                    file:
+                      id: 9c4f0b6e-1a27-4d58-8e93-6f2b7d1a0c45
+                      name: Отчёт.docx
+                      size: 18214
+                      sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+        "200":
+          description: "Повтор той же загрузки (`created: false`) — ничего не записано"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisFilePutResult"
+              examples:
+                repeat:
+                  value:
+                    schema: 1
+                    created: false
+                    file:
+                      id: 9c4f0b6e-1a27-4d58-8e93-6f2b7d1a0c45
+                      name: Отчёт.docx
+                      size: 18214
+                      sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+        "400":
+          $ref: "#/components/responses/AnalysisBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AnalysisNotFound"
+        "409":
+          $ref: "#/components/responses/AnalysisFileConflict"
+        "413":
+          $ref: "#/components/responses/AnalysisTooLarge"
+        "415":
+          $ref: "#/components/responses/AnalysisFileType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/AnalysisUnavailable"
+  /analysis/jobs/{jobId}/result:
+    put:
+      operationId: putAnalysisResult
+      tags: [ИИ-анализ]
+      summary: Записать вердикт
+      description: |
+        `verdict` — 1–20 000 знаков без крайних пробелов. `fileIds` — файлы, загруженные в это задание, `documentIds` — файлы документов
+        заявки (её файлы и цепочка договоров); вместе не больше 20, без повторов. Новый вердикт заменяет прежний целиком. Тот же
+        результат повторно — `200` с `created: false`, даже если юрист уже запросил новый анализ. Тело строгое: других полей нет.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: ID задания из очереди (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalysisResult"
+            examples:
+              result:
+                value:
+                  verdict: Размер аванса в дополнительном соглашении расходится с договором.
+                  fileIds:
+                    - 9c4f0b6e-1a27-4d58-8e93-6f2b7d1a0c45
+                  documentIds:
+                    - 2e8b5d17-64af-4c39-a1d0-9f3c7b5e2846
+      responses:
+        "201":
+          description: Вердикт записан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisResultPutResult"
+              examples:
+                created:
+                  value:
+                    schema: 1
+                    created: true
+                    jobId: 4b7e2c10-9d35-4a81-b6f4-2e0c5a9d7f13
+                    verdictAt: "2027-01-11T09:20:00.000Z"
+        "200":
+          description: "Повтор того же результата (`created: false`)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisResultPutResult"
+              examples:
+                repeat:
+                  value:
+                    schema: 1
+                    created: false
+                    jobId: 4b7e2c10-9d35-4a81-b6f4-2e0c5a9d7f13
+                    verdictAt: "2027-01-11T09:20:00.000Z"
+        "400":
+          $ref: "#/components/responses/AnalysisBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AnalysisNotFound"
+        "409":
+          $ref: "#/components/responses/AnalysisResultConflict"
+        "413":
+          $ref: "#/components/responses/AnalysisTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/AnalysisUnavailable"
+  /analysis/jobs/{jobId}/failure:
+    put:
+      operationId: putAnalysisFailure
+      tags: [ИИ-анализ]
+      summary: Записать сбой вместо результата
+      description: |
+        Юрист видит текст из словаря `AnalysisFailureCode`. Файлы, загруженные в это задание, удаляются. Повтор с тем же кодом —
+        `changed: false`. Тело строгое: других полей нет.
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          description: ID задания из очереди (UUID)
+          schema:
+            $ref: "#/components/schemas/Uuid"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalysisFailure"
+            examples:
+              failure:
+                value:
+                  code: files_missing
+      responses:
+        "200":
+          description: Сбой записан или уже был записан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalysisFailureResult"
+              examples:
+                recorded:
+                  value:
+                    schema: 1
+                    changed: true
+                    jobId: 4b7e2c10-9d35-4a81-b6f4-2e0c5a9d7f13
+        "400":
+          $ref: "#/components/responses/AnalysisBadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/AnalysisNotFound"
+        "409":
+          $ref: "#/components/responses/AnalysisFailureConflict"
+        "413":
+          $ref: "#/components/responses/AnalysisTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/AnalysisUnavailable"
 components:
   securitySchemes:
     ApiKey:
@@ -1352,7 +1680,7 @@ components:
                 error: "Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)"
                 code: OSP_API_KEY_MISSING
             keyChanged:
-              summary: Запись журнала, сообщения, вложения или «.md» — ключ отозван, удалён или истёк между проверкой и записью
+              summary: Запись журнала, сообщения, вложения, «.md» или задания анализа — ключ отозван, удалён или истёк между проверкой и записью
               value:
                 error: "Ключ больше не действует: отозван, удалён или истёк срок во время запроса"
                 code: OSP_API_KEY_INVALID
@@ -1621,6 +1949,201 @@ components:
               value:
                 error: Сервис временно недоступен, повторите через минуту
                 code: OSP_UNAVAILABLE
+    AnalysisBadRequest:
+      description: "ID не UUID, неверный заголовок или тело запроса метода «ИИ-анализа» (`OSP_BAD_REQUEST`). Ошибка программы — в журнал"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            badClaim:
+              value:
+                error: 'Тело — { "corpusHash": "<64 знака 0–9 и a–f>" }, других полей нет'
+                code: OSP_BAD_REQUEST
+            badResult:
+              value:
+                error: 'Тело — { "verdict": "<текст>", "fileIds": […], "documentIds": […] }: текст 1–20000 знаков без крайних пробелов, файлов и ссылок вместе до 20 без повторов, других полей нет'
+                code: OSP_BAD_REQUEST
+            badFailure:
+              value:
+                error: 'Тело — { "code": "<код>" }: files_incomplete, files_missing, timeout, invalid_result, agent_unavailable, internal; других полей нет'
+                code: OSP_BAD_REQUEST
+            badName:
+              value:
+                error: 'Имя файла — заголовок X-File-Name (UTF-8, кодирование процентами): непустое, до 255 знаков, без управляющих знаков и \ / : * ? " < > |'
+                code: OSP_BAD_REQUEST
+            emptyFile:
+              value:
+                error: 'Тело — байты файла: пустой файл не принимается'
+                code: OSP_BAD_REQUEST
+    AnalysisNotFound:
+      description: "Такого `jobId` не было (`OSP_NOT_FOUND`). Отозванное задание портал не помнит — обрабатывать так же, как `OSP_ANALYSIS_GONE`: задание бросить"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            notFound:
+              value:
+                error: 'Задание не найдено'
+                code: OSP_NOT_FOUND
+    AnalysisClaimConflict:
+      description: "Задание не взять (`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN`, `OSP_ANALYSIS_CONFLICT`) или документы изменились (`OSP_ANALYSIS_CORPUS_CHANGED`, в ответе ещё `corpusHash` — нынешний: перечитать пакет заявки и повторить с ним)"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            corpusChanged:
+              value:
+                error: 'Документы заявки изменились: corpusHash не совпадает с нынешним'
+                code: OSP_ANALYSIS_CORPUS_CHANGED
+                corpusHash: c41d7a90e5b2f8136d04ac9e27b5f3081c6a4d2e9f7b50a83e1d6c2b4f90a7e5
+            gone:
+              value:
+                error: 'Задание отозвано или заменено новым, либо заявка удалена'
+                code: OSP_ANALYSIS_GONE
+            taken:
+              value:
+                error: 'Задание в работе у другого ключа'
+                code: OSP_ANALYSIS_TAKEN
+            conflict:
+              value:
+                error: 'По этому заданию уже записан другой результат или другой исход'
+                code: OSP_ANALYSIS_CONFLICT
+    AnalysisFileConflict:
+      description: "`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN` — задание бросить; `OSP_ANALYSIS_LEASE` — взять задание снова и повторить; `OSP_ANALYSIS_CONFLICT` — исход уже записан; `OSP_FILE_CONFLICT` — нужен новый ID; `OSP_ANALYSIS_FILE_LIMIT` — больше 20 файлов не принимается"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            gone:
+              value:
+                error: 'Задание отозвано или заменено новым, либо заявка удалена'
+                code: OSP_ANALYSIS_GONE
+            taken:
+              value:
+                error: 'Задание в работе у другого ключа'
+                code: OSP_ANALYSIS_TAKEN
+            lease:
+              value:
+                error: 'Нет действующей аренды: возьмите задание снова и повторите'
+                code: OSP_ANALYSIS_LEASE
+            conflict:
+              value:
+                error: 'По этому заданию уже записан другой результат или другой исход'
+                code: OSP_ANALYSIS_CONFLICT
+            fileConflict:
+              value:
+                error: 'fileId занят другим файлом: для нового файла нужен новый ID'
+                code: OSP_FILE_CONFLICT
+            fileLimit:
+              value:
+                error: 'В задание уже загружено 20 файлов'
+                code: OSP_ANALYSIS_FILE_LIMIT
+    AnalysisResultConflict:
+      description: "Как у загрузки файла; `OSP_FILE_UNAVAILABLE` — в `fileIds` файл не из этого задания или в `documentIds` файл не из документов заявки"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            gone:
+              value:
+                error: 'Задание отозвано или заменено новым, либо заявка удалена'
+                code: OSP_ANALYSIS_GONE
+            taken:
+              value:
+                error: 'Задание в работе у другого ключа'
+                code: OSP_ANALYSIS_TAKEN
+            lease:
+              value:
+                error: 'Нет действующей аренды: возьмите задание снова и повторите'
+                code: OSP_ANALYSIS_LEASE
+            conflict:
+              value:
+                error: 'По этому заданию уже записан другой результат или другой исход'
+                code: OSP_ANALYSIS_CONFLICT
+            fileUnavailable:
+              value:
+                error: 'Файл недоступен: в fileIds — не из этого задания, в documentIds — не из документов заявки'
+                code: OSP_FILE_UNAVAILABLE
+    AnalysisFailureConflict:
+      description: "`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN`, `OSP_ANALYSIS_LEASE`, `OSP_ANALYSIS_CONFLICT` — как у загрузки файла"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            gone:
+              value:
+                error: 'Задание отозвано или заменено новым, либо заявка удалена'
+                code: OSP_ANALYSIS_GONE
+            taken:
+              value:
+                error: 'Задание в работе у другого ключа'
+                code: OSP_ANALYSIS_TAKEN
+            lease:
+              value:
+                error: 'Нет действующей аренды: возьмите задание снова и повторите'
+                code: OSP_ANALYSIS_LEASE
+            conflict:
+              value:
+                error: 'По этому заданию уже записан другой результат или другой исход'
+                code: OSP_ANALYSIS_CONFLICT
+    AnalysisTooLarge:
+      description: Тело больше предела метода — 1 КиБ у захвата и сбоя, 256 КиБ у результата, 25 МиБ у файла (`OSP_PAYLOAD_TOO_LARGE`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            tooLarge:
+              value:
+                error: 'Тело запроса слишком большое'
+                code: OSP_PAYLOAD_TOO_LARGE
+            file:
+              value:
+                error: 'Файл больше 25 МиБ'
+                code: OSP_PAYLOAD_TOO_LARGE
+    AnalysisFileType:
+      description: Тип файла не разрешён или не соответствует содержимому (`OSP_UNSUPPORTED_MEDIA_TYPE`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            mediaType:
+              value:
+                error: 'Тип файла не разрешён или не соответствует содержимому: pdf, docx, xlsx, md, txt, png, jpg'
+                code: OSP_UNSUPPORTED_MEDIA_TYPE
+    AnalysisUnavailable:
+      description: "«ИИ-анализ» или выгрузка выключены, база или хранилище недоступны, нет миграции (`OSP_UNAVAILABLE`) либо идёт перенос данных (`OSP_READONLY`). Повторить позже"
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            off:
+              value:
+                error: 'ИИ-анализ выключен на сервере'
+                code: OSP_UNAVAILABLE
+            unavailable:
+              value:
+                error: 'Сервис временно недоступен, повторите через минуту'
+                code: OSP_UNAVAILABLE
+            storage:
+              value:
+                error: 'Хранилище файлов временно недоступно, повторите через минуту'
+                code: OSP_UNAVAILABLE
+            readOnly:
+              value:
+                error: 'Идёт перенос данных: запись временно недоступна. Повторите через несколько минут.'
+                code: OSP_READONLY
   schemas:
     Uuid:
       type: string
@@ -1657,6 +2180,154 @@ components:
         удалении, переименовании и переносе между разделами файла, появлении или смене его `sha256` и `size`, смене записи заявки или
         цепочки; не меняется от карточки, сообщений без вложений, истории, описаний файлов, реквизитов записей, ДС вне цепочки и журнала
         обработки. Подробно — `docs/DOC_REVIEW_API.md`, раздел 7.
+    AnalysisQueue:
+      type: object
+      description: Очередь заданий на анализ
+      required: [schema, items]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        items:
+          type: array
+          items:
+            type: object
+            required: [jobId, requestId, number, state, requestedAt, leaseUntil, corpusHash]
+            properties:
+              jobId:
+                $ref: "#/components/schemas/Uuid"
+              requestId:
+                $ref: "#/components/schemas/Uuid"
+              number:
+                type: integer
+                description: Номер заявки («ID 1051» на портале)
+              state:
+                type: string
+                enum: [waiting, processing]
+              requestedAt:
+                $ref: "#/components/schemas/Timestamp"
+              leaseUntil:
+                type: [string, "null"]
+                format: date-time
+                description: До какого времени действует аренда; у ждущего — `null`
+              corpusHash:
+                $ref: "#/components/schemas/CorpusHash"
+    AnalysisClaim:
+      type: object
+      additionalProperties: false
+      required: [corpusHash]
+      properties:
+        corpusHash:
+          $ref: "#/components/schemas/CorpusHash"
+    AnalysisClaimResult:
+      type: object
+      required: [schema, jobId, requestId, state, attempt, leaseUntil, comment]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        jobId:
+          $ref: "#/components/schemas/Uuid"
+        requestId:
+          $ref: "#/components/schemas/Uuid"
+        state:
+          type: string
+          enum: [processing]
+        attempt:
+          type: integer
+          minimum: 1
+          description: Номер захвата, от 1 до 3
+        leaseUntil:
+          $ref: "#/components/schemas/Timestamp"
+        comment:
+          type: [object, "null"]
+          description: Комментарий юриста к анализу; изменить его ключом нельзя
+          required: [text, at]
+          properties:
+            text:
+              type: string
+            at:
+              $ref: "#/components/schemas/Timestamp"
+    AnalysisFilePutResult:
+      type: object
+      required: [schema, created, file]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        created:
+          type: boolean
+        file:
+          type: object
+          required: [id, name, size, sha256]
+          properties:
+            id:
+              $ref: "#/components/schemas/Uuid"
+            name:
+              type: string
+            size:
+              type: integer
+              minimum: 1
+            sha256:
+              $ref: "#/components/schemas/Sha256"
+    AnalysisResult:
+      type: object
+      additionalProperties: false
+      required: [verdict, fileIds, documentIds]
+      properties:
+        verdict:
+          type: string
+          description: 1–20 000 знаков без крайних пробелов
+        fileIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Uuid"
+        documentIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Uuid"
+    AnalysisResultPutResult:
+      type: object
+      required: [schema, created, jobId, verdictAt]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        created:
+          type: boolean
+        jobId:
+          $ref: "#/components/schemas/Uuid"
+        verdictAt:
+          $ref: "#/components/schemas/Timestamp"
+    AnalysisFailureCode:
+      type: string
+      description: Код сбоя; `lease_expired` записывает только сервер
+      enum: [files_incomplete, files_missing, timeout, invalid_result, agent_unavailable, internal]
+      x-dictionary:
+        - { value: files_incomplete, title: "файлы заявки не выгрузились на рабочий компьютер полностью" }
+        - { value: files_missing, title: "части файлов заявки нет в хранилище портала" }
+        - { value: timeout, title: "истекло время ожидания ответа" }
+        - { value: invalid_result, title: "ответ ИИ не прошёл проверку" }
+        - { value: agent_unavailable, title: "ИИ недоступен на рабочем компьютере" }
+        - { value: internal, title: "ошибка программы анализа" }
+    AnalysisFailure:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          $ref: "#/components/schemas/AnalysisFailureCode"
+    AnalysisFailureResult:
+      type: object
+      required: [schema, changed, jobId]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        changed:
+          type: boolean
+        jobId:
+          $ref: "#/components/schemas/Uuid"
     Error:
       type: object
       description: Тело ошибки; `error` — текст по-русски, `code` — код из перечня
@@ -1666,6 +2337,9 @@ components:
           type: string
         code:
           $ref: "#/components/schemas/ErrorCode"
+        corpusHash:
+          $ref: "#/components/schemas/CorpusHash"
+          description: Только у `OSP_ANALYSIS_CORPUS_CHANGED` — нынешняя версия документов заявки
     RangeError:
       type: object
       description: Тело ответа `416` — только текст, без кода
@@ -1698,6 +2372,12 @@ components:
         - OSP_FILE_CONFLICT
         - OSP_FILE_UNAVAILABLE
         - OSP_MD_SOURCE
+        - OSP_ANALYSIS_GONE
+        - OSP_ANALYSIS_TAKEN
+        - OSP_ANALYSIS_CORPUS_CHANGED
+        - OSP_ANALYSIS_LEASE
+        - OSP_ANALYSIS_CONFLICT
+        - OSP_ANALYSIS_FILE_LIMIT
       x-dictionary:
         - { value: OSP_BAD_REQUEST, title: "400: ID не UUID, неверный заголовок; у журнала обработки — хеш корпуса, тело, параметры, время события; у сообщения и вложения — ID, тело, длина текста, имя файла; у «.md» — пустое тело, не UTF-8, нулевой байт" }
         - { value: OSP_API_KEY_MISSING, title: "401: ключа нет в заголовке X-API-Key" }
@@ -1720,6 +2400,12 @@ components:
         - { value: OSP_FILE_CONFLICT, title: "409: ID загружаемого файла уже занят другим файлом" }
         - { value: OSP_FILE_UNAVAILABLE, title: "409: вложения сообщения нет, оно чужое, из другой заявки или уже отправлено" }
         - { value: OSP_MD_SOURCE, title: "409: «.md» прикладывается только к PDF-файлу заявки" }
+        - { value: OSP_ANALYSIS_GONE, title: "409: задание анализа отозвано или заменено новым, заявка удалена" }
+        - { value: OSP_ANALYSIS_TAKEN, title: "409: задание анализа в работе у другого ключа" }
+        - { value: OSP_ANALYSIS_CORPUS_CHANGED, title: "409: corpusHash захвата не совпал с нынешним" }
+        - { value: OSP_ANALYSIS_LEASE, title: "409: файл, результат или сбой без действующей аренды" }
+        - { value: OSP_ANALYSIS_CONFLICT, title: "409: по заданию уже записан другой результат или другой исход" }
+        - { value: OSP_ANALYSIS_FILE_LIMIT, title: "409: в задание уже загружено 20 файлов" }
     Me:
       type: object
       description: Ответ `GET /me`
