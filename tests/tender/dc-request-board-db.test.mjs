@@ -291,7 +291,7 @@ COMMIT;`))
   })
 
   // Объект с нужным именем — ещё не нужная схема: обе проверки называют то, что не так.
-  it('чужая схема под теми же именами — FAIL: пустое или слабое ограничение, функция без search_path, чужая функция триггера', () => {
+  it('чужая схема под теми же именами — FAIL: пустое или слабое ограничение, функция без search_path, чужая функция или условие триггера', () => {
     const constraint = (check) => `ALTER TABLE public.dc_requests DROP CONSTRAINT dc_requests_board_order_check;
       ALTER TABLE public.dc_requests ADD CONSTRAINT dc_requests_board_order_check CHECK (${check});`
     const samples = [
@@ -304,6 +304,9 @@ COMMIT;`))
         DROP TRIGGER dc_requests_board_order ON public.dc_requests;
         CREATE TRIGGER dc_requests_board_order BEFORE UPDATE OF status, sto_status, submission_check ON public.dc_requests
           FOR EACH ROW EXECUTE FUNCTION public.dc_requests_other();`, /^FAIL триггер dc_requests_board_order на месте/],
+      ['триггер с условием WHEN (false)', `DROP TRIGGER dc_requests_board_order ON public.dc_requests;
+        CREATE TRIGGER dc_requests_board_order BEFORE UPDATE OF status, sto_status, submission_check ON public.dc_requests
+          FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.dc_requests_board_order();`, /^FAIL триггер dc_requests_board_order на месте/],
     ]
     for (const [what, breakage, expected] of samples) {
       db.exec(breakage)

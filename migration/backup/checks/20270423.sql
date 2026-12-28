@@ -13,7 +13,7 @@ fn as (
   where p.oid = to_regprocedure('public.dc_requests_board_order()')
 ),
 trg as (
-  select t.tgrelid, t.tgattr, t.tgtype, t.tgenabled, t.tgfoid from pg_trigger t
+  select t.tgrelid, t.tgattr, t.tgtype, t.tgenabled, t.tgfoid, t.tgqual from pg_trigger t
   where t.tgrelid = 'public.dc_requests'::regclass and t.tgname = 'dc_requests_board_order' and not t.tgisinternal
 ),
 trg_cols as (
@@ -36,9 +36,9 @@ checks(n, ok, what) as (
          'ограничение: каждое из трёх мест — пусто или конечное число меньше 1e12 по модулю'
   union all
   -- 19 = BEFORE, UPDATE, FOR EACH ROW
-  select 3, exists (select 1 from trg where tgenabled = 'O' and tgtype = 19
+  select 3, exists (select 1 from trg where tgenabled = 'O' and tgtype = 19 and tgqual is null
                       and tgfoid = to_regprocedure('public.dc_requests_board_order()')),
-         'триггер dc_requests_board_order на месте и вызывает public.dc_requests_board_order()'
+         'триггер dc_requests_board_order на месте, без условия WHEN, вызывает public.dc_requests_board_order()'
   union all
   select 4, (select count(*) from trg_cols where attname in ('status', 'sto_status', 'submission_check')) = 3,
          'триггер следит за этапом, статусом СТО и статусом ОКС'
