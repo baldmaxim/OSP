@@ -79,6 +79,7 @@ describe('osp-api: права объявлены на маршруте, закр
         host: '127.0.0.1', port: 0, supabaseUrl: supa.url, supabaseAnonKey: 'anon-test-key', supabaseServiceKey: 'service-test-key',
         s3: { endpoint: s3.url, region: 'ru-central-1', bucket: 'osp', accessKeyId: 'AKIDTEST', secretAccessKey: 'secret-test' },
         anthropicApiKey: 'anthropic-test-key', ratesApiKeys: ['rk-one'], security: { apiKeysSource: 'env' },
+        docCheckAi: { enabled: true },
     }
     app = buildApp({ logger: false, config: baseConfig })
     // Новый портал регистрирует два утверждённых межсистемных адреса, даже
@@ -93,6 +94,8 @@ describe('osp-api: права объявлены на маршруте, закр
       estimat: { live: false, inbound: false, timers: false },
       // Выгрузка заявок ДП/ДС включена (OSP_DOC_REVIEW=1), ключей в фальшивой базе нет: замер ответов на ключ и его отсутствие.
       docReview: { enabled: true },
+      // «ИИ-анализ» включён (OSP_DOC_CHECK_AI=1) на обоих приложениях: выключенный отвечает 503 до проверки прав, и замерять было бы нечего.
+      docCheckAi: { enabled: true },
     }, deps: { ...defaultDeps, createDb: () => fakeDb } })
   })
   after(async () => {
@@ -296,6 +299,13 @@ describe('osp-api: права объявлены на маршруте, закр
       'GET /api/doc-check-md/files/:sourceId': { method: 'GET', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100' },
       'PUT /api/doc-check-md/files/:sourceId': { method: 'PUT', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100', headers: { 'content-type': 'text/markdown' }, payload: '# synthetic' },
       'DELETE /api/doc-check-md/files/:sourceId': { method: 'DELETE', url: '/api/doc-check-md/files/0f0e0d0c-0b0a-4908-8706-050403020100', payload: {} },
+      // «ИИ-анализ» заявки (routes/docCheckAi.js): только юрист и администратор; своей базы нет — администратор получает 503.
+      // Юрист и права на настоящей базе — tests/osp-api/doc-check-ai.test.mjs.
+      'GET /api/doc-check-ai/requests/:requestId': { method: 'GET', url: '/api/doc-check-ai/requests/0f0e0d0c-0b0a-4908-8706-050403020100' },
+      'POST /api/doc-check-ai/requests/:requestId/job': { method: 'POST', url: '/api/doc-check-ai/requests/0f0e0d0c-0b0a-4908-8706-050403020100/job', payload: {} },
+      'DELETE /api/doc-check-ai/requests/:requestId/job': { method: 'DELETE', url: '/api/doc-check-ai/requests/0f0e0d0c-0b0a-4908-8706-050403020100/job', payload: {} },
+      'PUT /api/doc-check-ai/requests/:requestId/comment': { method: 'PUT', url: '/api/doc-check-ai/requests/0f0e0d0c-0b0a-4908-8706-050403020100/comment', payload: { text: 'x', version: 0 } },
+      'GET /api/doc-check-ai/files/:fileId/link': { method: 'GET', url: '/api/doc-check-ai/files/0f0e0d0c-0b0a-4908-8706-050403020100/link' },
       'POST /api/counterparty-focus/imports': { method: 'POST', url: '/api/counterparty-focus/imports', payload: Buffer.from('PK-synthetic'),
         headers: { 'content-type': 'application/octet-stream', 'x-osp-expected-user': FOCUS_ID, 'x-focus-file-name': encodeURIComponent('Мои_контрагенты-2026-12-10.xlsx') } },
       'GET /api/counterparty-focus/imports/:jobId': { method: 'GET', url: `/api/counterparty-focus/imports/${FOCUS_ID}` },
@@ -364,6 +374,12 @@ describe('osp-api: права объявлены на маршруте, закр
       ['PUT /api/doc-review/v1/requests/:id/messages/:messageId', `/api/doc-review/v1/requests/${REQ_ID}/messages/${REQ_ID}`],
       // Черновик вложения: тело — байты файла, имя — X-File-Name; ключ — тоже до тела.
       ['PUT /api/doc-review/v1/requests/:id/files/:fileId', `/api/doc-review/v1/requests/${REQ_ID}/files/${REQ_ID}`],
+      // «ИИ-анализ» (routes/docReviewAnalysis.js): тот же ключ и те же отказы. Права на настоящей базе — tests/osp-api/doc-check-ai-key.test.mjs.
+      ['GET /api/doc-review/v1/analysis/queue', '/api/doc-review/v1/analysis/queue'],
+      ['PUT /api/doc-review/v1/analysis/jobs/:jobId/claim', `/api/doc-review/v1/analysis/jobs/${REQ_ID}/claim`],
+      ['PUT /api/doc-review/v1/analysis/jobs/:jobId/files/:fileId', `/api/doc-review/v1/analysis/jobs/${REQ_ID}/files/${REQ_ID}`],
+      ['PUT /api/doc-review/v1/analysis/jobs/:jobId/result', `/api/doc-review/v1/analysis/jobs/${REQ_ID}/result`],
+      ['PUT /api/doc-review/v1/analysis/jobs/:jobId/failure', `/api/doc-review/v1/analysis/jobs/${REQ_ID}/failure`],
     ]) {
       const method = title.split(' ')[0]
       const upload = title.includes('/files/:fileId')
@@ -487,6 +503,17 @@ describe('osp-api: права объявлены на маршруте, закр
       assert.equal(row['неверный токен'], 401, title)
       for (const denied of ['unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
       assert.equal(row.employee, 503, `${title}: сотрудник`)
+      assert.equal(row.admin, 503, `${title}: администратор`)
+    }
+    // «ИИ-анализ» в карточке заявки: без входа и с чужим токеном — 401; прочие сотрудники, подрядчик, неодобренный, заблокированный,
+    // без роли — 403; администратор прошёл права (503: своей базы нет).
+    const aiTitles = Object.keys(measured).filter((t) => t.includes(' /api/doc-check-ai/'))
+    assert.equal(aiTitles.length, 5)
+    for (const title of aiTitles) {
+      const row = measured[title]
+      assert.equal(row['без токена'], 401, title)
+      assert.equal(row['неверный токен'], 401, title)
+      for (const denied of ['employee', 'unapproved', 'contractor', 'contractor_noorg', 'no_user_roles', 'blocked']) assert.equal(row[denied], 403, `${title}: ${denied}`)
       assert.equal(row.admin, 503, `${title}: администратор`)
     }
     // Сверка с Signal: все 20 маршрутов и 4 маршрута загрузки файла заявки (контекст, папки, файлы папки, загрузка) — только вошедший сотрудник

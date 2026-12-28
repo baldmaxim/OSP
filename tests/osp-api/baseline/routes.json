@@ -647,6 +647,52 @@
     ]
   },
   {
+    "method": "GET",
+    "url": "/api/doc-check-ai/files/:fileId/link",
+    "kind": "user",
+    "require": "lawyerOrAdmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-check-ai/requests/:requestId",
+    "kind": "user",
+    "require": "lawyerOrAdmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-check-ai/requests/:requestId/comment",
+    "kind": "user",
+    "require": "lawyerOrAdmin",
+    "reason": null,
+    "body": [
+      "text",
+      "version"
+    ]
+  },
+  {
+    "method": "DELETE",
+    "url": "/api/doc-check-ai/requests/:requestId/job",
+    "kind": "user",
+    "require": "lawyerOrAdmin",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "POST",
+    "url": "/api/doc-check-ai/requests/:requestId/job",
+    "kind": "user",
+    "require": "lawyerOrAdmin",
+    "reason": null,
+    "body": [
+      "comment",
+      "commentVersion"
+    ]
+  },
+  {
     "method": "DELETE",
     "url": "/api/doc-check-md/files/:sourceId",
     "kind": "user",
@@ -677,6 +723,46 @@
     "kind": "user",
     "require": "employee",
     "reason": null,
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/analysis/jobs/:jobId/claim",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "«ИИ-анализ» заявок ДП/ДС для программы на ПК: захват задания и продление аренды; поля, файлы заявки и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_CHECK_AI.md, разд. 3)",
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/analysis/jobs/:jobId/failure",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "«ИИ-анализ» заявок ДП/ДС для программы на ПК: запись сбоя своего задания; поля, файлы заявки и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_CHECK_AI.md, разд. 3)",
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/analysis/jobs/:jobId/files/:fileId",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "«ИИ-анализ» заявок ДП/ДС для программы на ПК: загрузка файла результата (до 25 МиБ) в своё задание; поля, файлы заявки и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_CHECK_AI.md, разд. 3)",
+    "body": null
+  },
+  {
+    "method": "PUT",
+    "url": "/api/doc-review/v1/analysis/jobs/:jobId/result",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "«ИИ-анализ» заявок ДП/ДС для программы на ПК: запись вердикта и ссылок на файлы своего задания; поля, файлы заявки и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_CHECK_AI.md, разд. 3)",
+    "body": null
+  },
+  {
+    "method": "GET",
+    "url": "/api/doc-review/v1/analysis/queue",
+    "kind": "apiKey",
+    "require": null,
+    "reason": "«ИИ-анализ» заявок ДП/ДС для программы на ПК: очередь заданий на анализ; истёкшая аренда возвращает задание в очередь; поля, файлы заявки и реестр не меняются; межсистемный ключ API портала с разделом doc_review в заголовке X-API-Key (docs/DOC_CHECK_AI.md, разд. 3)",
     "body": null
   },
   {

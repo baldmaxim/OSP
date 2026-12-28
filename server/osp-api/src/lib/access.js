@@ -36,6 +36,8 @@ export const REQUIREMENTS = {
   admin: async (row, { auth, isSuperadmin }) =>
     (!!row && row.role === 'admin' && row.is_approved === true && row.is_blocked !== true)
     || (typeof isSuperadmin === 'function' && await isSuperadmin(auth.user.id)),
+  // Юрист (сотрудник с ролью lawyer) или администратор: «ИИ-анализ» заявки ДП/ДС (src/routes/docCheckAi.js).
+  lawyerOrAdmin: async (row, ctx) => (isEmployeeRole(row) && row.role === 'lawyer') || REQUIREMENTS.admin(row, ctx),
   // Сотрудник — или суперадминистратор (запись в superadmins) даже без строки в user_roles. Решение владельца
   // 24.11.2026, только для маршрутов сверки с Signal (src/routes/signal.js): в базе public.osp_can начинается с
   // public.is_admin() (учитывает superadmins), охват без строки — «все объекты», так что сервер лишь не отсекает такого

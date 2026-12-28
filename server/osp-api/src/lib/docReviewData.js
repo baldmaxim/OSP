@@ -497,6 +497,25 @@ async function assembleContracts(raw, project = (pkg) => pkg) {
   return out
 }
 
+// ── Корпус одной заявки без пакета ──────────────────────────────────────────────────────────────────────
+// Те же отборы файлов, та же цепочка и то же правило хеша, что у пакета заявки, но без карточки, сообщений и истории: для «ИИ-анализа»
+// (lib/docCheckAi.js), где версия документов нужна свежей и часто. tx — служебная операция: состав корпуса не зависит от того, кто
+// спрашивает. → { corpus, corpusHash }.
+export async function requestCorpus(tx, id) {
+  if (!isUuid(id)) throw new TypeError('docReviewData.requestCorpus: id — UUID')
+  const request = id.toLowerCase()
+  await tune(tx)
+  const files = (await tx.query(`
+    SELECT ${FILE_COLUMNS}
+    FROM public.s3_documents s
+    WHERE s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')} AND s.owner_id = $1`, [request])).rows
+  const start = (await tx.query('SELECT c.id FROM public.contracts c WHERE c.doc_check_request_id = $1', [request])).rows[0]?.id ?? null
+  const registry = registryOf(await loadChain(tx, request))
+  const records = registryChain(start, registry.byId).map((record) => ({ id: record, files: registry.filesOf(record) }))
+  const corpus = corpusOf({ requestFiles: files.map(fileView), records })
+  return { corpus, corpusHash: corpusHashOf(corpus) }
+}
+
 // ── Чтение и сборка ─────────────────────────────────────────────────────────────────────────────────────
 const indexRequest = (pkg) => ({ id: pkg.request.id, number: pkg.request.number, hash: pkg.hash, corpusHash: pkg.corpusHash })
 const indexContract = (pkg) => ({ id: pkg.contract.id, displayId: pkg.contract.displayId, hash: pkg.hash })
