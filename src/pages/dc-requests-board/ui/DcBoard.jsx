@@ -14,7 +14,7 @@ const CONTROLS = 'button:not(.dc-card-title), input, select, textarea, label'
 const EMPTY = []
 
 function DcBoard({
-  set, requests, hideClosed, canMove, canPlace, waiting, tracks, blockedReason, canEdit, titleOf, responsibleOf, filesOf,
+  set, requests, hideClosed, canMove, canPlace, windowOpen, waiting, tracks, blockedReason, canEdit, titleOf, responsibleOf, filesOf,
   onMove, onOpen, onAdd, onAction,
 }) {
   const [drag, setDrag] = useState(null) // { id, origin: { column, beforeId }, target: { column, beforeId } | null }
@@ -129,27 +129,42 @@ function DcBoard({
   useEffect(() => () => stopGesture.current?.(), [])
 
   // После «Переместить» и «Удалить» из меню фокус — на названии карточки, а нет её на доске — на самой доске. Карточка переезжает,
-  // возвращается при отказе и пропадает после удаления — фокус восстанавливается, пока человек не ушёл сам.
+  // возвращается при отказе и пропадает после удаления — фокус восстанавливается, пока человек не ушёл сам (щелчок мимо окна,
+  // открытие карточки, другой пункт меню). Перенос открыл «Результат проверки» (windowOpen) — фокус в него, после закрытия обратно.
   const returnFocus = useRef(null)
   const act = useCallback((req, type, value) => {
-    if (type === 'move' || type === 'delete') returnFocus.current = req.id
+    returnFocus.current = type === 'move' || type === 'delete' ? req.id : null
     onAction(req, type, value)
   }, [onAction])
+  const openCard = useCallback((id) => {
+    returnFocus.current = null
+    onOpen(id)
+  }, [onOpen])
   useEffect(() => {
-    const forget = () => { returnFocus.current = null }
+    const forget = (e) => { if (!e.target.closest?.('.modal-overlay')) returnFocus.current = null }
     document.addEventListener('pointerdown', forget, true)
     return () => document.removeEventListener('pointerdown', forget, true)
   }, [])
   useLayoutEffect(() => {
     const id = returnFocus.current
     if (!id || menu) return
+    const active = document.activeElement
+    const overlay = document.querySelector('.modal-overlay')
+    if (overlay) {
+      // Пока открыто окно, фокус за него не уводим.
+      const dialog = windowOpen ? overlay.firstElementChild : null
+      if (dialog && !dialog.contains(active)) {
+        dialog.setAttribute('tabindex', '-1')
+        dialog.focus({ preventScroll: true })
+      }
+      return
+    }
     const box = boardRef.current
     const title = box.querySelector(`.dc-card[data-id="${CSS.escape(id)}"] .dc-card-title`)
     const target = title?.offsetParent ? title : box
-    const active = document.activeElement
     if (active && active !== document.body && active !== box && active !== target) returnFocus.current = null
     else if (active !== target) target.focus({ preventScroll: true })
-  }, [byColumn, menu])
+  }, [byColumn, menu, windowOpen])
 
   // Положение доски переживает переход в реестр и обновление страницы — у каждого набора колонок своё.
   useLayoutEffect(() => {
@@ -197,7 +212,7 @@ function DcBoard({
             isOver={drag?.target?.column === col.value} slotBefore={slotIn(col, mode)} liftedId={drag?.origin.column === col.value ? drag.id : null}
             canAdd={canEdit && set.key === 'stage' && col.value === 'contract_check'}
             labels={labels.get(col.value)} {...stable} canMove={canMove} canPlace={canPlace} tracks={tracks}
-            onSort={changeSort} onMore={showMore} onOpen={onOpen} onMenu={openMenu} onAdd={onAdd}
+            onSort={changeSort} onMore={showMore} onOpen={openCard} onMenu={openMenu} onAdd={onAdd}
           />
         )
       })}

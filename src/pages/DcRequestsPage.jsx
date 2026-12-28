@@ -1611,6 +1611,8 @@ function DcRequestsPage() {
     setVerdictModal({
       board,
       seen: { status: board ? board.seen : req.status ?? null, check_status: req.check_status ?? null, checked_at: req.checked_at ?? null },
+      // Сохранённый результат на открытии: другой после конфликта — показывается над полями.
+      opened: { check_status: req.check_status ?? null, check_result_notes: req.check_result_notes ?? null, checked_at: req.checked_at ?? null },
       requestId: req.id,
       nextStatus,
       verdict: hasVerdict(req) ? req.check_status : '',
@@ -1618,26 +1620,57 @@ function DcRequestsPage() {
     })
   }
 
-  // Не записалось не из-за самого заключения: окно с набранным остаётся, а прежние значения берутся из перечитанной строки —
-  // повторное сохранение уже осознанное. Заявку за это время увели со сверки — перевода нет, сохраняется только результат.
-  const keepVerdict = async (id, message) => {
-    alert(message)
-    const reread = fetchRequests().then(() => {
+  // Не записалось не из-за самого заключения: сначала перечитываем. Наша запись всё же дошла (own) — это обычное сохранение.
+  // Иначе окно с набранным остаётся, прежние значения берутся из свежей строки, и повторное сохранение уже осознанное.
+  // Заявку увели со сверки или удалили — перевода этапа нет. Строки больше нет совсем — окно закрывает эффект ниже.
+  const keepVerdict = async (id, message, own = null) => {
+    let answered = false
+    let told = false
+    let timer
+    // Перечитывание молчит так же, как запись: сообщаем и отпускаем кнопки окна, поздний ответ всё равно применится.
+    const limit = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        if (!answered) {
+          told = true
+          alert(message)
+        }
+        resolve()
+      }, WRITE_TIMEOUT_MS)
+    })
+    // Сбой или чужое чтение оставляют в списке прежнюю строку: «строки нет» говорит только применённое чтение.
+    const reread = fetchRequests().then(async () => {
+      answered = true
+      clearTimeout(timer)
       const row = requestsRef.current.find(r => r.id === id)
       if (!row) return
+      // Время сравниваем как момент: сервер отдаёт его своим написанием.
+      if (own && Date.parse(row.checked_at) === Date.parse(own.checkedAt)) {
+        await own.log()
+        setVerdictModal(prev => (prev?.requestId === id ? null : prev))
+        return
+      }
+      if (row.deleted_at) alert('Заявку удалили: результат проверки не записан. Ваше заключение осталось в окне — его можно скопировать.')
+      else if (!told) alert(message)
       setVerdictModal((prev) => {
         if (prev?.requestId !== id) return prev
         const gone = prev.nextStatus && (row.status !== 'contract_check' || !!row.deleted_at)
         return {
           ...prev,
+          conflict: true,
           seen: { status: row.status ?? null, check_status: row.check_status ?? null, checked_at: row.checked_at ?? null },
           ...(gone ? { nextStatus: null, board: null } : {}),
         }
       })
     })
-    // Кнопки окна ждут перечитывания, но не дольше предела записи.
-    await Promise.race([reread, new Promise(resolve => setTimeout(resolve, WRITE_TIMEOUT_MS))])
+    await Promise.race([reread, limit])
   }
+  // Заявки нет в перечитанном списке (удалили насовсем, ушла из своих объектов): показывать окну нечего.
+  const verdictShown = !!verdictModal && requests.some(r => r.id === verdictModal.requestId)
+  useEffect(() => {
+    if (!verdictModal || verdictShown) return
+    setVerdictModal(null)
+    alert('Заявка больше не доступна: окно результата проверки закрыто.')
+  }, [verdictModal, verdictShown])
 
   // Сохранение результата проверки. Исход обязателен: без него запись не имеет
   // смысла, а заявка не должна уходить со стадии сверки.
@@ -1660,6 +1693,22 @@ function DcRequestsPage() {
       checked_by_name: userProfile?.full_name || null,
       checked_at: checkedAt,
       updated_at: checkedAt,
+    }
+    const log = async () => {
+      if (prevVerdict !== patch.check_status) {
+        await logFieldChange(req.id, 'check_status', prevVerdict, patch.check_status)
+      }
+      if ((prevNotes || '') !== (notes || '')) {
+        await logFieldChange(req.id, 'check_result_notes', prevNotes, notes)
+      }
+      if (nextStatus && nextStatus !== seen.status) {
+        await logDcEvent(req.id, 'status_changed', {
+          fieldName: 'status',
+          oldValue: seen.status,
+          newValue: nextStatus,
+          description: `Статус: ${auditValueText('status', seen.status)} → ${auditValueText('status', nextStatus)}`,
+        })
+      }
     }
     const save = async (done) => {
       setVerdictSaving(true)
@@ -1689,25 +1738,12 @@ function DcRequestsPage() {
           ...(ordered ? { board_order_stage: data[0].board_order_stage ?? null } : {}),
         })
         done()
-        if (prevVerdict !== patch.check_status) {
-          await logFieldChange(req.id, 'check_status', prevVerdict, patch.check_status)
-        }
-        if ((prevNotes || '') !== (notes || '')) {
-          await logFieldChange(req.id, 'check_result_notes', prevNotes, notes)
-        }
-        if (nextStatus && nextStatus !== seen.status) {
-          await logDcEvent(req.id, 'status_changed', {
-            fieldName: 'status',
-            oldValue: seen.status,
-            newValue: nextStatus,
-            description: `Статус: ${auditValueText('status', seen.status)} → ${auditValueText('status', nextStatus)}`,
-          })
-        }
+        await log()
         setVerdictModal(null)
       } catch (err) {
         done()
         if (err?.timeout) {
-          await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.')
+          await keepVerdict(req.id, 'Сервер не ответил. Ваше заключение осталось в окне: проверьте заявку и сохраните ещё раз.', { checkedAt, log })
           return
         }
         // PGRST204 / «column … in the schema cache» — в базе нет колонок результата
@@ -1789,7 +1825,9 @@ function DcRequestsPage() {
         { [target.field]: shift.seen, deleted_at: null },
       ).select('id'))
       if (error) throw error
-      if (data?.length) patchRow(shift.id, { [target.order]: shift.value })
+      // Пока ответ шёл, соседа могли увести из окна: в новой колонке у него своё место.
+      const row = requestsRef.current.find(r => r.id === shift.id)
+      if (data?.length && row && (row[target.field] ?? null) === shift.seen) patchRow(shift.id, { [target.order]: shift.value })
     }
   }
   // Перенос внутри колонки: пишется только место, пока заявка всё ещё в этой колонке.
@@ -3364,7 +3402,7 @@ function DcRequestsPage() {
   const boardRowsRef = useRef([])
   if (boardRowsRef.current.length !== boardList.length || boardList.some((r, i) => r !== boardRowsRef.current[i])) boardRowsRef.current = boardList
   refreshBoardRef.current = () => {
-    if (!isBoard || showModal || verdictModal || movingRef.current || edits.active() || document.querySelector('.dcb-board.is-dragging')) return
+    if (!isBoard || showModal || verdictShown || movingRef.current || edits.active() || document.querySelector('.dcb-board.is-dragging')) return
     if (Date.now() - readAtRef.current >= 60000) fetchRequests()
   }
   const titleOf = useCallback((req) => {
@@ -3460,7 +3498,7 @@ function DcRequestsPage() {
       ) : !requestsLoaded ? <div className="loading">Загрузка...</div> : (
         <DcBoard
           key={setKey} set={boardSet} requests={boardRowsRef.current} hideClosed={hideDone && setKey === 'stage'} canMove={boardCanMove}
-          canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} waiting={!!moving} tracks={sets}
+          canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} windowOpen={verdictShown} waiting={!!moving} tracks={sets}
           titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} onOpen={setDetailId} {...boardProps}
         />
       )}
@@ -3495,7 +3533,7 @@ function DcRequestsPage() {
         cardId={req.id}
         title={titleOf(req)}
         sub={[`№ ${req.requestNo}`, req.objects?.name || 'объект не указан', `создана ${formatShortDate(req.created_at)}${req.created_by_name ? `, ${req.created_by_name}` : ''}`].join(' · ')}
-        layer={[showModal && 'form', verdictModal && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview'].filter(Boolean).join()}
+        layer={[showModal && 'form', verdictShown && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview'].filter(Boolean).join()}
         popover={!!deadlinePopover}
         onEdit={canEditDc ? () => handleEdit(req) : null}
         onHistory={() => openHistory(req)}
@@ -4431,6 +4469,16 @@ function DcRequestsPage() {
                   </div>
                 )}
 
+                {verdictModal.conflict && (req.check_status !== verdictModal.opened.check_status
+                  || (req.check_result_notes ?? null) !== verdictModal.opened.check_result_notes
+                  || new Date(req.checked_at || 0).getTime() !== new Date(verdictModal.opened.checked_at || 0).getTime()) && (
+                  <div className="dcr-verdict-note dcr-verdict-current">
+                    Сейчас в заявке: <strong>{CHECK_STATUS_LABEL[req.check_status || 'not_checked']}</strong>
+                    {' — '}<span style={{ whiteSpace: 'pre-wrap' }}>{req.check_result_notes || 'без заключения'}</span>
+                    <div>{req.checked_by_name || 'без имени'}{req.checked_at ? ` · ${formatDateTime(req.checked_at)}` : ''}</div>
+                  </div>
+                )}
+
                 <div className="dcr-verdict-field">
                   <label className="dcr-verdict-label">Исход проверки *</label>
                   <div className="dcr-verdict-options">
@@ -4458,7 +4506,9 @@ function DcRequestsPage() {
                     value={verdictModal.notes}
                     onChange={(e) => setVerdictModal(prev => ({ ...prev, notes: e.target.value }))}
                     placeholder="Что проверено, какие расхождения с договором найдены, что нужно исправить"
-                    disabled={readOnly || verdictSaving}
+                    // После конфликта набранное не выключается, а только не правится: его надо выделить и скопировать.
+                    readOnly={readOnly}
+                    disabled={(readOnly && !verdictModal.conflict) || verdictSaving}
                   />
                 </div>
 

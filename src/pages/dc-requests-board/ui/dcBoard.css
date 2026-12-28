@@ -36,8 +36,9 @@
 .main-content > .doc-check-page.is-board + .dc-requests-page { display: contents; }
 .doc-check-page + .dc-requests-page.is-under-board { padding: 0.5rem 0.625rem 1rem; }
 
-/* «Удалённые» на компьютере: шапка доски и таблица делят окно, прокручивается только таблица — как в реестре (DcRequestsPage.css). */
-@media (min-width: 769px) {
+/* «Удалённые» на компьютере: шапка доски и таблица делят окно, прокручивается только таблица — как в реестре (DcRequestsPage.css).
+   В низком окне — нет: таблица не ниже 12rem, и обрезались бы её низ и горизонтальная полоса; прокручивается страница. */
+@media (min-width: 769px) and (min-height: 600px) {
   .main-content:has(> .doc-check-page:not(.is-board) + .dc-requests-page.is-under-board) { display: flex; flex-direction: column; overflow: hidden; }
   .main-content > .doc-check-page:not(.is-board) { flex: none; }
   .main-content > .doc-check-page:not(.is-board) + .dc-requests-page.is-under-board { flex: 0 1 auto; min-height: 0; }
