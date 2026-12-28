@@ -192,7 +192,7 @@ const rateEntry = (r) => ({
 
 export default function BidWorkspace({
   tender, canEdit, counterpartyName, counterpartyId = null, tenderNumbers, onSummary, serverOnly = false, previewCounterpartyId = null,
-  companyCard, companyAnswers, headSlot = null,
+  companyCard, companyAnswers, headSlot = null, onReady, priceView = false, onPriceView,
 }) {
   const tenderId = tender.id
   const preview = !!previewCounterpartyId
@@ -919,6 +919,23 @@ export default function BidWorkspace({
   const incomplete = !waitHint && gaps.unpriced > 0
   const kpMode = kpState ? kpView({ state: kpState.state, editable: canEdit, supported: kpState.supported, failed: kpState.failed, incomplete }) : null
   const confirmedText = kpMode === 'confirmed' ? confirmedAtText(kpState.state.confirmed_at) : ''
+  // Позиции, цены и состояние КП на экране — страница может решать, открывать ли подсказки.
+  const positionsRead = vor.files !== null && !parsing && !preparing && view.positions.length > 0
+  const loaded = positionsRead && ratesState === 'ok' && !!kpMode
+  useEffect(() => { onReady?.(loaded) }, [loaded, onReady])
+  // Подсказки решено открыть (priceView): вид, где есть цены (иначе шага «Цена за единицу» не будет), без отбора и выбранной
+  // ведомости. onPriceView — отдельным эффектом, когда этот вид уже на странице: шаги подсказки выбирают по тому, что видно.
+  const [viewPrepared, setViewPrepared] = useState(false)
+  useEffect(() => {
+    if (!priceView) { setViewPrepared(false); return }
+    if (viewPrepared || !positionsRead) return
+    const count = { material: view.materials.length, work: view.works.length }
+    if (!count[tab]) setTab(count.material ? 'material' : 'work')
+    setFilters(NO_FILTERS)
+    setVorId('')
+    setViewPrepared(true)
+  }, [priceView, viewPrepared, positionsRead, view, tab])
+  useEffect(() => { if (priceView && viewPrepared) onPriceView?.() }, [priceView, viewPrepared, onPriceView])
   const needConfirm = kpMode === 'confirm' || kpMode === 'stale'
   // Ведомости, не вошедшие в КП: до подтверждения — неразобранные на странице, после — записанные при нём.
   const skippedTitles = skippedFiles.map((f) => fileTitle(f.file_name))

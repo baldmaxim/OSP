@@ -19,6 +19,7 @@ import { readFile } from 'node:fs/promises'
 import PizZipNs from 'pizzip'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
 
 const launch = browserLaunchOptions()
 const PizZip = typeof PizZipNs === 'function' ? PizZipNs : PizZipNs.default
@@ -39,6 +40,8 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
   // clock — часы страницы подменены (page.clock): паузы автоповтора проверяются прокруткой времени, без ожидания.
   async function open(query = '', { viewport = { width: 1500, height: 950 }, theme = null, clock = false, init = null } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
+    // Подсказки по экрану сами открываются при первом входе и закрывают остальное: здесь они уже показаны.
+    await markTourSeen(context)
     if (init) await context.addInitScript(init) // до приложения: отказы базы с самого начала
     if (theme) await context.addInitScript((t) => localStorage.setItem('theme', t), theme)
     await context.addInitScript(() => {
@@ -655,7 +658,9 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
     const running = await open('s=participant', phone)
     try {
       await running.page.locator('.ctp-blocks').waitFor()
-      assert.deepEqual(await headRows(running.page), { shown: false, extra: 0 }, '«Тендерный пакет»')
+      // В пакете справа — лампочка подсказок: шапку она не увеличивает.
+      assert.equal(await running.page.locator('.ctp-tour-btn').count(), 1)
+      assert.deepEqual(await headRows(running.page), { shown: true, extra: 0 }, '«Тендерный пакет»')
       // На телефоне позиции — карточками, а не строками таблицы: ждём панель шагов (она появляется, когда ведомости прочитаны).
       await tab(running.page, 'offer').click()
       await running.page.locator('.kp-bar').waitFor({ timeout: 60000 })

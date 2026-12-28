@@ -1,0 +1,53 @@
+/* Подсказки по шагам. Слой — выше меню и окон страницы (1400), ниже входа после истёкшей сессии и обновления портала (3000).
+   Сам слой щелчки и прокрутку пропускает: недоступность остального держит inert (GuidedTour.jsx). */
+.sh-tour { position: fixed; inset: 0; z-index: 2000; overflow: hidden; pointer-events: none; font-family: var(--ui-font); font-size: var(--ui-text); line-height: var(--ui-text-lh); color: var(--text-primary); }
+.sh-tour__hole { position: absolute; border-radius: 8px; box-shadow: 0 0 0 2px var(--primary-color), 0 0 0 200vmax rgba(15, 23, 42, 0.5); }
+[data-theme='dark'] .sh-tour__hole { box-shadow: 0 0 0 2px var(--primary-color), 0 0 0 200vmax rgba(0, 0, 0, 0.6); }
+/* Места шага на странице нет: затемнение того же цвета — сплошное. */
+.sh-tour__shade { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.5); }
+[data-theme='dark'] .sh-tour__shade { background: rgba(0, 0, 0, 0.6); }
+
+.sh-tour__card {
+  position: absolute; box-sizing: border-box; width: 20rem; padding: 0.875rem 1rem; border: 1px solid var(--border-color); border-radius: 10px;
+  background: var(--bg-secondary); box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22); pointer-events: auto; animation: sh-tour-in 0.16s ease-out;
+}
+@keyframes sh-tour-in { from { opacity: 0; } }
+.sh-tour__title { margin: 0 1.75rem 0.25rem 0; font-size: var(--ui-block); line-height: var(--ui-block-lh); font-weight: var(--ui-semibold); }
+.sh-tour__text { margin: 0; color: var(--text-secondary); }
+.sh-tour__foot { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.75rem; }
+.sh-tour__count { margin-right: auto; color: var(--text-secondary); font-size: var(--ui-th); font-variant-numeric: tabular-nums; }
+.sh-tour__btn {
+  min-height: 2rem; padding: 0.25rem 0.75rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius); background: var(--bg-secondary);
+  color: var(--text-primary); font: inherit; font-weight: var(--ui-medium); white-space: nowrap; cursor: pointer;
+}
+.sh-tour__btn.is-main { border-color: #0e7490; background: #0e7490; color: #fff; }
+.sh-tour__close {
+  position: absolute; top: 0.625rem; right: 0.625rem; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; padding: 0; border: 0;
+  border-radius: var(--ui-radius); background: none; color: var(--text-secondary); cursor: pointer;
+}
+@media (hover: hover) {
+  .sh-tour__btn:hover, .sh-tour__close:hover { background: var(--hover-bg); }
+  .sh-tour__btn.is-main:hover { border-color: #155e75; background: #155e75; }
+}
+.sh-tour__btn:focus-visible, .sh-tour__close:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+/* Стрелка — повёрнутый квадрат на стороне, обращённой к рамке. */
+.sh-tour__card:is([data-side='below'], [data-side='above'], [data-side='left'], [data-side='right'])::before {
+  content: ''; position: absolute; width: 0.75rem; height: 0.75rem; box-sizing: border-box; border: 1px solid var(--border-color); background: var(--bg-secondary); transform: rotate(45deg);
+}
+.sh-tour__card[data-side='below']::before { left: calc(var(--sh-tour-arrow) - 0.375rem); top: -0.4375rem; border-right: 0; border-bottom: 0; }
+.sh-tour__card[data-side='above']::before { left: calc(var(--sh-tour-arrow) - 0.375rem); bottom: -0.4375rem; border-left: 0; border-top: 0; }
+.sh-tour__card[data-side='left']::before { top: calc(var(--sh-tour-arrow) - 0.375rem); right: -0.4375rem; border-left: 0; border-bottom: 0; }
+.sh-tour__card[data-side='right']::before { top: calc(var(--sh-tour-arrow) - 0.375rem); left: -0.4375rem; border-right: 0; border-top: 0; }
+
+/* Телефон: панель у нижнего края, кнопки под палец. */
+.sh-tour.is-sheet .sh-tour__card { left: 0; right: 0; bottom: 0; width: auto; padding: 1rem 1rem calc(1.25rem + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
+.sh-tour.is-sheet .sh-tour__btn { min-height: 2.75rem; padding: 0 0.875rem; }
+.sh-tour.is-sheet .sh-tour__close { top: 0.375rem; right: 0.375rem; width: 2.75rem; height: 2.75rem; }
+.sh-tour.is-sheet .sh-tour__title { margin-right: 2.5rem; }
+
+/* Панель над закреплённым у нижнего края — отдельной карточкой. */
+.sh-tour.is-sheet .sh-tour__card[data-side='sheet-up'] { left: 0.5rem; right: 0.5rem; padding-bottom: 1rem; border-width: 1px; border-radius: 14px; }
+
+@media (prefers-reduced-motion: reduce) { .sh-tour__card { animation: none; } }
+@media (forced-colors: active) { .sh-tour__hole { outline: 3px solid Highlight; } }

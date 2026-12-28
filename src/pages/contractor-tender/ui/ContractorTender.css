@@ -33,6 +33,9 @@
 .ctp-how svg { flex: none; color: var(--ui-link); }
 .ctp-how:hover { background: var(--hover-bg); }
 .ctp-how:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+/* Подсказки по экрану — лампочка в правом верхнем углу, только на «Тендерном пакете». */
+.ctp-screen .ctp-tour-btn { position: relative; border-color: var(--border-color-dark); color: var(--ui-link); }
+.ctp-screen .ctp-tour-btn:hover { color: var(--ui-link); }
 .ctp-result { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0.25rem 0.5rem; }
 .ctp-result small { color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
 .ctp-screen .cab-chip.is-win { background: color-mix(in srgb, #16a34a 16%, transparent); color: #15803d; }
@@ -128,6 +131,12 @@
   .ctp-screen .tsc-title h1 { flex: 1 0 100%; }
   /* Кнопка участия — во всю ширину под сведениями названия. */
   .ctp-screen .tsc-tools { order: 3; width: 100%; }
+  /* Лампочка — в первой строке справа, рядом с № и статусом; область нажатия шире значка. Строку обычно не увеличивает; на телефоне с
+     длинной плашкой итога занимает свою — шапка выше на 22px. */
+  .ctp-screen .ctp-tour-btn { margin-block: -0.25rem; }
+  .ctp-screen .tsc-tools:has(> .ctp-tour-btn) { order: 0; width: auto; margin-left: auto; }
+  .ctp-screen .tsc-title:has(.ctp-tour-btn) h1 { order: 1; }
+  .ctp-screen .ctp-tour-btn::after { content: ''; position: absolute; inset: -0.5rem; }
   .ctp-join { width: 100%; justify-content: center; min-height: 2.5rem; }
   .ctp-files .ctp-c-act { width: 6.5rem; }
   .ctp-screen .sh-action-button.ctp-zip { width: 100%; min-height: 2.5rem; }

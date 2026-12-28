@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
 
 const launch = browserLaunchOptions()
 const pad = (n) => String(n).padStart(4, '0')
@@ -49,6 +50,7 @@ describe('Расценка подрядчика на общей таблице �
   // Открыть расценку тендера № 857; book — своя книга вместо ведомости стенда.
   async function openOffer({ viewport = { width: 1500, height: 950 }, book = null, count = 2, query = '' } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport })
+    await markTourSeen(context)
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))

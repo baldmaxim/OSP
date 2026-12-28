@@ -80,6 +80,10 @@ export const IconAlertCircle = ({ size }) => (
 export const IconInfo = ({ size }) => (
   <AiSvg size={size}><circle cx="12" cy="12" r="9" /><path d="M12 16v-5" /><path d="M12 8h.01" /></AiSvg>
 )
+// Лампочка — подсказки по экрану.
+export const IconBulb = ({ size }) => (
+  <AiSvg size={size}><path d="M9 18h6" /><path d="M10 21.5h4" /><path d="M9 14.5h6" /><path d="M15.1 14.5c.2-1 .7-1.7 1.4-2.5A5.9 5.9 0 0 0 18 8 6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.8 1.2 1.5 1.4 2.5" /></AiSvg>
+)
 export const IconRefresh = ({ size }) => (
   <AiSvg size={size}><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" /><path d="M3 21v-5h5" /><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" /><path d="M21 3v5h-5" /></AiSvg>
 )

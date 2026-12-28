@@ -47,6 +47,7 @@ import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
 import { bidItemKey, bidUnitKey } from '../../src/utils/bidPrice.js'
 
 const launch = browserLaunchOptions()
@@ -67,6 +68,7 @@ describe('Кабинет подрядчика: расценка на сайте'
   // touch — сенсорное устройство: наведения нет (hover: none).
   async function open(query = '', viewport = { width: 1500, height: 950 }, { init = null, touch = false } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, hasTouch: touch, isMobile: touch })
+    await markTourSeen(context)
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))

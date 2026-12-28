@@ -23,6 +23,7 @@ const COMPONENTS = {
   'virtual-table-body': 'VirtualTableBody',
   'icon-action': 'IconAction',
   'action-button': 'ActionButton',
+  'guided-tour': 'GuidedTour',
 }
 const readLayerFiles = (exts) => {
   const out = []

@@ -2,7 +2,7 @@
 // Компоненты показаны в обёртках фиксированной ширины 20rem, 35.9rem, 36.1rem и 60rem — по порогам контейнера (36rem и
 // 24rem у списка и декора, 60rem у баннера; у чипа контакта — 36rem, он внизу страницы, блок data-stand-block="contact-chip"). Страница вне среза хаба: ни .thp, ни CSS страницы — только слой и тема портала.
 // Тема — атрибут data-theme на <html> (тест ставит его сам).
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import IconTile from '../../../src/components/IconTile'
 import { IconDocument, IconPackage, IconCalculator, IconShieldCheck } from '../../../src/components/icons/TenderHubIcons'
 import { IconMail } from '../../../src/components/icons/ToolbarIcons'
@@ -10,6 +10,7 @@ import { BlueprintDecor } from '../../../src/shared/ui/blueprint-decor'
 import { ContactChip } from '../../../src/shared/ui/contact-chip'
 import { CountChip } from '../../../src/shared/ui/count-chip'
 import { Dialog } from '../../../src/shared/ui/dialog'
+import { GuidedTour } from '../../../src/shared/ui/guided-tour'
 import { LinkBanner } from '../../../src/shared/ui/link-banner'
 import { LinkList, LinkListItem } from '../../../src/shared/ui/link-list'
 import { LoadingState } from '../../../src/shared/ui/loading-state'
@@ -158,6 +159,68 @@ function DialogDemo() {
   )
 }
 
+// Подсказки по шагам GuidedTour (tests/tender/guided-tour.test.mjs): три места в области data-tour-area и один шаг без места.
+// Управление — кнопки data-tour-* вне области: во время показа тест нажимает их программно. Второе место по кнопке переезжает новым
+// узлом внутрь соседнего блока, любое место убирается (на его месте — новая кнопка) и возвращается. «page» — показ без scope.
+// data-tour-foreign — inert, поставленный самой страницей до показа.
+const TOUR_STEPS = [
+  { key: 'first', target: '[data-tour-place="first"]', title: 'Первое место', text: 'Кнопка этого места открывает окно.' },
+  { key: 'missing', target: '[data-tour-place="missing"]', title: 'Места нет', text: 'Такой шаг пропускается.' },
+  { key: 'second', target: '[data-tour-place="second"]', title: 'Второе место', text: 'Это место переезжает в соседний блок.' },
+  { key: 'third', target: '[data-tour-place="third"]', title: 'Третье место', text: 'Последний шаг.' },
+]
+
+function TourDemo() {
+  const [tour, setTour] = useState(null) // null | 'area' | 'page'
+  const [moved, setMoved] = useState(false)
+  const [hidden, setHidden] = useState(null)
+  const [windowOpen, setWindowOpen] = useState(false)
+  const [result, setResult] = useState('') // с чем закрыт показ: atLast
+  const startRef = useRef(null)
+  const start = (kind) => { setMoved(false); setHidden(null); setResult(''); setTour(kind) }
+  const place = (key, children) => (hidden === key
+    ? <button key="instead" type="button" data-tour-hit="instead">Вместо места</button>
+    : <div key={key} data-tour-place={key} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', padding: '0.5rem', border: '1px solid var(--border-color)' }}>{children}</div>)
+  const second = place('second', <button type="button" data-tour-hit="second">Действие второго места</button>)
+
+  return (
+    <section data-stand-block="guided-tour" data-tour-result={result} style={{ display: 'grid', gap: '0.75rem', width: '20rem' }}>
+      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <button ref={startRef} type="button" data-tour-start="area" onClick={() => start('area')}>Подсказки</button>
+        <button type="button" data-tour-start="page" onClick={() => start('page')}>Подсказки без области</button>
+        <button type="button" data-tour-move onClick={() => setMoved(true)}>Переставить второе место</button>
+        {['first', 'second', 'third'].map((key) => <button key={key} type="button" data-tour-hide={key} onClick={() => setHidden(key)}>Убрать {key}</button>)}
+        <button type="button" data-tour-show onClick={() => setHidden(null)}>Вернуть место</button>
+        <button type="button" data-tour-window onClick={() => setWindowOpen(true)}>Окно поверх</button>
+        <button type="button" data-tour-drop onClick={() => setTour(null)}>Убрать показ со страницы</button>
+      </div>
+      <div data-tour-area style={{ display: 'grid', gap: '0.75rem' }}>
+        {place('first', <>
+          <button type="button" data-tour-hit="first" onClick={() => setWindowOpen(true)}>Открыть окно</button>
+          <input type="text" aria-label="Поле первого места" />
+        </>)}
+        <div data-tour-neighbor style={{ display: 'grid', gap: '0.5rem' }}>
+          <button type="button" data-tour-hit="neighbor">Соседнее действие</button>
+          {moved && second}
+        </div>
+        {!moved && second}
+        {place('third', <button type="button" data-tour-hit="third">Действие третьего места</button>)}
+        <p role="status">Строка состояния</p>
+        <div data-tour-foreign inert=""><button type="button">Закрыто страницей</button></div>
+      </div>
+      {windowOpen && <Dialog title="Окно поверх подсказок" onClose={() => setWindowOpen(false)}><p>Текст окна</p></Dialog>}
+      {tour && (
+        <GuidedTour
+          steps={TOUR_STEPS}
+          {...(tour === 'area' ? { scope: '[data-tour-area]' } : {})}
+          returnFocus={() => startRef.current}
+          onClose={(atLast) => { setTour(null); setResult(String(atLast)) }}
+        />
+      )}
+    </section>
+  )
+}
+
 export default function SharedUiStand() {
   return (
     <div data-stand="shared-ui" style={{ padding: '1rem', display: 'grid', gap: '2rem', justifyItems: 'start' }}>
@@ -175,6 +238,7 @@ export default function SharedUiStand() {
       </section>
       <RegistryDemo />
       <DialogDemo />
+      <TourDemo />
     </div>
   )
 }

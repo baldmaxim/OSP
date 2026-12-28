@@ -5,6 +5,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+import { markTourSeen } from './lib/tour-seen.mjs'
 
 const launch = browserLaunchOptions()
 
@@ -24,6 +25,7 @@ describe('Путь тендера у подрядчика', { skip: !launch && '
   it('1280, 390 и 320: путь 16/22, номер 18/24, «раздел» один — в хвосте только номер; обе темы', async () => {
     for (const width of [1280, 390, 320]) {
       const context = await browser.newContext({ locale: 'ru-RU', viewport: { width, height: 800 } })
+      await markTourSeen(context)
       const page = await context.newPage()
       const errors = []
       page.on('pageerror', (e) => errors.push(e.message))
