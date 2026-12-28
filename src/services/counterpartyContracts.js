@@ -40,25 +40,34 @@ async function loadLinks(counterpartyId) {
   return data || []
 }
 
+// Договоры, где контрагент — сторона (основная или одна из нескольких), → id корней их деревьев. Ручные привязки сюда не входят.
+export async function counterpartyContractRoots(counterpartyId) {
+  const [direct, parties] = await Promise.all([
+    db.from('contracts').select('id, root_contract_id').eq('counterparty_id', counterpartyId).is('deleted_at', null),
+    db.from('contract_counterparties').select('contracts(id, root_contract_id, deleted_at)').eq('counterparty_id', counterpartyId),
+  ])
+  if (direct.error) throw direct.error
+  if (parties.error) throw parties.error
+  const roots = new Set()
+  for (const d of direct.data || []) roots.add(d.root_contract_id || d.id)
+  for (const p of parties.data || []) {
+    const c = p.contracts
+    if (c && !c.deleted_at) roots.add(c.root_contract_id || c.id)
+  }
+  return [...roots]
+}
+
 // → { docs, manual, linksSupported }: docs — договоры и ДС плоским списком; manual — Map(id договора →
 // привязка { created_by, created_at }) для договоров, которые в разделе только благодаря ручной привязке
 // (договор, где контрагент и так сторона, пометки не получает и открепить его нельзя).
 // links: false — привязки не читаются вовсе (окно контрагента у роли без «Контрагентов»: таблицу привязок шлюз ей не отдаёт):
 // договоры только по сторонам, linksSupported — false.
 export async function loadCounterpartyDocs(counterpartyId, { links: readLinks = true } = {}) {
-  const [direct, parties, links] = await Promise.all([
-    db.from('contracts').select('id, root_contract_id').eq('counterparty_id', counterpartyId).is('deleted_at', null),
-    db.from('contract_counterparties').select('contracts(id, root_contract_id, deleted_at)').eq('counterparty_id', counterpartyId),
+  const [sideRoots, links] = await Promise.all([
+    counterpartyContractRoots(counterpartyId),
     readLinks ? loadLinks(counterpartyId) : Promise.resolve(null),
   ])
-  if (direct.error) throw direct.error
-  if (parties.error) throw parties.error
-  const sides = new Set()
-  for (const d of direct.data || []) sides.add(d.root_contract_id || d.id)
-  for (const p of parties.data || []) {
-    const c = p.contracts
-    if (c && !c.deleted_at) sides.add(c.root_contract_id || c.id)
-  }
+  const sides = new Set(sideRoots)
   // Прикрепляется договор (выбор предлагает только договоры, не ДС) — его id и есть корень дерева.
   const manual = new Map()
   for (const l of links || []) if (!sides.has(l.contract_id)) manual.set(l.contract_id, l)
