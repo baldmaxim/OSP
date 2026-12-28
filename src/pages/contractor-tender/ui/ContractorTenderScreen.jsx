@@ -22,8 +22,8 @@ import './ContractorTender.css'
 
 // Экран тендера подрядчика (кабинет, 12.2026, решение владельца В6; вид — утверждённое превью П2): каркас экрана сотрудника
 // (TenderScreen: шапка со сведениями, вкладки-карточки) и две вкладки:
-//   • «Тендерный пакет» (по умолчанию) — свёрнутые блоки «ВОР», «Рабочая документация», «Документы» (скачиванием, без предпросмотра и
-//     веса; раскрытые запоминаются по тендеру) и ссылка на пакет отдела; у учётки с регистрации — блоки «ВОР» (отдельным маршрутом) и
+//   • «Тендерный пакет» (по умолчанию) — раскрытые блоки «ВОР», «Рабочая документация», «Документы» (скачиванием, без предпросмотра и
+//     веса; свёрнутые вручную запоминаются в браузере по тендеру) и ссылка на пакет отдела; у учётки с регистрации — блоки «ВОР» (отдельным маршрутом) и
 //     «Документы», документов s3_documents у неё нет;
 //   • «Отправка КП» — рабочее место расценки (BidWorkspace: сводка ВОР и «КП письмом», цены, подтверждение КП, цены снабжения и
 //     просмотр счёта; анкета — в «Моей компании») и «Отказаться от участия». Доступна после заявки или приглашения; до этого — недоступная карточка с подсказкой, а прямая
@@ -194,7 +194,7 @@ function ContractorTenderBody({
             {!files.error && !files.templateLoading && packageBlocks.some((block) => block.files.length) && (
               <PackageZipButton key={tender.id} tenderId={tender.id} tender={tender} groups={files.groups} templateFailed={files.templateFailed} />
             )}
-            <PackageBlocks blocks={packageBlocks} open={blocksOpen.open} onToggle={blocksOpen.toggle} onDownload={files.download} />
+            <PackageBlocks blocks={packageBlocks} closed={blocksOpen.closed} onToggle={blocksOpen.toggle} onDownload={files.download} />
           </>
         )
         : <p className="ctp-empty">Загрузка файлов…</p>)}

@@ -67,10 +67,9 @@ describe('Регистрация подрядчика на сайте: стра�
       assert.match(await page.locator('[data-note="join"]').textContent(), /Файлы тендера откроются после заявки на участие/)
       await page.getByRole('button', { name: 'Участвовать и расценить' }).click()
       await page.locator('.bid-tools [role="tab"]', { hasText: 'Материалы' }).locator('.tender-tab-count', { hasText: / \/ 2$/ }).waitFor({ timeout: 30000 })
-      // «Тендерный пакет» учётки с регистрации — свёрнутые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
+      // «Тендерный пакет» учётки с регистрации — раскрытые блоки «ВОР» (по ведомостям службы) и «Документы» (только шаблон договора):
       // ни РД, ни документов пакета, ни подвкладок.
       await page.locator('.tsc-tab[data-tab="package"]').click()
-      await page.locator('.ctp-block[data-block="vor"] summary').click()
       await page.locator('.ctp-files').waitFor()
       assert.deepEqual(await page.locator('.ctp-fname-text').allTextContents(), ['ВОР паркинга.xlsx'])
       assert.equal(await page.locator('.tsc-seg:not([data-seg="bid"])').count(), 0, 'подвкладок пакета нет')

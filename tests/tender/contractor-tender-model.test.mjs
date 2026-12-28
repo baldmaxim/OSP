@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   isTenderOpen, hasAccess, canOpenOffer, canEditOffer, canJoin, canDecline, offerDisabledReason, headChip, resultChip, packageSummary,
-  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageOpenKey, readOpenBlocks, writeOpenBlocks, previewSeesTemplate,
+  offerSummary, groupTenderFiles, fileCounts, fileExt, packageLink, CAN_PRICE, packageClosedKey, readClosedBlocks, writeClosedBlocks, previewSeesTemplate,
 } from '../../src/pages/contractor-tender/model/contractorTenderModel.js'
 import { isMissingResultFn, parseTenderResult, TENDER_RESULT_KINDS } from '../../src/utils/tenderResult.js'
 
@@ -183,25 +183,31 @@ describe('Граница модели экрана подрядчика', () => 
   })
 })
 
-describe('Блоки пакета: память раскрытых по тендеру', () => {
+describe('Блоки пакета: память свёрнутых по тендеру', () => {
   const store = (initial = {}) => {
     const data = { ...initial }
     return { getItem: (k) => (k in data ? data[k] : null), setItem: (k, v) => { data[k] = String(v) }, data }
   }
-  it('ключ — по тендеру; чужое значение и недоступное хранилище — ничего не раскрыто', () => {
+  it('ключ — по тендеру; чужое значение и недоступное хранилище — ничего не свёрнуто', () => {
     const s = store()
-    assert.deepEqual(readOpenBlocks(s, 't1'), [])
-    writeOpenBlocks(s, 't1', ['rd', 'docs'])
-    assert.equal(packageOpenKey('t1'), 'osp:contractor-package-open:t1')
-    assert.deepEqual(Object.keys(s.data), ['osp:contractor-package-open:t1'])
-    assert.deepEqual(readOpenBlocks(s, 't1'), ['rd', 'docs'])
-    assert.deepEqual(readOpenBlocks(s, 't2'), [])
+    assert.deepEqual(readClosedBlocks(s, 't1'), [])
+    writeClosedBlocks(s, 't1', ['rd', 'docs'])
+    assert.equal(packageClosedKey('t1'), 'osp:contractor-package-closed:t1')
+    assert.deepEqual(Object.keys(s.data), ['osp:contractor-package-closed:t1'])
+    assert.deepEqual(readClosedBlocks(s, 't1'), ['rd', 'docs'])
+    assert.deepEqual(readClosedBlocks(s, 't2'), [])
     for (const bad of ['не json', '{"vor":true}', '["x","rd"]']) {
-      assert.deepEqual(readOpenBlocks(store({ 'osp:contractor-package-open:t1': bad }), 't1'), bad.includes('rd') ? ['rd'] : [], bad)
+      assert.deepEqual(readClosedBlocks(store({ 'osp:contractor-package-closed:t1': bad }), 't1'), bad.includes('rd') ? ['rd'] : [], bad)
     }
     const broken = { getItem: () => { throw new Error('запрещено') }, setItem: () => { throw new Error('запрещено') } }
-    assert.deepEqual(readOpenBlocks(broken, 't1'), [])
-    assert.doesNotThrow(() => writeOpenBlocks(broken, 't1', ['vor']))
+    assert.deepEqual(readClosedBlocks(broken, 't1'), [])
+    assert.doesNotThrow(() => writeClosedBlocks(broken, 't1', ['vor']))
+  })
+
+  // Прежде запоминали раскрытые, под другим ключом. Прочитать его как свёрнутые — значит свернуть ровно то, что подрядчик открывал.
+  it('прежний ключ раскрытых не читается: у подрядчика, заходившего раньше, всё раскрыто', () => {
+    const s = store({ 'osp:contractor-package-open:t1': '["vor","docs"]' })
+    assert.deepEqual(readClosedBlocks(s, 't1'), [])
   })
 })
 
