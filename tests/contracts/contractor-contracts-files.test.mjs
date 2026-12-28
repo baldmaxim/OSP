@@ -1,0 +1,550 @@
+// Раздел «Договоры» кабинета подрядчика: выгрузки в Excel и загрузка КС-2 (pages/contractor-contracts/model/xlsx.js,
+// ks2File.js). Без базы и браузера; все названия и числа придуманные.
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import * as XLSXNs from 'xlsx'
+import { buildContracts, derive, totalsOf } from '../../src/pages/contractor-contracts/model/contracts.js'
+import { buildPart } from '../../src/pages/contractor-contracts/model/pdc.js'
+import { KS2_FILE_MB, matchRows, readKs2File } from '../../src/pages/contractor-contracts/model/ks2File.js'
+import {
+  buildEstimate, buildKs2, buildKs2Template, buildKs3, buildMaterials, buildPdc, buildRequest,
+} from '../../src/pages/contractor-contracts/model/xlsx.js'
+
+const XLSX = XLSXNs.read ? XLSXNs : XLSXNs.default
+
+// ── Придуманные договоры ────────────────────────────────────────────────────
+
+let seq = 0
+const doc = (id, over = {}) => ({
+  id, display_id: ++seq, record_type: 'dp', parent_contract_id: null, root_contract_id: null, status: 'completed', deleted_at: null,
+  contract_number: '15-ПД', contract_date: '2026-03-02', contract_amount: null, psdc_total: '0.00', psdc_applied_id: `p-${id}`,
+  currency: 'RUB', vat_rate: '22.00', amount_includes_vat: true, changed_fields: [], work_name: 'Отделочные работы',
+  work_start_date: '2026-04-01', work_end_date: '2026-12-31', tender_id: null, object_id: 'obj',
+  objects: { id: 'obj', name: 'Дом на Тестовой', address: 'ул. Тестовая, 1' }, ...over,
+})
+const extra = (id, over = {}) => doc(id, { record_type: 'ds_extra', parent_contract_id: 'c', root_contract_id: 'c', contract_number: '1', ...over })
+
+const fixed = (value, digits) => Number(value).toFixed(digits)
+function work(id, { code = id, name = `Работа ${id}`, unit = 'м2', volume = 1, materialPrice = 0, workPrice = 0, dm = false, norm = null, parent = 's1', ...over } = {}) {
+  const materialCost = fixed(volume * materialPrice, 2)
+  const workCost = fixed(volume * workPrice, 2)
+  return {
+    id, logical_line_id: `line-${id}`, row_kind: 'process', number: code, name, unit, consumption_norm: norm, volume: fixed(volume, 5),
+    material_price: fixed(materialPrice, 2), material_cost: materialCost, work_price: fixed(workPrice, 2), work_cost: workCost,
+    unit_price: fixed(materialPrice + workPrice, 2), total_cost: dm ? workCost : fixed(Number(materialCost) + Number(workCost), 2),
+    is_customer_material: dm, materials: null, manufacturer: null, parent_section_id: parent, legacy_deleted: false, ...over,
+  }
+}
+const section = (id, number, name = `Раздел ${number}`, parent = null) => ({
+  id, logical_line_id: `line-${id}`, row_kind: 'section', number, name, parent_section_id: parent, legacy_deleted: false,
+})
+const sumRows = (rows) => fixed(rows.reduce((sum, r) => sum + Number(r.total_cost || 0), 0), 2)
+
+// Договор из частей: [{ rows, rate, included }]; первая — основной договор, остальные — доп. работы.
+function setup(specs, { over = {}, acts = [], requests = [], docs = [] } = {}) {
+  const list = specs.map((spec, i) => {
+    const vat = { vat_rate: spec.rate === undefined ? '22.00' : spec.rate, amount_includes_vat: spec.included ?? true }
+    const common = { ...vat, psdc_total: sumRows(spec.rows) }
+    return i ? extra(`e${i}`, { ...common, contract_number: String(i) }) : doc('c', { ...common, ...over })
+  })
+  const contract = buildContracts({ docs: [...list, ...docs], engineers: new Map() })[0]
+  const parts = contract.refs.filter((ref) => ref.psdcId).map((ref, i) => {
+    const { rows, rate, included } = specs[i]
+    return buildPart(ref, { total: sumRows(rows), vatRate: rate === undefined ? '22.00' : rate, vatIncluded: included ?? true, rows, changes: null })
+  })
+  // derive пока не отдаёт parts: разделы для ПДЦ и сметы берутся из них.
+  const derived = () => ({ ...derive(contract, parts, { acts, requests }), parts })
+  return { contract, parts, derived, acts, requests }
+}
+
+const act = (number, input, over = {}) => ({ number, state: 'draft', periodFrom: '2026-05-01', periodTo: '2026-05-31', input, ...over })
+function present(state, number, input, over) {
+  const draft = act(number, input, over)
+  state.acts.push({ ...draft, state: 'presented', input: undefined, lines: state.derived().actLines(draft) })
+  return state.acts.at(-1)
+}
+
+// Две части с одинаковыми номерами разделов и позиций.
+const mainRows = () => [
+  section('s1', '1', 'Полы'),
+  work('a', { code: '1.1', name: 'Устройство стяжки пола', volume: 100, materialPrice: 300, workPrice: 200, materials: 'Смесь цементная', manufacturer: 'Завод' }),
+  work('b', { code: '1.2', name: 'Укладка керамогранита', volume: 2.00001, materialPrice: 1000, workPrice: 500, norm: '1.05', materials: 'Керамогранит' }),
+  section('s11', '1.1', 'Плинтусы', 's1'),
+  work('m', { code: '1.1.1', name: 'Монтаж плинтуса', unit: 'м', volume: 40, materialPrice: 90, workPrice: 50, dm: true, parent: 's11' }),
+]
+const extraRows = () => [
+  section('t1', '1', 'Дополнительные полы'),
+  work('x', { code: '1.1', name: 'Устройство стяжки пола', volume: 10, workPrice: 250, parent: 't1' }),
+]
+const two = (options) => setup([{ rows: mainRows() }, { rows: extraRows() }], options)
+
+// ── Чтение книг ─────────────────────────────────────────────────────────────
+
+function open({ bytes }) {
+  const book = XLSX.read(new Uint8Array(bytes), { type: 'array', cellNF: true, cellStyles: true })
+  const sheet = book.Sheets[book.SheetNames[0]]
+  return { book, sheet, table: XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: true }) }
+}
+const find = (table, label) => table.find((line) => line.includes(label))
+const cellsOf = (sheet) => Object.entries(sheet).filter(([key]) => key[0] !== '!').map(([, cell]) => cell)
+const headerRow = (table, first) => table.find((line) => line[0] === first)
+const fileOf = (bytes, name = 'кс-2.xlsx') => new File([bytes], name)
+function fileFrom(aoa, name, bookType = 'xlsx') {
+  const book = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), 'Лист1')
+  return fileOf(XLSX.write(book, { type: 'array', bookType }), name || `форма.${bookType === 'xlsx' ? 'xlsx' : 'xls'}`)
+}
+const pickOf = (lines) => lines.map((l) => [l.name, l.how, l.pick, l.value])
+
+// Проставляет объёмы в шаблоне так, как это делает человек: в столбец «Объём за период» по строке позиции.
+function fill(built, volumes) {
+  const { book, sheet, table } = open(built)
+  const header = table.findIndex((line) => line[0] === '№ позиции ПДЦ')
+  const column = table[header].indexOf('Объём за период')
+  const id = table[header].indexOf('ID строки')
+  table.forEach((line, r) => {
+    if (r <= header || !(line[id] in volumes)) return
+    sheet[XLSX.utils.encode_cell({ r, c: column })] = { t: typeof volumes[line[id]] === 'number' ? 'n' : 's', v: volumes[line[id]] }
+  })
+  return XLSX.write(book, { type: 'array', bookType: 'xlsx' })
+}
+
+// ── Шаблон и загрузка ───────────────────────────────────────────────────────
+
+describe('шаблон КС-2 и его загрузка', () => {
+  it('заполненный шаблон читается без потерь, повторные номера различаются по ID', async () => {
+    const state = two()
+    const d = state.derived()
+    const built = await buildKs2Template(state.contract, d, null)
+    const volumes = { a: 12.5, b: 2.00001, m: 40, x: 0.00001 }
+    const lines = await readKs2File(fileOf(fill(built, volumes)), d.rows)
+    assert.deepEqual(lines.map((l) => [l.pick, l.how, l.value, l.rounded]), [
+      ['a', 'id', '12,5', false], ['b', 'id', '2,00001', false], ['m', 'id', '40', false], ['x', 'id', '0,00001', false],
+    ])
+    assert.deepEqual(Object.keys(lines[0]), ['code', 'name', 'unit', 'value', 'rounded', 'sourceRow', 'pick', 'how', 'candidates'])
+    assert.equal(lines[0].sourceRow, open(built).table.findIndex((line) => line[7] === 'a') + 1)
+  })
+
+  it('в шаблоне только позиции с остатком, ID скрыт, период — из черновика', async () => {
+    const state = two()
+    present(state, 1, { a: '100', b: '1' })
+    const d = state.derived()
+    const built = await buildKs2Template(state.contract, d, act(2, {}, { periodFrom: '2026-06-01' }))
+    const { sheet, table } = open(built)
+    assert.equal(sheet['!cols'][7].hidden, true)
+    assert.equal(sheet['!cols'][6].hidden, undefined)
+    assert.deepEqual(table.filter((line) => line[7] && line[7] !== 'ID строки').map((line) => [line[7], line[3], line[4], line[5]]), [
+      ['b', 2.00001, 1, 1.00001], ['m', 40, 0, 40], ['x', 10, 0, 10],
+    ])
+    assert.equal(find(table, 'Период')[1], 'июнь 2026')
+    assert.ok(find(table, 'ДС № 1, дополнительные работы'))
+    assert.equal(built.fileName, 'Шаблон КС-2 — договор № 15-ПД.xlsx')
+  })
+
+  it('пустой шаблон и пустая книга дают понятный отказ', async () => {
+    const state = two()
+    const d = state.derived()
+    const built = await buildKs2Template(state.contract, d, null)
+    await assert.rejects(readKs2File(fileOf(built.bytes), d.rows), /нет объёмов за период/)
+    await assert.rejects(readKs2File(fileFrom([]), d.rows), /не нашлась таблица КС-2/)
+    await assert.rejects(readKs2File(fileFrom([['Что-то', 'другое'], ['1', 2]]), d.rows), /не нашлась таблица КС-2/)
+  })
+
+  it('слишком большой файл и повреждённый архив отклоняются до разбора', async () => {
+    const big = fileOf(new Uint8Array(KS2_FILE_MB * 1024 * 1024 + 1))
+    await assert.rejects(readKs2File(big, []), /Файл больше 20 МБ/)
+    await assert.rejects(readKs2File(fileOf(new TextEncoder().encode('PK это не архив, а просто текст подлиннее')), []), /Архив XLSX повреждён/)
+    await assert.rejects(readKs2File(fileOf(new TextEncoder().encode('это не книга и не архив, а просто текст')), []), /не является книгой XLSX/)
+    // Заявленный архивом размер не тот, что на деле, — это ловит только проверка архива, разбор такое читает.
+    const state = two()
+    const d = state.derived()
+    const bytes = new Uint8Array(fill(await buildKs2Template(state.contract, d, null), { a: 1 }))
+    const view = new DataView(bytes.buffer)
+    let at = 0
+    while (view.getUint32(at, true) !== 0x02014b50) at += 1
+    view.setUint32(at + 24, view.getUint32(at + 24, true) + 1, true)
+    await assert.rejects(readKs2File(fileOf(bytes), d.rows), /повреждён/)
+  })
+
+  it('старый .xls читается', async () => {
+    const d = two().derived()
+    const file = fileFrom([['Наименование работ', 'Количество'], ['Укладка керамогранита', 1.5]], 'старая.xls', 'biff8')
+    assert.deepEqual(pickOf(await readKs2File(file, d.rows)), [['Укладка керамогранита', 'exact', 'b', '1,5']])
+  })
+})
+
+// ── Чужие формы ─────────────────────────────────────────────────────────────
+
+describe('чужая форма', () => {
+  const rows = () => setup([{ rows: [
+    section('s1', '1'),
+    work('floor', { code: '1.1', name: 'Устройство стяжки пола из цементного раствора', volume: 100 }),
+    work('tile', { code: '1.2', name: 'Укладка керамогранита на пол', volume: 100 }),
+    work('brick', { code: '1.3', name: 'Кладка перегородок из кирпича 65 мм', volume: 100 }),
+    work('block', { code: '1.4', name: 'Кладка перегородок из кирпича 120 мм', volume: 100 }),
+    work('paint2', { code: '1.5', name: 'Окраска стен', unit: 'м2', volume: 100 }),
+    work('paintm', { code: '1.6', name: 'Окраска стен', unit: 'м', volume: 100 }),
+    work('door', { code: '1.7', name: 'Монтаж дверных блоков', unit: 'шт', volume: 10 }),
+    work('door2', { code: '2.7', name: 'Монтаж дверных блоков', unit: 'шт', volume: 10 }),
+    work('clean', { code: '1.8', name: 'Очистка помещений от мусора', volume: 100 }),
+  ] }]).derived().rows
+
+  it('двухъярусная шапка: количество — из «Выполнено работ», номера колонок, итоги и подписи не строки', async () => {
+    const file = fileFrom([
+      ['Акт о приёмке выполненных работ'],
+      ['Номер', '', 'Наименование работ', 'Номер единичной расценки', 'Единица измерения', 'Выполнено работ', '', ''],
+      ['по порядку', 'позиции по смете', '', '', '', 'количество', 'цена за единицу, руб.', 'стоимость, руб.'],
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      [1, '1.2', 'Укладка керамогранита на пол', '', 'м²', 10, 100, 1000],
+      [2, '', 'Окраска стен', '', 'м', '2,5', 1, 2.5],
+      ['', '', 'Итого по разделу', '', '', 12.5, '', 1002.5],
+      ['', '', 'НДС 22 %', '', '', 1, '', 220],
+      ['', '', 'Всего по акту', '', '', 12.5, '', 1222.5],
+      ['Сдал', '', '______', '', '', '(подпись)', '', ''],
+    ])
+    assert.deepEqual(pickOf(await readKs2File(file, rows())), [
+      ['Укладка керамогранита на пол', 'exact', 'tile', '10'], ['Окраска стен', 'exact', 'paintm', '2,5'],
+    ])
+  })
+
+  it('порядок сопоставления: номер с наименованием, наименование с единицей, похожее, несколько, ничего', async () => {
+    const file = fileFrom([
+      ['№ позиции по смете', 'Наименование', 'Ед.', 'Количество по смете', 'Стоимость за период', 'Количество за период'],
+      ['2.7', 'Монтаж дверных блоков', 'шт', 10, 5000, 1],
+      ['', 'Монтаж дверных блоков', 'шт', 10, 5000, 2],
+      ['', 'ОКРАСКА СТЕН', 'м2', 100, 1, 3],
+      ['', 'Стяжка пола из цементного раствора, устройство', 'м2', 100, 1, 4],
+      // По одному наименованию это мало похоже — выручает совпавший номер.
+      ['1.8', 'Очистка помещений после отделки стен', 'м2', 100, 1, 5],
+      ['', 'Кладка перегородок из кирпича', 'м2', 100, 1, 6],
+      ['', 'Монтаж лифтового оборудования', 'шт', 1, 1, 7],
+      // Два соседа порога: чуть выше него — позиция найдена, чуть ниже — нет.
+      ['', 'Укладка керамогранита с затиркой швов', 'м2', 100, 1, 8],
+      ['', 'Окраска потолков', 'м2', 100, 1, 9],
+    ])
+    const lines = await readKs2File(file, rows())
+    assert.deepEqual(lines.map((l) => [l.how, l.pick, l.candidates, l.value]), [
+      ['exact', 'door2', [], '1'], ['many', '', ['door', 'door2'], '2'], ['exact', 'paint2', [], '3'], ['similar', 'floor', [], '4'],
+      ['similar', 'clean', [], '5'], ['many', '', ['brick', 'block'], '6'], ['none', '', [], '7'],
+      ['similar', 'tile', [], '8'], ['none', '', [], '9'],
+    ])
+  })
+
+  it('чужой ID не принимается на веру', async () => {
+    const file = fileFrom([['ID', 'Наименование', 'Количество'], ['клей', 'Укладка керамогранита на пол', 1], ['floor', 'Как угодно', 2]])
+    assert.deepEqual(pickOf(await readKs2File(file, rows())), [
+      ['Укладка керамогранита на пол', 'exact', 'tile', '1'], ['Как угодно', 'id', 'floor', '2'],
+    ])
+  })
+
+  it('отрицательное и текст остаются видны, пустое, ноль и прочерк пропускаются, 5 знаков', async () => {
+    const volumes = [-2, '12 м2', 'по факту', 0, '-', '', 0.30000000000000004, 1.234567, '1 234,5', 0.000004, 1e-12]
+    const file = fileFrom([
+      ['Наименование', 'Ед. изм.', 'Объём за период'],
+      ...volumes.map((v) => ['Укладка керамогранита на пол', 'м2', v]),
+      ['Окраска стен', '', 'двенадцать 12'],
+    ])
+    const lines = await readKs2File(file, rows())
+    assert.deepEqual(lines.map((l) => [l.value, l.rounded]), [
+      ['-2', false], ['12 м2', false], ['по факту', false], ['0,3', false], ['1,23457', true], ['1234,5', false], ['0', true], ['двенадцать 12', false],
+    ])
+    // Строки на одну позицию не складываются.
+    assert.equal(lines.filter((l) => l.pick === 'tile').length, 7)
+  })
+
+  it('ошибка формулы в количестве видна', async () => {
+    const book = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', 1]])
+    sheet.B2 = { t: 'e', v: 0x17 }
+    XLSX.utils.book_append_sheet(book, sheet, 'a')
+    const lines = await readKs2File(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
+    assert.deepEqual(lines.map((l) => l.value), ['#REF!'])
+  })
+
+  it('таблица берётся с того листа, где есть объёмы', async () => {
+    const book = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', '']]), 'пустой')
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', 4]]), 'заполненный')
+    const lines = await readKs2File(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
+    assert.deepEqual(lines.map((l) => l.value), ['4'])
+  })
+
+  it('выгруженную КС-3 нельзя принять за объёмы', async () => {
+    const state = two()
+    const sent = present(state, 1, { a: '1' })
+    const built = await buildKs3(state.contract, state.derived(), sent, 'ООО «Проба»')
+    await assert.rejects(readKs2File(fileOf(built.bytes), state.derived().rows), /не нашлась таблица КС-2/)
+  })
+
+  it('5000 строк файла на 5000 позиций — за разумное время', () => {
+    const verbs = ['Устройство', 'Монтаж', 'Демонтаж', 'Окраска', 'Кладка', 'Облицовка', 'Утепление', 'Прокладка']
+    const things = ['перегородок', 'стен', 'потолков', 'стяжки пола', 'воздуховодов', 'кабельных лотков', 'оконных блоков']
+    const list = Array.from({ length: 5000 }, (_, i) => ({
+      id: `r${i}`, code: `${1 + Math.floor(i / 100)}.${i % 100}`, unit: 'м2',
+      name: `${verbs[i % verbs.length]} ${things[i % things.length]} из материала типа ${i} на участке секции ${i % 50}`,
+    }))
+    // Все строки без ID, номера и точного названия: каждая идёт поиском похожего по всем позициям.
+    const lines = list.map((row) => ({ id: '', code: '', unit: 'м2', name: `${row.name} дополнительно` }))
+    const started = performance.now()
+    const found = matchRows(lines, list)
+    const spent = performance.now() - started
+    assert.equal(found.filter((f, i) => f.how === 'similar' && f.pick === `r${i}`).length, 5000)
+    // Замер: поиск по словам — около 0,6 с, полный перебор пар — около 8 с.
+    assert.ok(spent < 4000, `сопоставление заняло ${Math.round(spent)} мс`)
+  })
+})
+
+// ── Выгрузки ────────────────────────────────────────────────────────────────
+
+const amounts = (table, label, column) => find(table, label)?.[column]
+const noGarbage = (sheet) => {
+  for (const cell of cellsOf(sheet)) {
+    assert.doesNotMatch(String(cell.v), /null|undefined|NaN|Invalid/)
+    assert.equal(cell.f, undefined)
+  }
+}
+
+describe('КС-2 и КС-3', () => {
+  it('КС-2: стороны, суммы из модели — закрывающая строка отличается от «объём × цена», НДС внутри', async () => {
+    const state = setup([{ rows: [section('s1', '1'), work('a', { code: '1.1', volume: 1, workPrice: 10.01 })] }])
+    present(state, 1, { a: '0,5' })
+    const sent = present(state, 2, { a: '0,5' })
+    const built = await buildKs2(state.contract, state.derived(), sent, 'ООО «Проба»')
+    const { sheet, table } = open(built)
+    assert.deepEqual([find(table, 'Генподрядчик')[1], find(table, 'Подрядчик')[1], find(table, 'Объект')[1], find(table, 'Договор')[1]],
+      ['ООО «СУ-10»', 'ООО «Проба»', 'Дом на Тестовой, ул. Тестовая, 1', '№ 15-ПД от 02.03.2026'])
+    assert.equal(find(table, 'Период')[1], '01.05.2026 – 31.05.2026')
+    const header = headerRow(table, '№ п/п')
+    assert.deepEqual([header[5], header[6]], ['Цена за единицу с НДС, ₽', 'Стоимость с НДС, ₽'])
+    // 0,5 × 10,01 = 5,01, но позицию закрывает остаток 5,00.
+    assert.deepEqual(table.find((line) => line[7] === 'a').slice(0, 7), [1, '1.1', 'Работа a', 'м2', 0.5, 10.01, 5])
+    assert.deepEqual([amounts(table, 'ИТОГО без НДС', 6), amounts(table, 'НДС 22 %', 6), amounts(table, 'Всего с НДС', 6)], [4.1, 0.9, 5])
+    const money = cellsOf(sheet).find((cell) => cell.v === 10.01)
+    assert.equal(money.z, '#,##0.00')
+    assert.equal(built.fileName, 'КС-2 № 2.xlsx')
+    assert.equal(find(table, 'Сдал')[2], '____________________')
+    noGarbage(sheet)
+  })
+
+  it('выгруженная КС-2 читается обратно, и без скрытого столбца повторный номер — «несколько»', async () => {
+    const state = two()
+    const sent = present(state, 1, { a: '1', b: '2,00001', x: '3' })
+    const built = await buildKs2(state.contract, state.derived(), sent, 'ООО «Проба»')
+    const rows = state.derived().rows
+    assert.deepEqual((await readKs2File(fileOf(built.bytes), rows)).map((l) => [l.pick, l.how, l.value]),
+      [['a', 'id', '1'], ['b', 'id', '2,00001'], ['x', 'id', '3']])
+    const table = open(built).table.map((line) => line.slice(0, 7))
+    assert.deepEqual((await readKs2File(fileFrom(table), rows)).map((l) => [l.how, l.pick, l.candidates]),
+      [['many', '', ['a', 'x']], ['exact', 'b', []], ['many', '', ['a', 'x']]])
+  })
+
+  it('цены без НДС: НДС сверху; ставка 0 — без строки НДС; без ставки — прочерк', async () => {
+    const cases = [
+      [{ included: false }, 'без НДС', ['ИТОГО без НДС', 100], ['НДС 22 %', 22], ['Всего с НДС', 122]],
+      [{ rate: '0.00' }, 'без НДС', ['ИТОГО без НДС', 100], null, ['Всего', 100]],
+      [{ rate: null }, 'с НДС', ['ИТОГО без НДС', '—'], ['НДС: ставка не указана', '—'], ['Всего с НДС', 100]],
+      [{ rate: null, included: false }, 'без НДС', ['ИТОГО без НДС', 100], ['НДС: ставка не указана', '—'], ['Всего с НДС', '—']],
+    ]
+    for (const [vat, word, net, tax, gross] of cases) {
+      const state = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 100 })], ...vat }])
+      const sent = present(state, 1, { a: '1' })
+      const { sheet, table } = open(await buildKs2(state.contract, state.derived(), sent, 'ООО «Проба»'))
+      assert.equal(headerRow(table, '№ п/п')[6], `Стоимость ${word}, ₽`)
+      for (const [label, value] of [net, tax, gross].filter(Boolean)) assert.equal(amounts(table, label, 6), value, `${JSON.stringify(vat)} ${label}`)
+      assert.equal(table.some((line) => String(line[2]).startsWith('НДС')), !!tax)
+      noGarbage(sheet)
+
+      const ks3 = open(await buildKs3(state.contract, state.derived(), sent, 'ООО «Проба»')).table
+      const values = (label) => ks3.find((line) => line[0] === label)?.slice(1)
+      for (const [label, value] of [net, tax, gross].filter(Boolean)) {
+        const name = label.replace('ИТОГО', 'Стоимость выполненных работ')
+        assert.deepEqual(values(name), [value, value, value], `КС-3 ${name}`)
+      }
+      assert.equal(ks3.some((line) => String(line[0]).startsWith('НДС')), !!tax)
+    }
+  })
+
+  it('КС-3: за период, с начала года и с начала работ — суммы актов', async () => {
+    const state = setup([{ rows: [section('s1', '1'), work('a', { volume: 10, workPrice: 122 })] }])
+    present(state, 1, { a: '1' }, { periodFrom: '2025-12-01' })
+    present(state, 2, { a: '2' }, { periodFrom: '2026-01-01' })
+    const sent = present(state, 3, { a: '3' }, { periodFrom: '2026-02-01' })
+    const built = await buildKs3(state.contract, state.derived(), sent, 'ООО «Проба»')
+    const { sheet, table } = open(built)
+    assert.deepEqual(table.find((line) => line[0] === 'Наименование').slice(1),
+      ['С начала работ, ₽', 'С начала года, ₽', 'За отчётный период, ₽'])
+    assert.deepEqual(table.find((line) => line[0] === 'Всего с НДС').slice(1), [732, 610, 366])
+    assert.deepEqual(table.find((line) => line[0] === 'НДС 22 %').slice(1), [132, 110, 66])
+    assert.equal(built.fileName, 'КС-3 № 3.xlsx')
+    noGarbage(sheet)
+  })
+
+  it('черновик выгружается из введённого; части с разными режимами НДС не складываются под одной подписью', async () => {
+    const state = setup([{ rows: mainRows() }, { rows: extraRows(), included: false }])
+    const draft = act(1, { a: '1', x: '2' })
+    const { table } = open(await buildKs2(state.contract, state.derived(), draft, 'ООО «Проба»'))
+    assert.equal(headerRow(table, '№ п/п')[6], 'Стоимость, ₽')
+    assert.ok(find(table, 'Основной договор · цены с НДС'))
+    assert.ok(find(table, 'ДС № 1, дополнительные работы · цены без НДС'))
+    // 500 с НДС = 409,84 без НДС; 500 без НДС сверх них.
+    assert.deepEqual([amounts(table, 'ИТОГО без НДС', 6), amounts(table, 'НДС 22 %', 6), amounts(table, 'Всего с НДС', 6)], [909.84, 200.16, 1110])
+  })
+})
+
+// ПДЦ неполная: ДС № 7 изменил сумму без своей ПСДЦ.
+const gapDoc = () => doc('g', {
+  record_type: 'ds_vor', parent_contract_id: 'c', root_contract_id: 'c', contract_number: '7', contract_amount: '1.00',
+  changed_fields: ['contract_amount'], psdc_applied_id: null,
+})
+const WARNING = 'ПДЦ неполная: ДС № 7 изменило цену, ПДЦ ещё не обновлена'
+
+describe('ПДЦ, смета, материалы', () => {
+  it('ПДЦ: разделы с подитогами, позиция и материал, итоги и предупреждение', async () => {
+    const state = two({ docs: [gapDoc()] })
+    present(state, 1, { a: '3' })
+    const d = state.derived()
+    const built = await buildPdc(state.contract, d, d.parts.map((p) => p.ref.key))
+    const { sheet, table } = open(built)
+    assert.ok(find(table, WARNING))
+    const header = headerRow(table, '№ п/п')
+    assert.deepEqual([header[6], header[11]], ['Цена материала с НДС, ₽', 'Общая стоимость с НДС, ₽'])
+    // Подитог раздела — вместе с вложенным «Плинтусы».
+    assert.deepEqual(table.find((line) => line[2] === 'Полы').slice(9, 12), [32000.01, 23000, 55000.01])
+    assert.deepEqual(table.find((line) => line[2] === 'Плинтусы').slice(9, 12), [0, 2000, 2000])
+    const b = table.findIndex((line) => line[0] === '1.2')
+    assert.deepEqual(table[b].slice(4, 6), [2.00001, ''])
+    // Цена единицы материала = стоимость материала ÷ количество по норме.
+    assert.deepEqual(table[b + 1].slice(2, 7), ['Керамогранит', 'м2', 2.10001, 1.05, 952.38])
+    const a = table.find((line) => line[0] === '1.1' && line[12] === 3)
+    assert.deepEqual([a[6], a[7], a[8], a[11]], [300, 200, 500, 50000])
+    assert.equal(amounts(table, 'Всего с НДС', 11), totalsOf(d, d.rows).gross / 100)
+    assert.equal(cellsOf(sheet).find((cell) => cell.v === 2.00001).z, '#,##0.#####')
+    noGarbage(sheet)
+
+    const only = open(await buildPdc(state.contract, d, ['e1'])).table
+    assert.equal(amounts(only, 'Всего с НДС', 11), 2500)
+    assert.equal(only.some((line) => line[2] === 'Полы'), false)
+  })
+
+  it('ПДЦ со смешанными частями: режим подписан у части, общий итог без НДС', async () => {
+    const state = setup([{ rows: mainRows() }, { rows: extraRows(), included: false }])
+    const d = state.derived()
+    const { table } = open(await buildPdc(state.contract, d, ['c', 'e1']))
+    assert.equal(headerRow(table, '№ п/п')[11], 'Общая стоимость, ₽')
+    assert.ok(find(table, 'ДС № 1, дополнительные работы · цены без НДС'))
+    assert.equal(amounts(table, 'ИТОГО без НДС', 11), totalsOf(d, d.rows).net / 100)
+  })
+
+  it('смета: итоги договоров и объекта из модели, договор без ПДЦ назван', async () => {
+    const one = two({ docs: [gapDoc()] })
+    present(one, 1, { a: '3' })
+    const bare = setup([{ rows: [] }], { over: { psdc_applied_id: null, contract_number: null, contract_date: null, objects: null, object_id: null } })
+    const items = [one, bare].map((s) => ({ contract: s.contract, derived: s.derived() }))
+    const built = await buildEstimate({ name: 'Дом на Тестовой', address: '' }, items, 'ООО «Проба»')
+    const { sheet, table } = open(built)
+    const header = headerRow(table, 'Договор')
+    assert.deepEqual(header.slice(5), ['Материалы с НДС, ₽', 'Работы с НДС, ₽', 'Общая стоимость с НДС, ₽', 'Предъявлено по КС с НДС, ₽'])
+    assert.ok(find(table, WARNING))
+    assert.ok(find(table, 'ПДЦ не загружена'))
+    assert.ok(table.find((line) => line[0] === 'без номера'))
+    const totals = totalsOf(items[0].derived, items[0].derived.rows)
+    const gross = find(table, 'Всего с НДС')
+    assert.deepEqual(gross.slice(5), [totals.materials / 100, totals.works / 100, totals.gross / 100, 1500])
+    assert.deepEqual(find(table, 'ИТОГО без НДС').slice(5), ['', '', totals.net / 100, ''])
+    assert.equal(built.fileName, 'Смета по объекту — Дом на Тестовой.xlsx')
+    noGarbage(sheet)
+  })
+
+  it('смета: смешанный НДС подписан у договоров; разные валюты общим итогом не складываются', async () => {
+    const withVat = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 122 })] }])
+    const without = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 100 })], included: false }])
+    const object = { name: 'Дом', address: '' }
+    const itemsOf = (...states) => states.map((s) => ({ contract: s.contract, derived: s.derived() }))
+    const mixed = open(await buildEstimate(object, itemsOf(withVat, without), 'ООО «Проба»')).table
+    assert.equal(headerRow(mixed, 'Договор')[7], 'Общая стоимость')
+    assert.ok(find(mixed, 'Отделочные работы · цены с НДС, ₽'))
+    assert.ok(find(mixed, 'Отделочные работы · цены без НДС, ₽'))
+    assert.deepEqual(find(mixed, 'ИТОГО без НДС').slice(5), [0, 200, 200, 0])
+    assert.equal(amounts(mixed, 'Всего с НДС', 7), 244)
+
+    const usd = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 5 })] }], { over: { currency: 'USD' } })
+    const other = open(await buildEstimate(object, itemsOf(withVat, usd), 'ООО «Проба»')).table
+    assert.ok(find(other, 'Договоры в разных валютах — общий итог не считается'))
+    assert.ok(find(other, 'Отделочные работы · цены с НДС, $'))
+    assert.equal(find(other, 'ИТОГО без НДС'), undefined)
+  })
+
+  it('материалы: только материальные позиции, валюта и режим — в заголовке или у строки', async () => {
+    const state = two()
+    state.requests.push({ number: 1, state: 'draft', way: null, input: { a: '2' } })
+    const d = state.derived()
+    const built = await buildMaterials([{ contract: state.contract, derived: d }], 'договор № 15-ПД')
+    const { sheet, table } = open(built)
+    const header = headerRow(table, 'Договор')
+    assert.deepEqual(header.slice(10), ['Цена с НДС, ₽', 'Стоимость с НДС, ₽'])
+    const list = table.slice(table.indexOf(header) + 1)
+    assert.deepEqual(list.map((line) => [line[1], line[2], line[5], line[9], line[11]]), [
+      ['1.1', 'Смесь цементная', 'Подрядчик', 2, 30000], ['1.2', 'Керамогранит', 'Подрядчик', 0, 2000.01],
+      ['1.1.1', 'Материал не указан в ПДЦ', 'СУ-10 (ДМ)', 0, 3600],
+    ])
+    assert.equal(built.fileName, 'Материалы — договор № 15-ПД.xlsx')
+    noGarbage(sheet)
+
+    const usd = setup([{ rows: mainRows(), included: false }], { over: { currency: 'USD' } })
+    const both = open(await buildMaterials([state, usd].map((s) => ({ contract: s.contract, derived: s.derived() })), 'Дом')).table
+    const head = headerRow(both, 'Договор')
+    assert.deepEqual(head.slice(10), ['Цена', 'Стоимость', 'Цены указаны'])
+    assert.deepEqual([...new Set(both.slice(both.indexOf(head) + 1).map((line) => line[12]))], ['с НДС, ₽', 'без НДС, $'])
+  })
+})
+
+describe('заявка', () => {
+  const request = (way, fields, over = {}) => ({ number: 2, state: 'draft', way, fields, files: [], input: { a: '2', m: '4' }, ...over })
+
+  it('по РП: материалы, итоги и счёт; формулы из полей остаются текстом', async () => {
+    const state = two({ over: { contract_number: '7/2-АБ' } })
+    const q = request('rp', {
+      supplier: '=HYPERLINK("http://example.invalid")', inn: '+7700000000', invoice: '-5', invoiceDate: '2026-05-04',
+      invoiceSum: '12 000,50', payTo: '', shipping: '@самовывоз', place: undefined,
+    }, { state: 'sent', sentAt: '2026-05-06' })
+    q.lines = state.derived().requestLines({ ...q, state: 'draft' })
+    const built = await buildRequest(state.contract, state.derived(), q, 'ООО «Проба»')
+    const { sheet, table } = open(built)
+    assert.equal(table[0][0], 'Заявка № 2 от 06.05.2026 · Оплата по РП или средствами подрядчика')
+    assert.deepEqual(headerRow(table, '№ позиции ПДЦ').slice(5), ['Количество', 'Цена по ПДЦ с НДС, ₽', 'Сумма с НДС, ₽'])
+    assert.deepEqual(table.find((line) => line[1] === 'Смесь цементная').slice(3), ['Подрядчик', 'м2', 2, 300, 600])
+    assert.deepEqual(find(table, 'Всего с НДС')[7], 960)
+    const value = (label) => find(table, label)[1]
+    assert.deepEqual([value('Поставщик'), value('ИНН'), value('Счёт'), value('Сумма счёта с НДС'), value('Условия отгрузки')],
+      ['=HYPERLINK("http://example.invalid")', '+7700000000', '№ -5 от 04.05.2026', 12000.5, '@самовывоз'])
+    for (const text of ['=HYPERLINK("http://example.invalid")', '+7700000000', '@самовывоз']) {
+      const cell = cellsOf(sheet).find((c) => c.v === text)
+      assert.deepEqual([cell.t, cell.f], ['s', undefined])
+    }
+    assert.equal(built.fileName, 'Заявка № 2 — договор № 7 2-АБ.xlsx')
+    noGarbage(sheet)
+  })
+
+  it('силами СУ-10: черновик без даты, пустые номер, дата, адрес, предмет, единица и ставка', async () => {
+    const rows = [section('s1', '', ''), work('a', { code: '', name: '-Уборка', unit: '', workPrice: 1, materialPrice: 2, materials: '=1+1' })]
+    const state = setup([{ rows, rate: null }], { over: { contract_number: null, contract_date: null, work_name: null, objects: null, object_id: null } })
+    const d = state.derived()
+    const items = [{ contract: state.contract, derived: d }]
+    const built = [
+      await buildRequest(state.contract, d, request('su10', { due: '2026-06-01' }), ''),
+      await buildPdc(state.contract, d, ['c']),
+      await buildKs2(state.contract, d, act(1, { a: '1' }), undefined),
+      await buildKs3(state.contract, d, act(1, { a: '1' }), undefined),
+      await buildKs2Template(state.contract, d, null),
+      await buildEstimate(state.contract.object, items, undefined),
+      await buildMaterials(items, 'договор без номера'),
+    ]
+    for (const file of built) noGarbage(open(file).sheet)
+    const table = open(built[0]).table
+    assert.equal(table[0][0], 'Заявка № 2 · Силами ООО «СУ-10»')
+    assert.deepEqual([find(table, 'Договор')[1], find(table, 'Объект')[1], find(table, 'Поставка к')[1]], ['без номера', 'Объект не указан', '01.06.2026'])
+    assert.equal(built[1].fileName, 'ПДЦ — договор без номера.xlsx')
+    const cell = cellsOf(open(built[1]).sheet).find((c) => c.v === '=1+1')
+    assert.deepEqual([cell.t, cell.f], ['s', undefined])
+  })
+})
