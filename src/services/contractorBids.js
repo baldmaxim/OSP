@@ -13,6 +13,7 @@ import { isMissingVersionColumn, withoutOlderVersions } from '../utils/docVersio
 import { fetchFileBytes, requestDownloadUrl, unwrapFunction } from './s3'
 import { cabinetSandbox, setCabinetPreview } from './cabinetPreview'
 import { kpConfirmArgs } from '../utils/bidKpReady'
+import { unpackConditions } from '../utils/bidNotes'
 
 export const BIDS_MIGRATION_HINT = 'Расценка на сайте появится после обновления базы (миграция 20261102_contractor_bids).'
 
@@ -302,7 +303,7 @@ export async function loadServerPositions(tenderId) {
         materials: positions.filter((p) => p.kind === 'material'),
         works: positions.filter((p) => p.kind === 'work'),
         structure: row.structure || [],
-        conditions: row.conditions || [],
+        ...unpackConditions(row.conditions),
       } }
       : row.status === 'pending' ? { status: 'pending' } : { status: 'error', error: row.error || 'broken' }
     return { id: row.file_id, file_name: row.title, parsed }
