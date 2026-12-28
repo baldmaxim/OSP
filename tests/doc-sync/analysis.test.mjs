@@ -401,6 +401,28 @@ describe('Срок, сбои и отзыв', () => {
     assert.equal(fs.existsSync(env.folder().folder), false)
   })
 
+  it('аренду продлевает свой таймер, даже когда шаги задания стоят', async () => {
+    const { jobId, service } = await prepared()
+    await env.drive(service)
+    const exclusive = createMutex()
+    let release
+    const held = exclusive(() => new Promise((resolve) => { release = resolve }))
+    const running = env.service({ exclusive, timings: { renewMs: 25, pollMs: 10, queueMs: 10 } })
+    // Шаг задания упирается в замок (сверка файлов перед отправкой), а продление идёт своим таймером.
+    answer(env)
+    const claims = api.job(jobId).claims
+    running.start()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      assert.ok(api.job(jobId).claims >= claims + 3, `продлений: ${api.job(jobId).claims - claims}`)
+      assert.equal(api.job(jobId).state, 'processing')
+    } finally {
+      release()
+      await held
+      await running.stop()
+    }
+  })
+
   it('аренда истекла — задание берётся снова и результат записывается', async () => {
     const { jobId, service } = await prepared()
     await env.drive(service)
