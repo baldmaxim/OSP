@@ -19,7 +19,8 @@
 // установщик не пересоздаёт и не меняет задачу: останавливает, обновляет программу и запускает ту же задачу снова.
 //
 // «ИИ-анализ» (analysis-setup.js): сайдкар работает тем же node.exe, поэтому занятый node.exe не перезаписывается, а
-// отодвигается в сторону; uninstall убирает и sidecar.json, если тот запускает эту копию программы.
+// отодвигается в сторону. sidecar.json, который запускает эту копию программы, обновление переписывает под новые папки, а
+// uninstall убирает; чужой не трогают. uninstall чужую задачу Планировщика тоже не трогает.
 //
 // Параметры (для автоматической установки и тестов): install --root <папка архива> --dir <папка установки>
 // --api-base <адрес> --proxy <адрес> --proxy-from-env --key-stdin; set-key --key-stdin; uninstall --dir <папка> --yes.
@@ -31,7 +32,7 @@ import path from 'node:path'
 import { DEFAULT_ROOT, ConfigError, defaultConfig, loadConfig, resolvePaths, validateConfig } from './config.js'
 import { createLogger } from './log.js'
 import { normalizeKey } from './secret.js'
-import { sidecarFile } from './sidecar-config.js'
+import { SIDECAR_NAME, sidecarConfig, sidecarFile } from './sidecar-config.js'
 import { encodeTaskFile, ownsTaskXml, readTaskTemplate, renderTaskXml, taskArguments, taskScript, unsafePathProblem } from './task.js'
 import { CorruptFileError, atomicWriteFile, readJsonFile } from './util.js'
 import { VERSION } from './version.js'
@@ -39,6 +40,7 @@ import { cmdPath, isInteractive, oneLine, powerShellExe, readFirstLine } from '.
 import {
   KeyRejectedError, UserError, defaultInstallDir, describeKey, probeRoot, rootProblem, samePath, stopProgram, verifyKey,
 } from './winkit.js'
+import { defaultAnalysisDir, sidecarState, workPaths } from './workdir.js'
 
 const MAX_KEY_ATTEMPTS = 3
 const INSTALL_MARKER = 'install.json'
@@ -369,6 +371,7 @@ export async function runInstall(options, ctx) {
     if (stopped) await resumeTask(ctx, { foreign })
     throw err
   }
+  const sidecarChanged = await refreshSidecarConfig(ctx, { dirs: [previousDir, dest], dest, dir: checked.config.analysis.dir ?? defaultAnalysisDir({ env: ctx.env }), root: config.root })
   // Папка установки сменилась (--dir): прежняя копия удаляется по тем же правилам, что и при uninstall.
   if (previousDir && !samePath(previousDir, dest)) {
     const old = await removeProgram(ctx, previousDir)
@@ -390,7 +393,8 @@ export async function runInstall(options, ctx) {
     ctx.say(`  Задача:     «${ctx.scheduler.name}» запускает не эту программу (чужая обёртка): установщик её не пересоздавал и не менял — остановил на время обновления и запустил снова.`)
     ctx.say('              Если обёртка больше не нужна, удалите задачу в Планировщике и запустите Установить.cmd ещё раз.')
   }
-  if (await exists(ctx, sidecarFile({ env: ctx.env }))) ctx.say('  Сайдкар «ИИ-анализа» возьмёт новую версию после перезапуска Antigravity.')
+  if (sidecarChanged) ctx.say(`  Сайдкар «ИИ-анализа»: описание переписано под новые папки. Выключите и снова включите сайдкар «${SIDECAR_NAME}» в Antigravity, затем запустите ИИ-анализ.cmd — он проверит права.`)
+  else if (await exists(ctx, sidecarFile({ env: ctx.env }))) ctx.say('  Сайдкар «ИИ-анализа» возьмёт новую версию после перезапуска Antigravity.')
   if (started.code !== 0 && foreign) {
     ctx.say(`Задача «${ctx.scheduler.name}» сразу не запустилась (${resultText(started)}). Проверьте её в Планировщике задач.`)
     return 1
@@ -505,9 +509,12 @@ async function removeProgram(ctx, dest) {
 
 // Остаток (занятый node.exe) убирает отдельная команда cmd.exe — последним действием: она ждёт выхода этого процесса по
 // номеру (до 30 проверок с паузой около секунды), затем удаляет файлы и пустую папку. Только известные пути.
+// Метка и папка удаляются, только если остатка действительно не стало: node.exe может держать и сайдкар, а без метки
+// повторная установка отказалась бы от непустой папки.
 export function leftoversCommand({ pid, left, dest, label = path.join(dest, LABEL_FILE) }) {
-  const files = [...left, label].map((p) => `"${p}"`).join(' ')
-  return `for /l %n in (1,1,30) do (tasklist /FI "PID eq ${pid}" /NH 2>nul | find "${pid}" >nul && ping -n 2 127.0.0.1 >nul) & del /f /q ${files} & rmdir "${dest}"`
+  const files = left.map((p) => `"${p}"`).join(' ')
+  const gone = left.map((p) => `if not exist "${p}" `).join('')
+  return `for /l %n in (1,1,30) do (tasklist /FI "PID eq ${pid}" /NH 2>nul | find "${pid}" >nul && ping -n 2 127.0.0.1 >nul) & del /f /q ${files} & ${gone}(del /f /q "${label}" & rmdir "${dest}")`
 }
 
 function scheduleLeftovers(ctx, dest, left) {
@@ -516,11 +523,45 @@ function scheduleLeftovers(ctx, dest, left) {
   child.unref?.()
 }
 
-// sidecar.json убирается, только если запускает node.exe из этой папки: чужой или чужой копии не трогаем.
-async function removeSidecarConfig(ctx, dest) {
+// sidecar.json, запускающий node.exe из одной из этих папок, — наш; чужой или чужой копии не трогаем. -> { file, config } или null.
+async function ownSidecar(ctx, dirs) {
   const file = sidecarFile({ env: ctx.env })
   const config = await readJsonFile(file, { fsp: ctx.fsp }).catch(() => null)
-  if (typeof config?.command !== 'string' || !samePath(path.dirname(config.command), dest)) return
+  const command = config?.command
+  return typeof command === 'string' && dirs.some((dir) => dir && samePath(path.dirname(command), dir)) ? { file, config } : null
+}
+
+// Обновление: свой sidecar.json переписывается под новые папки программы и архива. -> true — содержимое изменилось.
+async function refreshSidecarConfig(ctx, { dirs, dest, dir, root }) {
+  const own = await ownSidecar(ctx, dirs)
+  if (!own) return false
+  try {
+    const next = sidecarConfig({ installDir: dest, dir, root })
+    if (JSON.stringify(next) === JSON.stringify(own.config)) return false
+    await atomicWriteFile(own.file, `${JSON.stringify(next, null, 2)}\n`, { fsp: ctx.fsp })
+    return true
+  } catch (err) {
+    ctx.warn(`описание сайдкара «ИИ-анализа» не обновлено (${err.message}): запустите ИИ-анализ.cmd.`)
+    return false
+  }
+}
+
+// Работающий сайдкар этой копии держит node.exe: до удаления просим его выключить.
+async function askToStopSidecar(ctx, dest) {
+  const args = (await ownSidecar(ctx, [dest]))?.config.args
+  const dir = Array.isArray(args) ? args[args.indexOf('--dir') + 1] : null
+  if (typeof dir !== 'string') return
+  const alive = await readJsonFile(workPaths(dir).aliveFile, { fsp: ctx.fsp }).catch(() => null)
+  if (!sidecarState(alive, ctx.now().getTime()).alive) return
+  const request = `Сайдкар «${SIDECAR_NAME}» работает и держит файлы программы: выключите его в Antigravity или закройте приложение`
+  if (isInteractive(ctx.stdin)) await ctx.readLine({ stdin: ctx.stdin, stdout: ctx.stdout, prompt: `${request} и нажмите Enter: ` })
+  else ctx.warn(`${request}, иначе часть файлов программы останется.`)
+}
+
+async function removeSidecarConfig(ctx, dest) {
+  const own = await ownSidecar(ctx, [dest])
+  if (!own) return
+  const { file } = own
   await ctx.fsp.rm(file, { force: true })
   await ctx.fsp.rmdir(path.dirname(file)).catch(() => {})
   ctx.say('Описание сайдкара «ИИ-анализ» удалено из настроек Antigravity (перезапустите приложение).')
@@ -544,15 +585,21 @@ export async function runUninstall(options, ctx) {
     removeData = YES_RE.test(answer)
   }
 
-  const task = await ctx.scheduler.query()
-  await stopTask(ctx, [root], task.exists, { expectedExe: path.join(dest, 'node.exe'), statusFile: paths.statusFile })
-  if (task.exists) {
+  await askToStopSidecar(ctx, dest)
+
+  // Чужую задачу (не эту программу запускает или действие не прочитано) не трогаем: саму программу останавливаем по замку.
+  const kind = await taskKind(ctx)
+  const ours = kind === 'ours'
+  await stopTask(ctx, [root], ours, { expectedExe: path.join(dest, 'node.exe'), statusFile: paths.statusFile })
+  if (ours) {
     const removed = await ctx.scheduler.remove()
     if (removed.code !== 0) {
       await resumeTask(ctx)
       throw new UserError(`Не удалось удалить задачу «${ctx.scheduler.name}»: ${resultText(removed)}`)
     }
     ctx.say(`Задача «${ctx.scheduler.name}» удалена.`)
+  } else if (kind === 'foreign') {
+    ctx.say(`Задачу «${ctx.scheduler.name}» не трогали: она запускает не эту программу (чужая обёртка) или прочитать её действие не удалось. Если она больше не нужна, удалите её в Планировщике задач.`)
   } else {
     ctx.say(`Задачи «${ctx.scheduler.name}» нет.`)
   }
@@ -575,7 +622,8 @@ export async function runUninstall(options, ctx) {
   else if (!program.left.length) ctx.say(`Программа удалена: ${dest}`)
   else {
     scheduleLeftovers(ctx, dest, program.left)
-    ctx.say(`Программа удалена, кроме файла, который сейчас выполняется (${program.left.map((p) => path.basename(p)).join(', ')}): отдельная команда удалит его сразу после выхода этого процесса.`)
+    ctx.say(`Программа удалена, кроме занятого файла (${program.left.map((p) => path.basename(p)).join(', ')}): отдельная команда попробует удалить его, когда этот процесс завершится.`)
+    ctx.say(`Если файл останется (им пользуется сайдкар Antigravity), выключите сайдкар или закройте Antigravity и удалите папку вручную: ${dest}`)
   }
   return 0
 }

@@ -255,6 +255,45 @@ describe('«ИИ-анализ.cmd»', () => {
   })
 })
 
+describe('Обновление и описание сайдкара', () => {
+  beforeEach(install)
+
+  const moveTo = async () => {
+    const root = path.join(world.base, 'новый архив')
+    const dir = path.join(world.base, 'Новая папка программы')
+    const result = await runCli(world, ['install', '--root', root, '--dir', dir])
+    assert.equal(result.code, 0, result.err)
+    return { root, dir, result }
+  }
+
+  it('новые папки программы и архива: свой sidecar.json переписан, об этом сказано; без перемен — не трогается', async () => {
+    assert.equal((await run('analysis-setup', antigravity())).code, 0)
+    const { root, dir, result } = await moveTo()
+    const config = readJson(sidecarJson())
+    assert.equal(config.command, path.join(dir, 'node.exe'))
+    assert.deepEqual(config.args, [path.join(dir, 'app', 'sidecar', 'main.js'), '--dir', workDir()])
+    assert.ok(config.agent_permissions.access_grants.includes(`read_file(${rulePath(root)})`))
+    assert.ok(!config.agent_permissions.access_grants.includes(`read_file(${rulePath(world.root)})`))
+    assert.match(result.out, /Выключите и снова включите сайдкар «ОСП — ИИ-анализ».*ИИ-анализ\.cmd/)
+
+    const old = new Date('2020-01-01T00:00:00Z')
+    fs.utimesSync(sidecarJson(), old, old)
+    const again = await runCli(world, ['install'])
+    assert.equal(again.code, 0, again.err)
+    assert.equal(fs.statSync(sidecarJson()).mtimeMs, old.getTime())
+    assert.doesNotMatch(again.out, /Выключите и снова включите/)
+  })
+
+  it('чужой sidecar.json обновление не меняет', async () => {
+    assert.equal((await run('analysis-setup', antigravity())).code, 0)
+    writeJson(sidecarJson(), { command: path.join(world.base, 'другая копия', 'node.exe') })
+    const before = fs.readFileSync(sidecarJson(), 'utf8')
+    const { result } = await moveTo()
+    assert.equal(fs.readFileSync(sidecarJson(), 'utf8'), before)
+    assert.doesNotMatch(result.out, /Выключите и снова включите/)
+  })
+})
+
 describe('Обновление: задачу запускает чужая обёртка', () => {
   beforeEach(install)
 
