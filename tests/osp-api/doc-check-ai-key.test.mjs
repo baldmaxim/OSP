@@ -4,8 +4,8 @@
 //   • захват по свежим данным, а не по кешу индекса; продление; чужой ключ; лишнее поле в теле любого метода — 400, комментарий
 //     юриста не меняется;
 //   • файлы: типы по расширению и содержимому, имя, размер, повтор, предел, общая очередь загрузок с вложениями обсуждения;
-//   • результат: отказ чужим ссылкам и файлам, повтор, конфликт, прежний вердикт виден до нового, прежние объекты уходят в уборку;
-//     уборка не трогает живой файл анализа;
+//   • результат: отказ чужим ссылкам и файлам с перечнем недоступных документов, повтор, конфликт, прежний вердикт виден до нового,
+//     прежние объекты уходят в уборку; уборка не трогает живой файл анализа, в том числе загруженный заново после отбора записей;
 //   • сбой, аренда, отозванное задание, удалённая заявка; ключ, выключатели, барьер записи, журнал вызовов;
 //   • настоящие ответы всех пяти методов — по схемам OpenAPI (docs/doc-review-api.v1.yaml).
 // Нужны зависимости сервера и PostgreSQL (PG_BIN или Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
@@ -47,6 +47,15 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
   const expireLease = (request) => db.sql(`UPDATE ${ANALYSES} SET lease_until = clock_timestamp() - interval '1 second' WHERE request_id = '${request}'`)
   const cleanup = () => stand.app.docReviewData && db.serverDb().then((sdb) => cleanupUploadIntents({ db: sdb, s3: stand.s3.client,
     bucket: BUCKET, finalLoad: true, now: () => Date.now() + 2 * 60 * 60 * 1000 }))
+  // Ждёт, пока какой-нибудь сеанс не встанет на блокировку базы, — или пока не завершится сам запрос (тогда ждать было нечего).
+  async function lockWaiter(request) {
+    let done = false
+    request.then(() => { done = true }, () => { done = true })
+    for (let i = 0; i < 100 && !done; i++) {
+      if (db.sql(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) !== '0') return
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
   // Очередь и уборка общие: перед тестом заданий и записей уборки нет.
   const clean = () => { db.sql(`DELETE FROM ${ANALYSES}`); db.sql('DELETE FROM osp_private.s3_upload_intents') }
 
@@ -193,15 +202,17 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
     assert.equal((await stand.putFile(job, randomUUID(), 'Большой.pdf', big)).statusCode, 201)
   })
 
-  it('не больше 20 файлов в задании; сбой хранилища — 503, объект убирает уборка', async () => {
+  it('не больше 60 файлов в задании; сбой хранилища — 503, объект убирает уборка', async () => {
     const scene = stand.scenario()
     const job = await stand.taken(scene.request)
     stand.s3.hooks.put = async () => { throw new Error('хранилище не отвечает') }
     assertError(await stand.putFile(job, randomUUID(), 'a.pdf', PDF), 503, 'OSP_UNAVAILABLE')
     assert.equal(intents().length, 1)
     stand.s3.hooks.put = null
-    for (let i = 0; i < 20; i++) assert.equal((await stand.putFile(job, randomUUID(), `Файл ${i}.pdf`, PDF)).statusCode, 201, String(i))
-    assertError(await stand.putFile(job, randomUUID(), 'Лишний.pdf', PDF), 409, 'OSP_ANALYSIS_FILE_LIMIT')
+    for (let i = 0; i < 60; i++) assert.equal((await stand.putFile(job, randomUUID(), `Файл ${i}.pdf`, PDF)).statusCode, 201, String(i))
+    const extra = await stand.putFile(job, randomUUID(), 'Лишний.pdf', PDF)
+    assertError(extra, 409, 'OSP_ANALYSIS_FILE_LIMIT')
+    assert.match(extra.json().error, /60/)
   })
 
   it('очередь загрузок общая с вложениями обсуждения: две идущие загрузки анализа — третья вложением получает 429', async () => {
@@ -236,11 +247,21 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
 
     const body = (more) => ({ verdict: 'Вердикт', fileIds: [], documentIds: [], ...more })
     const put = (payload) => stand.keyApi('PUT', `/analysis/jobs/${job}/result`, { payload })
-    for (const [payload, label] of [
-      [body({ documentIds: [foreign.source] }), 'файл другой заявки'], [body({ documentIds: [outsideFile] }), 'договор вне цепочки'],
-      [body({ documentIds: [draft] }), 'черновик обсуждения'], [body({ documentIds: [randomUUID()] }), 'нет такого файла'],
-      [body({ fileIds: [otherFile] }), 'файл чужого задания'], [body({ fileIds: [scene.source] }), 'файл портала в fileIds'],
-    ]) assertError(await put(payload), 409, 'OSP_FILE_UNAVAILABLE', label)
+    // documentIds отказа — названные в запросе ID, которых нет в документах заявки, в порядке запроса; виноваты только fileIds — пусто.
+    const unknown = randomUUID()
+    for (const [payload, missing, label] of [
+      [body({ documentIds: [foreign.source] }), [foreign.source], 'файл другой заявки'],
+      [body({ documentIds: [scene.source, outsideFile, scene.registry, unknown] }), [outsideFile, unknown], 'договор вне цепочки и нет такого файла'],
+      [body({ documentIds: [draft] }), [draft], 'черновик обсуждения'],
+      [body({ fileIds: [otherFile], documentIds: [scene.source] }), [], 'файл чужого задания'],
+      [body({ fileIds: [scene.source] }), [], 'файл портала в fileIds'],
+      [body({ fileIds: [otherFile], documentIds: [unknown] }), [unknown], 'и то и другое'],
+    ]) {
+      const res = await put(payload)
+      assertError(res, 409, 'OSP_FILE_UNAVAILABLE', label)
+      assert.deepEqual(Object.keys(res.json()), ['error', 'code', 'documentIds'], label)
+      assert.deepEqual(res.json().documentIds, missing, label)
+    }
     for (const [payload, label] of [
       [body({ documentIds: ['https://example.invalid/file.pdf'] }), 'веб-адрес'], [body({ verdict: '   ' }), 'пустой'],
       [body({ verdict: 'x'.repeat(20001) }), 'длинный'], [body({ verdict: 'нуль\u0000' }), 'нуль'], [body({ verdict: '\ud800' }), 'суррогат'],
@@ -266,6 +287,82 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
     assert.equal(repeated.statusCode, 200, repeated.body)
     assert.equal(repeated.json().created, false)
     assert.equal(stand.row(scene.request).job_id, next)
+  })
+
+  it('документ удалён, пока писался результат: отказ называет его, ничего не записано; без него результат принимается', async () => {
+    const scene = stand.scenario()
+    const job = await stand.taken(scene.request)
+    // Строка анализа заперта чужой транзакцией: служба уже прочитала корпус и ждёт внутри записи результата.
+    const other = await db.connect()
+    await other.query('BEGIN')
+    await other.query(`SELECT 1 FROM ${ANALYSES} WHERE request_id = $1 FOR UPDATE`, [scene.request])
+    const sent = stand.finish(job, { documentIds: [scene.source, scene.registry] }).then((res) => res)
+    await lockWaiter(sent)
+    await other.query('DELETE FROM public.s3_documents WHERE id = $1', [scene.source])
+    await other.query('COMMIT')
+    const res = await sent
+    assertError(res, 409, 'OSP_FILE_UNAVAILABLE')
+    assert.deepEqual(res.json().documentIds, [scene.source])
+    assert.deepEqual([stand.row(scene.request).job_state, stand.row(scene.request).verdict], ['processing', null])
+    assert.equal((await stand.finish(job, { documentIds: [scene.registry] })).statusCode, 201)
+  })
+
+  // Загрузка, оборванная после записи объекта и состарившаяся в очереди уборки: объект есть, строки файла нет.
+  async function abandoned(job, id, name) {
+    stand.hooks.afterPut = async () => { throw new Error('обрыв после записи объекта') }
+    assert.equal((await stand.putFile(job, id, name, PDF)).statusCode, 500)
+    stand.hooks.afterPut = null
+  }
+  const age = () => db.sql(`UPDATE osp_private.s3_upload_intents SET created_at = now() - interval '2 hours'`)
+  // Уборка настоящим временем; beforeDelete(key) — действие, пока хранилище ещё не удалило объект.
+  const sweep = async (beforeDelete) => cleanupUploadIntents({ db: await db.serverDb(), bucket: BUCKET, finalLoad: true,
+    s3: { send: async (command) => { await beforeDelete(command.input.Key); return stand.s3.client.send(command) } } })
+  const live = (request, job, id) => [stand.s3.objects.has(objectKey(request, job, id)),
+    db.sql(`SELECT count(*) FROM ${FILES} WHERE id = '${id}'`)]
+
+  it('уборка: загрузку повторили между отбором записей и удалением — объект и строка файла целы', async () => {
+    const scene = stand.scenario()
+    const job = await stand.taken(scene.request)
+    const [first, second, third] = [randomUUID(), randomUUID(), randomUUID()]
+    await abandoned(job, first, 'Первый.pdf')
+    await abandoned(job, second, 'Второй.pdf')
+    await abandoned(job, third, 'Третий.pdf')
+    age()
+    db.sql(`UPDATE osp_private.s3_upload_intents SET created_at = created_at - interval '1 minute' WHERE s3_key LIKE '%${first}'`)
+    // Пока удаляется первый объект: вторую загрузку повторили до конца, третью — начали, но строки файла ещё нет.
+    // Проверки — после уборки: ошибку внутри удаления она приняла бы за отказ хранилища.
+    const deleted = []
+    let repeated = null
+    const out = await sweep(async (key) => {
+      deleted.push(key)
+      if (deleted.length > 1) return
+      repeated = await stand.putFile(job, second, 'Второй.pdf', PDF)
+      await abandoned(job, third, 'Третий.pdf')
+    })
+    assert.equal(repeated?.statusCode, 201, repeated?.body)
+    assert.deepEqual(deleted, [objectKey(scene.request, job, first)], 'удаляется только брошенный объект')
+    assert.deepEqual(out, { checked: 3, removed: 1 })
+    assert.equal(stand.s3.objects.has(objectKey(scene.request, job, first)), false)
+    assert.deepEqual(live(scene.request, job, second), [true, '1'])
+    assert.equal(stand.s3.objects.has(objectKey(scene.request, job, third)), true)
+    assert.deepEqual(intents(), [objectKey(scene.request, job, third)])
+  })
+
+  it('уборка: повтор загрузки, начатый во время удаления, ждёт его и пишет объект заново', async () => {
+    const scene = stand.scenario()
+    const job = await stand.taken(scene.request)
+    const id = randomUUID()
+    await abandoned(job, id, 'Отчёт.pdf')
+    age()
+    let repeat
+    const out = await sweep(async () => {
+      repeat = stand.putFile(job, id, 'Отчёт.pdf', PDF).then((res) => res)
+      await lockWaiter(repeat)
+    })
+    assert.deepEqual(out, { checked: 1, removed: 1 })
+    assert.equal((await repeat).statusCode, 201, (await repeat).body)
+    assert.deepEqual(live(scene.request, job, id), [true, '1'])
+    assert.deepEqual(intents(), [])
   })
 
   it('прежний вердикт виден, пока не записан новый; затем прежние объекты уходят в уборку, а живой файл она не трогает', async () => {
@@ -400,10 +497,16 @@ describe('«ИИ-анализ»: методы ключа выгрузки на �
 
     const stale = await claimWith(job, { corpusHash: 'a'.repeat(64) })
     assert.deepEqual(checkSchema(components.schemas.Error, stale.json(), components), [], stale.body)
-    assert.deepEqual(Object.keys(stale.json()).sort(), Object.keys(components.schemas.Error.properties).sort())
+    assert.deepEqual(Object.keys(stale.json()).sort(), ['code', 'corpusHash', 'error'])
     const taken = await stand.claim(job, scene.request)
     fits(taken, 200, 'AnalysisClaimResult')
     fits(taken, 200, 'AnalysisClaimResult.comment', taken.json().comment, components.schemas.AnalysisClaimResult.properties.comment)
+
+    const unavailable = await stand.finish(job, { documentIds: [randomUUID()] })
+    assert.equal(unavailable.statusCode, 409, unavailable.body)
+    assert.deepEqual(checkSchema(components.schemas.Error, unavailable.json(), components), [], unavailable.body)
+    assert.deepEqual(Object.keys(unavailable.json()).sort(), ['code', 'documentIds', 'error'])
+    for (const name of ['corpusHash', 'documentIds']) assert.ok(components.schemas.Error.properties[name], `Error.${name}`)
 
     const id = randomUUID()
     const file = await stand.putFile(job, id, 'Отчёт.pdf', PDF)

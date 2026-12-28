@@ -32,6 +32,8 @@ export const COMMENT_MAX_LENGTH = 4000
 export const VERDICT_MAX_LENGTH = 20_000
 // Файлов и ссылок в одном результате — вместе не больше.
 export const MAX_RESULT_ITEMS = 20
+// Загружено в одно задание — не больше: по MAX_RESULT_ITEMS на каждый из трёх захватов (предел проверяет doc_check_ai_file_check).
+export const MAX_JOB_FILES = 60
 
 // Тексты сбоев для юриста; lease_expired пишет только сервер.
 export const FAILURE_TEXT = Object.freeze({
@@ -290,19 +292,25 @@ export function createDocCheckAi({ db, isReadOnly = () => false, getS3 = null, b
 
   async function result({ jobId, keyId, verdict, fileIds, documentIds }) {
     barrier()
+    // ID документов заявки, с которыми сверялся результат: по ним отказ называет недоступные.
+    let corpusIds = []
+    const idsOf = (fresh) => fresh.corpus.files.map((f) => f.id)
     try {
       return await write(null, async (tx) => {
         const fresh = await jobCorpus(tx, jobId)
+        corpusIds = idsOf(fresh)
         const out = await one(tx, 'doc_check_ai_result',
-          [jobId, keyId, verdict, fileIds, documentIds, fresh.corpus.files.map((f) => f.id)])
+          [jobId, keyId, verdict, fileIds, documentIds, corpusIds])
         await options.beforeCommit?.(tx)
         barrier()
         return out
       })
     } catch (err) {
-      // Файл портала удалён между чтением корпуса и записью ссылки.
-      if (String(err?.code || '') === '23503') throw new DocCheckAiError('file_unavailable')
-      throw err
+      // Файл портала удалён между чтением корпуса и записью ссылки: корпус читается заново.
+      if (String(err?.code || '') === '23503') corpusIds = idsOf(await read(null, (tx) => jobCorpus(tx, jobId)))
+      else if (!(err instanceof DocCheckAiError && err.kind === 'file_unavailable')) throw err
+      const known = new Set(corpusIds)
+      throw new DocCheckAiError('file_unavailable', { documentIds: documentIds.filter((id) => !known.has(id)) })
     }
   }
 

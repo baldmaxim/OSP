@@ -367,7 +367,7 @@ describe('«ИИ-анализ»: переходы, аренда, гонки и �
     assert.equal((await result(job, { verdict: 'a'.repeat(20000), fileIds: [mine.id] })).created, true)
   })
 
-  it('файлы: повтор тех же байтов — exists, занятый ID — file_conflict, не больше 20 в задании; запись без свежей отметки — upload_expired', async () => {
+  it('файлы: повтор тех же байтов — exists, занятый ID — file_conflict, не больше 60 в задании; запись без свежей отметки — upload_expired', async () => {
     const r = request()
     const job = await ask(r)
     await refused(upload(job), 'AI409', 'lease')
@@ -376,9 +376,11 @@ describe('«ИИ-анализ»: переходы, аренда, гонки и �
     assert.equal((await upload(job, first.id)).status, 'exists')
     await refused(upload(job, first.id, { text: 'другие байты' }), 'AI409', 'file_conflict')
     await refused(upload(job, first.id, { name: 'Другое имя.docx' }), 'AI409', 'file_conflict')
-    for (let i = 1; i < 20; i++) await upload(job)
+    for (let i = 1; i < 60; i++) await upload(job)
     await refused(upload(job), 'AI409', 'file_limit')
-    assert.equal(files(r).length, 20)
+    assert.equal(files(r).length, 60)
+    // Загружено по 20 на каждый из трёх захватов, а в результат входит по-прежнему не больше 20.
+    await refused(result(job, { fileIds: files(r).slice(0, 21) }), 'AI422', 'invalid')
 
     const r2 = request()
     const job2 = await ask(r2)

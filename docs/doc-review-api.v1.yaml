@@ -1339,7 +1339,7 @@ paths:
       description: |
         Тело запроса — байты файла (не `multipart`), от 1 байта до 25 МиБ. `fileId` — UUID клиента, новый для каждого файла. Типы: pdf,
         docx, xlsx, md, txt, png, jpg (jpeg): тип определяется по расширению имени и должен соответствовать содержимому, `Content-Type`
-        запроса сервер не использует. В задании не больше 20 файлов. Повтор с теми же байтами и именем — `200` с `created: false`.
+        запроса сервер не использует. В задание загружается не больше 60 файлов (по 20 на каждый из трёх захватов). Повтор с теми же байтами и именем — `200` с `created: false`.
         Файл виден юристу только после записи результата, в котором он назван.
       parameters:
         - name: jobId
@@ -1429,6 +1429,8 @@ paths:
         `verdict` — 1–20 000 знаков без крайних пробелов. `fileIds` — файлы, загруженные в это задание, `documentIds` — файлы документов
         заявки (её файлы и цепочка договоров); вместе не больше 20, без повторов. Новый вердикт заменяет прежний целиком. Тот же
         результат повторно — `200` с `created: false`, даже если юрист уже запросил новый анализ. Тело строгое: других полей нет.
+        Документ, названный в `documentIds`, могли удалить или заменить во время анализа: `409 OSP_FILE_UNAVAILABLE` отдаёт такие ID в
+        `documentIds` — уберите их и отправьте результат снова.
       parameters:
         - name: jobId
           in: path
@@ -2012,7 +2014,7 @@ components:
                 error: 'По этому заданию уже записан другой результат или другой исход'
                 code: OSP_ANALYSIS_CONFLICT
     AnalysisFileConflict:
-      description: "`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN` — задание бросить; `OSP_ANALYSIS_LEASE` — взять задание снова и повторить; `OSP_ANALYSIS_CONFLICT` — исход уже записан; `OSP_FILE_CONFLICT` — нужен новый ID; `OSP_ANALYSIS_FILE_LIMIT` — больше 20 файлов не принимается"
+      description: "`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN` — задание бросить; `OSP_ANALYSIS_LEASE` — взять задание снова и повторить; `OSP_ANALYSIS_CONFLICT` — исход уже записан; `OSP_FILE_CONFLICT` — нужен новый ID; `OSP_ANALYSIS_FILE_LIMIT` — больше 60 файлов в задание не принимается"
       content:
         application/json:
           schema:
@@ -2040,10 +2042,10 @@ components:
                 code: OSP_FILE_CONFLICT
             fileLimit:
               value:
-                error: 'В задание уже загружено 20 файлов'
+                error: 'В задание уже загружено 60 файлов'
                 code: OSP_ANALYSIS_FILE_LIMIT
     AnalysisResultConflict:
-      description: "Как у загрузки файла; `OSP_FILE_UNAVAILABLE` — в `fileIds` файл не из этого задания или в `documentIds` файл не из документов заявки"
+      description: "Как у загрузки файла; `OSP_FILE_UNAVAILABLE` — в `fileIds` файл не из этого задания или в `documentIds` файл не из документов заявки; в ответе ещё `documentIds` — названные ID, которых в документах заявки нет"
       content:
         application/json:
           schema:
@@ -2069,6 +2071,8 @@ components:
               value:
                 error: 'Файл недоступен: в fileIds — не из этого задания, в documentIds — не из документов заявки'
                 code: OSP_FILE_UNAVAILABLE
+                documentIds:
+                  - 2e8b5d17-64af-4c39-a1d0-9f3c7b5e2846
     AnalysisFailureConflict:
       description: "`OSP_ANALYSIS_GONE`, `OSP_ANALYSIS_TAKEN`, `OSP_ANALYSIS_LEASE`, `OSP_ANALYSIS_CONFLICT` — как у загрузки файла"
       content:
@@ -2340,6 +2344,11 @@ components:
         corpusHash:
           $ref: "#/components/schemas/CorpusHash"
           description: Только у `OSP_ANALYSIS_CORPUS_CHANGED` — нынешняя версия документов заявки
+        documentIds:
+          type: array
+          items:
+            $ref: "#/components/schemas/Uuid"
+          description: Только у `OSP_FILE_UNAVAILABLE` результата анализа — названные в запросе ID, которых нет в документах заявки (`[]`, если не подошли только `fileIds`)
     RangeError:
       type: object
       description: Тело ответа `416` — только текст, без кода
@@ -2405,7 +2414,7 @@ components:
         - { value: OSP_ANALYSIS_CORPUS_CHANGED, title: "409: corpusHash захвата не совпал с нынешним" }
         - { value: OSP_ANALYSIS_LEASE, title: "409: файл, результат или сбой без действующей аренды" }
         - { value: OSP_ANALYSIS_CONFLICT, title: "409: по заданию уже записан другой результат или другой исход" }
-        - { value: OSP_ANALYSIS_FILE_LIMIT, title: "409: в задание уже загружено 20 файлов" }
+        - { value: OSP_ANALYSIS_FILE_LIMIT, title: "409: в задание уже загружено 60 файлов" }
     Me:
       type: object
       description: Ответ `GET /me`

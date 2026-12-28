@@ -358,7 +358,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
 
   it('«ИИ-анализ»: тела строгие, поля ответов, примеры, коды и тексты отказов, словарь сбоев и пределы — как в сервере', async () => {
     const { ANALYSIS_TEXT, ANALYSIS_REFUSALS, RESULT_BODY_LIMIT } = await import(path.join(SERVER, 'src', 'routes', 'docReviewAnalysis.js'))
-    const { FAILURE_TEXT, KEY_FAILURE_CODES, MAX_RESULT_ITEMS, VERDICT_MAX_LENGTH } = await import(path.join(SERVER, 'src', 'lib', 'docCheckAi.js'))
+    const { FAILURE_TEXT, KEY_FAILURE_CODES, MAX_RESULT_ITEMS, MAX_JOB_FILES, VERDICT_MAX_LENGTH } = await import(path.join(SERVER, 'src', 'lib', 'docCheckAi.js'))
     const { TEXT } = await import(path.join(SERVER, 'src', 'lib', 'docReviewGuard.js'))
     const { READONLY_TEXT } = await import(path.join(SERVER, 'src', 'lib', 'writeBarrier.js'))
     const fields = (schema) => { assert.deepEqual(sorted(schema.required), sorted(Object.keys(schema.properties)), 'все поля обязательны'); return schema.required }
@@ -408,7 +408,16 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.match(corpusChanged.corpusHash, /^[0-9a-f]{64}$/)
     assert.deepEqual(values('AnalysisClaimConflict').slice(1), ['gone', 'taken', 'conflict'].map(refusal))
     assert.deepEqual(values('AnalysisFileConflict'), ['gone', 'taken', 'lease', 'conflict', 'file_conflict', 'file_limit'].map(refusal))
-    assert.deepEqual(values('AnalysisResultConflict'), ['gone', 'taken', 'lease', 'conflict', 'file_unavailable'].map(refusal))
+    const resultConflicts = values('AnalysisResultConflict')
+    assert.deepEqual(resultConflicts.slice(0, -1), ['gone', 'taken', 'lease', 'conflict'].map(refusal))
+    const { documentIds, ...unavailable } = resultConflicts.at(-1)
+    assert.deepEqual(unavailable, refusal('file_unavailable'))
+    assert.deepEqual(checkSchema(components.schemas.Error.properties.documentIds, documentIds, components), [], 'documentIds примера')
+    assert.equal(documentIds.length, 1)
+    assert.match(doc.paths['/analysis/jobs/{jobId}/result'].put.description, /OSP_FILE_UNAVAILABLE[^]*documentIds/)
+    assert.equal(MAX_JOB_FILES, 60)
+    assert.equal(ANALYSIS_REFUSALS.file_limit[2], 'В задание уже загружено 60 файлов')
+    assert.ok(components.schemas.ErrorCode['x-dictionary'].some((e) => e.value === 'OSP_ANALYSIS_FILE_LIMIT' && /60 файлов/.test(e.title)))
     assert.deepEqual(values('AnalysisFailureConflict'), ['gone', 'taken', 'lease', 'conflict'].map(refusal))
     assert.deepEqual(values('AnalysisNotFound'), [refusal('not_found')])
     assert.deepEqual(values('AnalysisFileType'), [refusal('media_type')])
@@ -424,7 +433,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.deepEqual([RESULT_BODY_LIMIT, MAX_RESULT_ITEMS, VERDICT_MAX_LENGTH], [256 * 1024, 20, 20_000])
     assert.match(components.responses.AnalysisTooLarge.description, /256 КиБ у результата/)
     assert.match(doc.paths['/analysis/jobs/{jobId}/result'].put.description, /1–20 000 знаков[^]*не больше 20/)
-    assert.match(doc.paths['/analysis/jobs/{jobId}/files/{fileId}'].put.description, /не больше 20 файлов/)
+    assert.match(doc.paths['/analysis/jobs/{jobId}/files/{fileId}'].put.description, /не больше 60 файлов/)
   })
 
   it('сама проверка ловит расхождение: лишнее и недостающее поле, потерянный null, чужой тип', () => {

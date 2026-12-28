@@ -592,7 +592,8 @@ BEGIN
   END IF;
   SELECT * INTO a FROM osp_private.doc_check_ai_analyses x WHERE x.request_id = v_request;
   PERFORM osp_private.doc_check_ai_gate(a, v_deleted, p_job, p_key);
-  IF (SELECT count(*) FROM osp_private.doc_check_ai_analysis_files x WHERE x.request_id = v_request AND x.job_id = p_job) >= 20 THEN
+  -- По 20 файлов на каждый из трёх захватов; в результат входит не больше 20 (doc_check_ai_result).
+  IF (SELECT count(*) FROM osp_private.doc_check_ai_analysis_files x WHERE x.request_id = v_request AND x.job_id = p_job) >= 60 THEN
     RAISE EXCEPTION USING ERRCODE = 'AI409', MESSAGE = 'file_limit';
   END IF;
   RETURN jsonb_build_object('status', 'ready', 'requestId', v_request,

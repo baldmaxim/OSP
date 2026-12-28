@@ -10,7 +10,7 @@
 // Выключатели OSP_DOC_REVIEW и OSP_DOC_CHECK_AI проверяются в guard раньше ключа. Тела — строгие: лишнее поле → 400, комментарий
 // юриста ключом не меняется. ФИО в ответах нет.
 import { z } from 'zod'
-import { createDocCheckAi, DocCheckAiError, analysisFileType, KEY_FAILURE_CODES, MAX_RESULT_ITEMS, VERDICT_MAX_LENGTH } from '../lib/docCheckAi.js'
+import { createDocCheckAi, DocCheckAiError, analysisFileType, KEY_FAILURE_CODES, MAX_JOB_FILES, MAX_RESULT_ITEMS, VERDICT_MAX_LENGTH } from '../lib/docCheckAi.js'
 import { isUuid, SCHEMA_VERSION } from '../lib/docReviewData.js'
 import { CORPUS_HASH_RE } from '../lib/docReviewCorpus.js'
 import { MAX_FILE_BYTES, fileNameOk } from '../lib/docReviewMessages.js'
@@ -71,7 +71,7 @@ export const ANALYSIS_REFUSALS = Object.freeze({
   conflict: [409, 'OSP_ANALYSIS_CONFLICT', 'По этому заданию уже записан другой результат или другой исход', 'analysis_conflict'],
   file_conflict: [409, 'OSP_FILE_CONFLICT', 'fileId занят другим файлом: для нового файла нужен новый ID', 'file_conflict'],
   file_unavailable: [409, 'OSP_FILE_UNAVAILABLE', 'Файл недоступен: в fileIds — не из этого задания, в documentIds — не из документов заявки', 'file_unavailable'],
-  file_limit: [409, 'OSP_ANALYSIS_FILE_LIMIT', `В задание уже загружено ${MAX_RESULT_ITEMS} файлов`, 'file_limit'],
+  file_limit: [409, 'OSP_ANALYSIS_FILE_LIMIT', `В задание уже загружено ${MAX_JOB_FILES} файлов`, 'file_limit'],
   media_type: [415, 'OSP_UNSUPPORTED_MEDIA_TYPE', ANALYSIS_TEXT.mediaType, 'bad_param'],
   readonly: [503, READONLY_CODE, READONLY_TEXT, 'read_only'],
   upload_expired: [503, DB_UNAVAILABLE, 'Загрузка заняла слишком много времени — повторите', null],
@@ -95,8 +95,10 @@ export function registerDocReviewAnalysis(app, { config, db, getS3, isReadOnly, 
       request.log.error({ kind: err.kind, name: String(err.cause?.name || 'Error'), code: String(err.cause?.code || '') }, 'doc-review analysis')
     }
     guard.note(request, { reason, rows: null })
-    if (err.kind !== 'corpus_changed') return sendError(reply, status, code, error, status === 503 ? RETRY_AFTER_SECONDS : null)
-    return send(reply, status, { error, code, corpusHash: err.corpusHash })
+    // Два отказа несут ещё и данные для повтора.
+    if (err.kind === 'corpus_changed') return send(reply, status, { error, code, corpusHash: err.corpusHash })
+    if (err.kind === 'file_unavailable') return send(reply, status, { error, code, documentIds: err.documentIds })
+    return sendError(reply, status, code, error, status === 503 ? RETRY_AFTER_SECONDS : null)
   }
   const stored = (work) => async (request, reply) => {
     if (!ai) return sendError(reply, 503, DB_UNAVAILABLE, DB_UNAVAILABLE_TEXT, RETRY_AFTER_SECONDS)
