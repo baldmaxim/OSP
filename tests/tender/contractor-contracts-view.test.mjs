@@ -8,6 +8,7 @@ import JSZip from 'jszip'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { markTourSeen } from './lib/tour-seen.mjs'
+import { clipped } from './lib/clipped.mjs'
 
 const launch = browserLaunchOptions()
 const WAIT = 120000
@@ -481,6 +482,7 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
       const { page, done } = await open(place, { viewport })
       await page.locator(ready).first().waitFor({ timeout: WAIT })
       assert.ok(await sideways(page) <= 0, `${place || 'реестр'}: вбок ${await sideways(page)} px`)
+      assert.deepEqual(await clipped(page, place ? '.ccn-screen *' : '.ccn-registry *'), [], place || 'реестр')
       assert.equal(await page.locator('.vor-grid').count(), 0, place)
       if (!place) assert.equal(await page.locator('.ccn-grid thead').isVisible(), false, 'заголовки таблицы на телефоне')
       await done()

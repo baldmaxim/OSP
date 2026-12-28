@@ -9,6 +9,7 @@ import JSZip from 'jszip'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { markTourSeen } from './lib/tour-seen.mjs'
+import { clipped } from './lib/clipped.mjs'
 
 const launch = browserLaunchOptions()
 const WAIT = 120000
@@ -118,10 +119,6 @@ describe('Раздел «Договоры»: материалы и заявки'
   const way = (page, name) => page.locator('.ccn-ways label', { hasText: name }).click()
   const textbox = (page, name) => page.getByRole('textbox', { name, exact: true })
   const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  // Экран договора обрезает вылезшее, и страница вбок не прокручивается: проверяются сами блоки вкладки.
-  const clipped = (page) => page.evaluate(() => [...document.querySelectorAll('.tsc-panel *')]
-    .filter((el) => el.getBoundingClientRect().right > window.innerWidth + 1 && !el.closest('.vor-scroll, .sh-registry-scroll'))
-    .map((el) => `${el.tagName} ${el.getAttribute('class') || ''}`).slice(0, 3))
 
   // Причина недоступной кнопки — видимым текстом под ней: текст «только для диктора» занимает 1 px.
   const reasonBox = (page) => page.locator('.bid-vs-wrap .kp-left').evaluate((el) => {
