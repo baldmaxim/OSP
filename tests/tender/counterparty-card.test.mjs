@@ -145,6 +145,50 @@ describe('Карточка контрагента: «Общая информац
     } finally { await close() }
   })
 
+  it('аффилированные: поиск как в реестре, связь видна с обеих сторон группы, исключить можно с любой', async () => {
+    const { page, errors, close } = await openPage(`${BASE.replace('cps=6', 'cps=12')}&cpCard=1`)
+    try {
+      const search = page.locator('input.cpg-search')
+      const option = (name) => page.locator('.cpg-search-option', { hasText: name })
+      const names = async () => (await page.locator('.cpg-affiliate-name').allInnerTexts()).sort()
+      const go = async (name) => {
+        await page.locator('.cpg-affiliate-name', { hasText: name }).click()
+        await page.locator('.cp-detail-title h3', { hasText: name }).waitFor()
+      }
+      await openCard(page, 'Подрядчик 01')
+      await page.locator('.cpg-affiliate').first().waitFor()
+      // Уже связанная — с пометкой, а не «Не найдено».
+      await search.fill('подрядчик02')
+      assert.match(await option('Подрядчик 02').innerText(), /уже в группе/)
+      assert.equal(await option('Подрядчик 02').isDisabled(), true)
+      // Много совпадений: сказано, что показаны не все.
+      await search.fill('подрядчик')
+      assert.match(await page.locator('.cpg-search-results').innerText(), /Показаны первые 8 из \d+/)
+      // Со стороны второй компании: слитно и с дефисом вместо пробела.
+      await go('Подрядчик 02')
+      assert.deepEqual(await names(), ['Подрядчик 01'])
+      for (const q of ['подрядчик05', 'ПОДРЯДЧИК - 05']) {
+        await search.fill(q)
+        await option('Подрядчик 05').waitFor()
+      }
+      await option('Подрядчик 05').click()
+      await page.locator('.cpg-affiliate', { hasText: 'Подрядчик 05' }).waitFor()
+      assert.deepEqual(await names(), ['Подрядчик 01', 'Подрядчик 05'])
+      await go('Подрядчик 05')
+      assert.deepEqual(await names(), ['Подрядчик 01', 'Подрядчик 02'])
+      await go('Подрядчик 01')
+      assert.deepEqual(await names(), ['Подрядчик 02', 'Подрядчик 05'])
+      // Исключаем связующую (02) с другой стороны: 01 и 05 остаются вместе.
+      page.on('dialog', (d) => d.accept().catch(() => {}))
+      await page.locator('.cpg-affiliate', { hasText: 'Подрядчик 02' }).locator('.cpg-icon-btn').click()
+      await page.locator('.cpg-affiliate', { hasText: 'Подрядчик 02' }).waitFor({ state: 'detached' })
+      assert.deepEqual(await names(), ['Подрядчик 05'])
+      await go('Подрядчик 05')
+      assert.deepEqual(await names(), ['Подрядчик 01'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('объект → договоры → ДС: только объекты контрагента, свои договоры и как вторая сторона, чужих нет', async () => {
     const { page, errors, close } = await openPage(`${BASE}&cpCard=1`)
     try {

@@ -48,6 +48,10 @@ import { amendmentLabel, amendmentsOf, autoContractFor, contractChoicesFor, cont
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
 import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
 import { counterpartyHeads, HEAD_POSITION_FILTER } from '../utils/counterpartyHead'
+import { counterpartyLabeler } from '../utils/counterpartyIdentity'
+import { counterpartyFits, formerNameFor } from '../utils/counterpartyFormerNames'
+import { formerText, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
+import { useFormerNames } from '../hooks/useFormerNames'
 import { DC_SCROLL_KEY, groupDocsByRequest, readDcView, sessionStore, writeDcView } from '../utils/dcRequestView'
 import { DC_NOTE_MAX, hasNoteColumn, mergeNote } from '../utils/dcRequestNotes'
 import DcRequestNote, { DcRequestNoteBlock } from '../components/DcRequestNote'
@@ -107,11 +111,12 @@ const EMPTY_FORM = {
 const CP_SEARCH_LIMIT = 50
 
 // Вторая строка пункта в выборе контрагента: ИНН слева, руководитель справа — тем же серым (одноимённые «ООО Мастер»).
-function CpSearchMeta({ inn, head }) {
-  if (!inn && !head) return null
+function CpSearchMeta({ inn, head, former }) {
+  if (!inn && !head && !former) return null
   return (
     <div className="cp-search-inn cp-search-meta">
       {inn && <span>ИНН: {inn}</span>}
+      {former && <span className="cp-search-head" title={`Прежнее название: ${former}`}>ранее {former}</span>}
       {head && <span className="cp-search-head" title={`${head.label}: ${head.name}`}>{head.label}: {head.name}</span>}
     </div>
   )
@@ -1035,7 +1040,7 @@ function DcRequestsPage() {
           .select(`
             *,
             objects(id, name),
-            counterparties(id, name),
+            counterparties(id, name, inn),
             responsible:contacts!responsible_contact_id(id, full_name),
             dc_request_tasks(id, task_text, response_text, is_completed, order_number, created_at, created_by_name, responded_by_name, responded_at)
           `)
@@ -1294,6 +1299,7 @@ function DcRequestsPage() {
 
   // Поиск контрагента: сначала совпадения С НАЧАЛА названия/ИНН, потом любые вхождения —
   // при 1000+ контрагентах это выводит нужного наверх (набрал «форт» → «Фортекс» первым).
+  const formerNames = useFormerNames(counterparties.length > 0)
   const cpMatches = useMemo(() => {
     const q = cpSearch.trim().toLowerCase()
     if (!q) return counterparties
@@ -1303,12 +1309,13 @@ function DcRequestsPage() {
       const name = (cp.name || '').toLowerCase()
       const inn = (cp.inn || '').toLowerCase()
       if (name.startsWith(q) || inn.startsWith(q)) starts.push(cp)
-      else if (name.includes(q) || inn.includes(q)) contains.push(cp)
+      else if (name.includes(q) || counterpartyFits(cp, q, formerNames)) contains.push(cp)
     }
     return [...starts, ...contains]
-  }, [counterparties, cpSearch])
+  }, [counterparties, cpSearch, formerNames])
 
   const cpVisible = cpMatches.slice(0, CP_SEARCH_LIMIT)
+  const chosenCp = formData.counterparty_id ? counterparties.find(cp => cp.id === formData.counterparty_id) : null
 
   // При изменении запроса подсветку возвращаем на первый пункт.
   useEffect(() => { setCpHighlight(0) }, [cpSearch])
@@ -2255,6 +2262,9 @@ function DcRequestsPage() {
         matchesRequestNo(r, q) ||
         (r.objects?.name || '').toLowerCase().includes(q) ||
         (r.counterparties?.name || '').toLowerCase().includes(q) ||
+        formerNameFor(formerNames, r.counterparty_id, q) != null ||
+        // ИНН — от 5 цифр: короткое число — это «№» заявки или ДС.
+        (/^\d{5,}$/.test(q) && (r.counterparties?.inn || '').includes(q)) ||
         (r.ds_number || '').toLowerCase().includes(q) ||
         (contractsById.get(r.contract_id)?.contract_number || '').toLowerCase().includes(q) ||
         (r.works_description || '').toLowerCase().includes(q) ||
@@ -2296,15 +2306,19 @@ function DcRequestsPage() {
 
 
   // task 371: фильтр по контрагентам — только те, что реально фигурируют в заявках.
-  const counterpartyFilterOptions = (() => {
+  // Одноимённые («ООО Мастер» с разными ИНН) — с ИНН рядом, и в списке, и в строках заявок.
+  const requestCounterparties = useMemo(() => {
     const byId = new Map()
-    for (const r of requests) {
-      if (r.counterparties?.id && !byId.has(r.counterparties.id)) {
-        byId.set(r.counterparties.id, r.counterparties)
-      }
-    }
-    return [...byId.values()].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ru'))
-  })()
+    for (const r of requests) if (r.counterparties?.id && !byId.has(r.counterparties.id)) byId.set(r.counterparties.id, r.counterparties)
+    return [...byId.values()]
+  }, [requests])
+  const cpLabel = useMemo(
+    () => counterpartyLabeler([...counterparties, ...requestCounterparties]),
+    [counterparties, requestCounterparties],
+  )
+  const counterpartyFilterOptions = useMemo(() => requestCounterparties
+    .map(cp => ({ value: cp.id, inn: cp.inn || '', label: cpLabel(cp), former: formerText(formerNames, cp.id) }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'ru')), [requestCounterparties, cpLabel, formerNames])
 
   // task 370: выгрузка текущей выборки (с учётом вкладки/фильтров/поиска) в Excel.
   const handleExportExcel = () => {
@@ -2320,7 +2334,7 @@ function DcRequestsPage() {
       return {
         '№': req.requestNo,
         'Объект': req.objects?.name || '',
-        'Контрагент': req.counterparties?.name || '',
+        'Контрагент': req.counterparties?.name ? cpLabel(req.counterparties) : '',
         'Материал': MATERIAL_LABEL[req.material_type] || '',
         'Тип ДС': DS_TYPE_LABEL[req.ds_type] || '',
         ...(linkEnabled ? { 'Договор': req.contract_id ? contractLabel(contractsById.get(req.contract_id)) || 'не найден' : '' } : {}),
@@ -2404,7 +2418,7 @@ function DcRequestsPage() {
     const docSheetRows = docRows.map(({ req, section, doc }) => ({
       '№ заявки': req.requestNo,
       'Объект': req.objects?.name || '',
-      'Контрагент': req.counterparties?.name || '',
+      'Контрагент': req.counterparties?.name ? cpLabel(req.counterparties) : '',
       '№ ДС': req.ds_number || '',
       'Раздел': section.label,
       'Описание': doc.notes || '',
@@ -2636,7 +2650,7 @@ function DcRequestsPage() {
             </div>
           </td>
           <td>
-            {req.counterparties?.name || <span className="muted-dash">—</span>}
+            {req.counterparties?.name ? cpLabel(req.counterparties) : <span className="muted-dash">—</span>}
             {/* «Материал» и «Тип ДС» — в окне заявки (03.12.2026: в таблице не нужны). */}
           </td>
           {linkEnabled ? (
@@ -3158,7 +3172,8 @@ function DcRequestsPage() {
             icon={<IconHardHat size={15} />}
             value={filterCounterpartyIds}
             onChange={setFilterCounterpartyIds}
-            options={counterpartyFilterOptions.map(cp => ({ value: cp.id, label: cp.name }))}
+            options={counterpartyFilterOptions}
+            matchOption={matchCounterpartyOption}
             disabled={counterpartyFilterOptions.length === 0}
           />
         </div>
@@ -3230,7 +3245,7 @@ function DcRequestsPage() {
                   <div className="mcard-rows">
                     <div className="mcard-row">
                       <span className="mcard-label">Контрагент</span>
-                      <span className="mcard-value">{req.counterparties?.name || '—'}</span>
+                      <span className="mcard-value">{req.counterparties?.name ? cpLabel(req.counterparties) : '—'}</span>
                     </div>
                     {linkEnabled && (
                       <div className="mcard-row">
@@ -3550,7 +3565,7 @@ function DcRequestsPage() {
                                 onMouseDown={() => handleSelectCp(cp)}
                               >
                                 <div className="cp-search-name">{cp.name}</div>
-                                <CpSearchMeta inn={cp.inn} head={cpHeads.get(cp.id)} />
+                                <CpSearchMeta inn={cp.inn} head={cpHeads.get(cp.id)} former={formerNameFor(formerNames, cp.id, cpSearch)} />
                               </button>
                             ))}
                             <div className="cp-search-hint">
@@ -3563,6 +3578,10 @@ function DcRequestsPage() {
                       </div>
                     )}
                   </div>
+                  {/* Выбрана одна из одноимённых компаний — какая именно, видно и после закрытия списка. */}
+                  {chosenCp && cpLabel(chosenCp) !== chosenCp.name && (
+                    <CpSearchMeta inn={chosenCp.inn || 'не указан'} head={cpHeads.get(chosenCp.id)} />
+                  )}
                 </div>
 
                 {/* task 370: тип материала по ДС */}
@@ -3790,7 +3809,7 @@ function DcRequestsPage() {
                     {`Заявка № ${req.requestNo} · `}
                     {req.ds_number ? `№ ДС ${req.ds_number}` : 'без № ДС'}
                     {req.objects?.name ? ` · ${req.objects.name}` : ''}
-                    {req.counterparties?.name ? ` · ${req.counterparties.name}` : ''}
+                    {req.counterparties?.name ? ` · ${cpLabel(req.counterparties)}` : ''}
                   </p>
                 </div>
                 <button

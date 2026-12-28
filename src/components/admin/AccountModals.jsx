@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { db } from '../../api'
 import { useRole } from '../../contexts/RoleContext'
+import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 
 // Свой вход (tender.su10.ru): писем портал не отправляет, поэтому учётки заводит администратор — почта, ФИО,
 // роль (для подрядчика — организация). Сервер создаёт учётку уже подтверждённой и одобренной и выдаёт
@@ -27,8 +28,10 @@ export function AddUserDrawer({ roleOptions, onClose, onCreated }) {
     if (!contractor || query.trim().length < 2) { setFound([]); return undefined }
     let cancelled = false
     const t = setTimeout(async () => {
-      const { data } = await db.from('counterparties').select('id, name').ilike('name', `%${query.trim()}%`).order('name').limit(20)
-      if (!cancelled) setFound(data || [])
+      const { data } = await db.from('counterparties').select('id, name, inn').is('deleted_at', null).ilike('name', `%${query.trim()}%`).order('name').limit(20)
+      // Одноимённые — с ИНН: логин, привязанный не к той компании, открыл бы чужой кабинет.
+      const labelOf = counterpartyLabeler(data)
+      if (!cancelled) setFound((data || []).map((c) => ({ ...c, name: labelOf(c) })))
     }, 250)
     return () => { cancelled = true; clearTimeout(t) }
   }, [contractor, query])

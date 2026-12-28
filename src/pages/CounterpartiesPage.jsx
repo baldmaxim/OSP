@@ -22,10 +22,17 @@ import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, INACTIVE_MISSING_TEXT, cpStatusFro
 const SELF_REGISTERED_HINT = 'Компанию завели по заявке с сайта: ИНН проверен только по контрольной сумме. Цены попадут в реестр расценок, только если сделать её участником тендера.'
 import { docTitle } from '../utils/counterpartyDocs'
 import { formatBytes } from '../utils/docCheckHelpers'
+<<<<<<< HEAD
 import { counterpartySearchIndex, exactCounterparties, searchCounterparties } from '../utils/counterpartySearch'
+=======
+import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
+import { cleanInn, cleanName, importTwin, twinProblem } from '../utils/counterpartyIdentity'
+import { newInnProblem } from '../utils/counterpartyNewInn'
+>>>>>>> 865a8d76 (Обязательный ИНН в /general/counterparties)
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
 import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocusImportApplied } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
+import { linksText, loadCounterpartyLinks } from '../services/counterpartyLinks'
 import {
   compareByNumber, counterpartyFacets, counterpartyNumbers, counterpartyTab, filterCounterparties, isMissingFocusList,
   isMissingSiteAccounts, activeNumberSort, nextNumberSort, shownNumberSort, sortByNumber,
@@ -77,7 +84,7 @@ const IMPORT_COLUMNS = [
   { name: 'Наименование организации', required: true, example: 'ООО «Стройком»' },
   { name: 'Категория работ', example: 'Основное строительство, Гарантийный отдел' },
   { name: 'Вид работ', example: 'Строительно-монтажные работы' },
-  { name: 'ИНН', example: '7728123456' },
+  { name: 'ИНН', required: true, example: '7728123456' },
   { name: 'КПП', example: '772801001' },
   { name: 'Юридический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
   { name: 'Фактический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
@@ -272,6 +279,7 @@ function CounterpartiesPage() {
   // Файл реквизитов, выбранный в окне импорта: до «Импортировать» его видно и можно убрать, в базу ничего не пишется.
   const [requisitesFile, setRequisitesFile] = useState(null)
   const importButtonRef = useRef(null)
+  const innInputRef = useRef(null)
   const [editingCounterparty, setEditingCounterparty] = useState(null)
   const [selectedCounterparty, setSelectedCounterparty] = useState(null)
   const [editingContact, setEditingContact] = useState(null)
@@ -735,26 +743,18 @@ function CounterpartiesPage() {
     // форма осталась бы заблокированной навсегда.
     if (cpSavingRef.current) return
 
-    // Дубль по названию ловим до вставки: UNIQUE на counterparties.name нет, а
-    // на медленной сети инженер успевает нажать «Добавить» дважды — так в реестре
-    // и появлялись две одинаковые компании.
-    if (!editingCounterparty) {
-      const typedName = (counterpartyFormData.name || '').trim()
-      const sameName = counterparties.find(
-        cp => (cp.name || '').trim().toLowerCase() === typedName.toLowerCase()
-      )
-      if (sameName) {
-        alert(`Контрагент «${sameName.name}» уже есть в реестре${sameName.inn ? ` (ИНН ${sameName.inn})` : ''}. Повторно добавлять не нужно.`)
-        return
-      }
-      const typedInn = (counterpartyFormData.inn || '').trim()
-      if (typedInn) {
-        const sameInn = counterparties.find(cp => (cp.inn || '').trim() === typedInn)
-        if (sameInn && !window.confirm(
-          `ИНН ${typedInn} уже указан у контрагента «${sameInn.name}». Всё равно добавить новую запись?`
-        )) return
-      }
+    // Дубль ловим до записи: UNIQUE на названии и ИНН нет, а на медленной сети инженер успевает нажать «Добавить» дважды.
+    // Одноимённую компанию с другим ИНН завести можно — по вопросу (правила — utils/counterpartyIdentity.js).
+    const typed = { name: cleanName(counterpartyFormData.name), inn: cleanInn(counterpartyFormData.inn) }
+    const problem = twinProblem(counterparties, typed, editingCounterparty)
+    if (problem?.block) { alert(problem.block); return }
+    const badInn = editingCounterparty ? null : newInnProblem(typed.inn)
+    if (badInn) {
+      alert(`Контрагента нельзя добавить: ${badInn}.`)
+      innInputRef.current?.focus()
+      return
     }
+    if (problem?.ask && !window.confirm(problem.ask)) return
 
     cpSavingRef.current = true
     setCpSaving(true)
@@ -764,6 +764,7 @@ function CounterpartiesPage() {
       // Объединяем виды работ в строку
       const dataToSave = {
         ...counterpartyFormData,
+        ...typed,
         work_type: workTypes.join(', ')
       }
 
@@ -1007,7 +1008,12 @@ function CounterpartiesPage() {
 
   // task 197: soft delete — переносит в «Удалённые»
   const handleDeleteCounterparty = async (id, name) => {
-    if (window.confirm(`Перенести контрагента «${name}» в «Удалённые»? Его можно будет восстановить.`)) {
+    // Со связями — предупреждаем: договоры и заявки останутся за удалённой карточкой (services/counterpartyLinks.js).
+    const linked = await loadCounterpartyLinks(id).then(
+      (links) => (links.length ? `\n\nС карточкой связаны:\n${linksText(links)}\nВсё это останется за удалённой карточкой. Если это дубль, сначала выберите в этих документах правильного контрагента.` : ''),
+      () => '\n\nНе удалось проверить, есть ли у карточки договоры, заявки и тендеры.',
+    )
+    if (window.confirm(`Перенести контрагента «${name}» в «Удалённые»? Его можно будет восстановить.${linked}`)) {
       try {
         const { error } = await db
           .from('counterparties')
@@ -1052,8 +1058,13 @@ function CounterpartiesPage() {
       alert('Безвозвратное удаление доступно только администратору.')
       return
     }
-    if (!window.confirm(`Безвозвратно удалить контрагента «${name}»? Это действие нельзя отменить.`)) return
     try {
+      const links = await loadCounterpartyLinks(id, { withDeleted: true })
+      if (links.length > 0) {
+        alert(`Контрагента «${name}» нельзя удалить безвозвратно, с карточкой связаны:\n${linksText(links)}\n\nДоговоры и заявки остались бы без контрагента, а КП удалились бы. Сначала выберите в этих документах другого контрагента.`)
+        return
+      }
+      if (!window.confirm(`Безвозвратно удалить контрагента «${name}»? Это действие нельзя отменить.`)) return
       const { error } = await db.from('counterparties').delete().eq('id', id)
       if (error) throw error
       fetchCounterparties()
@@ -1376,8 +1387,8 @@ function CounterpartiesPage() {
           return
         }
 
-        const counterpartyName = String(row['Наименование организации']).trim()
-        const counterpartyInn = row['ИНН'] ? String(row['ИНН']).trim() : ''
+        const counterpartyName = cleanName(row['Наименование организации'])
+        const counterpartyInn = cleanInn(row['ИНН'])
         const counterpartyKey = `${counterpartyName}_${counterpartyInn}`
 
         if (!counterpartiesMap.has(counterpartyKey)) {
@@ -1420,8 +1431,24 @@ function CounterpartiesPage() {
       const successList = []
       const failList = [...errors]
       let contactsInserted = 0
+      // Уже заведённых не повторяем: сверка — со свежим реестром и со строками этого же файла.
+      const known = await fetchAllRowsParallel((from, to, withCount) => db
+        .from('counterparties')
+        .select('id, name, inn, deleted_at', withCount ? { count: 'exact' } : undefined)
+        .order('id', { ascending: true })
+        .range(from, to))
 
       for (const { contacts, ...cpData } of counterpartiesToInsert) {
+        const twin = importTwin(known, cpData)
+        if (twin) {
+          failList.push(`${cpData.name}: пропущен — ${twin.reason}`)
+          continue
+        }
+        const badInn = newInnProblem(cpData.inn)
+        if (badInn) {
+          failList.push(`${cpData.name}: пропущен — ${badInn}`)
+          continue
+        }
         try {
           const { data: inserted, error: cpError } = await db
             .from('counterparties')
@@ -1429,6 +1456,7 @@ function CounterpartiesPage() {
             .select('id, name')
           if (cpError) throw cpError
           successList.push(inserted[0].name)
+          known.push({ ...inserted[0], inn: cpData.inn, deleted_at: null })
 
           if (contacts.length > 0) {
             const { error: contactsErr } = await db
@@ -2455,6 +2483,7 @@ function CounterpartiesPage() {
                 <CounterpartyGeneralTab
                   counterparty={detailCpLive}
                   counterparties={counterparties}
+                  searchIndexById={searchIndexById}
                   canEdit={canEditCp}
                   isAdmin={isAdmin}
                   canViewContracts={canView('contracts')}
@@ -2779,18 +2808,22 @@ function CounterpartiesPage() {
                 </div>
 
                 <div className="form-group">
-                  <label>ИНН</label>
+                  <label htmlFor="cp-form-inn">{editingCounterparty ? 'ИНН' : 'ИНН *'}</label>
                   <input
+                    id="cp-form-inn"
+                    ref={innInputRef}
+                    name="inn"
                     type="text"
+                    aria-required={!editingCounterparty}
                     value={counterpartyFormData.inn}
                     onChange={(e) =>
                       setCounterpartyFormData({
                         ...counterpartyFormData,
-                        inn: e.target.value,
+                        // Не maxLength: он обрезал бы вставленный ИНН с пробелами до очистки.
+                        inn: cleanInn(e.target.value).slice(0, 12),
                       })
                     }
                     placeholder="1234567890"
-                    maxLength="12"
                   />
                 </div>
 
@@ -2875,8 +2908,10 @@ function CounterpartiesPage() {
                 </div>
 
                 <div className="form-group full-width">
-                  <label>Примечание</label>
+                  <label htmlFor="cp-form-notes">Примечание</label>
                   <textarea
+                    id="cp-form-notes"
+                    name="notes"
                     value={counterpartyFormData.notes}
                     onChange={(e) =>
                       setCounterpartyFormData({
@@ -2884,9 +2919,17 @@ function CounterpartiesPage() {
                         notes: e.target.value,
                       })
                     }
-                    placeholder="Дополнительная информация о контрагенте"
+                    placeholder={editingCounterparty
+                      ? 'Дополнительная информация о контрагенте'
+                      : 'Например: посоветовал другой подрядчик, делает фасады, работает по Москве'}
+                    aria-describedby={editingCounterparty ? undefined : 'cp-form-notes-hint'}
                     rows="3"
                   />
+                  {!editingCounterparty && (
+                    <div id="cp-form-notes-hint" className="cp-notes-hint">
+                      По желанию: коротко напишите, откуда взялся подрядчик и чем занимается.
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -3323,7 +3366,7 @@ function CounterpartiesPage() {
                   <li style={{ marginBottom: '0.25rem' }}>Первая строка файла должна содержать заголовки столбцов</li>
                   <li style={{ marginBottom: '0.25rem' }}>Чтобы добавить несколько контактов для одного контрагента, укажите контрагента в нескольких строках с одинаковым названием и ИНН</li>
                   <li style={{ marginBottom: '0.25rem' }}>Контрагенты группируются по названию и ИНН (дубли не создаются)</li>
-                  <li>Пустые ячейки допускаются (кроме «Наименование организации»)</li>
+                  <li>Пустые ячейки допускаются (кроме «Наименование организации» и «ИНН»)</li>
                 </ul>
               </div>
 

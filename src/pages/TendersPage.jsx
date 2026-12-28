@@ -103,6 +103,8 @@ import { diffWords } from '../utils/textDiff'
 import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../utils/supabaseError'
 import { useIsPhone } from '../hooks/useMediaQuery'
 import useBodyClass from '../hooks/useBodyClass'
+import { counterpartyFits } from '../utils/counterpartyFormerNames'
+import { useFormerNames } from '../hooks/useFormerNames'
 import ClampText from '../components/ClampText'
 import { TenderDescContent } from '../components/tender-registry'
 import PersonName from '../components/PersonName'
@@ -286,6 +288,7 @@ function TendersRegistry({ tenderType = 'main', allowed }) {
   const restartOnCreateUi = restartLinkUi && canEditTenders && newDeptDraft === 'construction' && tenders.some(hasRestartLink)
   const [objects, setObjects] = useState([])
   const [counterparties, setCounterparties] = useState([])
+  const formerNames = useFormerNames(counterparties.length > 0)
   const [responsibleContacts, setResponsibleContacts] = useState([])
   // task 393: документы «ВОРы и РД» (S3, категория 'vor')
   const [vorDocsModalTenderId, setVorDocsModalTenderId] = useState(null)
@@ -5978,9 +5981,8 @@ ${ATTACHMENT_BLOCK}
           if (counterpartySearchQuery.trim()) {
             const query = counterpartySearchQuery.toLowerCase()
             return (
-              (cp.name && cp.name.toLowerCase().includes(query)) ||
-              (cp.work_type && cp.work_type.toLowerCase().includes(query)) ||
-              (cp.inn && cp.inn.toLowerCase().includes(query))
+              counterpartyFits(cp, query, formerNames) ||
+              (cp.work_type && cp.work_type.toLowerCase().includes(query))
             )
           }
 

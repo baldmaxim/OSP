@@ -82,6 +82,9 @@ function splitForms(tokens) {
   return { words, forms }
 }
 
+// Название без формы организации одним ключом: «ООО «Ромашка»», «Ромашка» и «АО РОМАШКА» → «ромашка». Из одной формы — пусто.
+export const nameCore = (value) => splitForms(wordKeys(value, true)).words.join('')
+
 // Клавиши: латинская раскладка ↔ русская (ЙЦУКЕН).
 const EN_KEYS = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
 const RU_KEYS = 'йцукенгшщзхъфывапролджэячсмитьбюё'

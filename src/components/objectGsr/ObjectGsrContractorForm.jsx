@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import FilterDropdown from '../FilterDropdown'
 import { fetchPickerCounterparties } from '../../services/counterpartyPicker'
+import { useFormerNames } from '../../hooks/useFormerNames'
 import { counterpartyNumbers } from '../../utils/counterpartyFilters'
 import { counterpartyOptionMeta, counterpartyPickerOptions, filterCounterpartyOptions, isPickableCounterparty } from '../../utils/counterpartyPicker'
 import { createGsrContractor, loadGsrTenderPickers, updateGsrContractor } from '../../services/objectGsr'
@@ -59,16 +60,17 @@ export default function ObjectGsrContractorForm({ objectId, node, k = null, draf
     return list
   }, [pickers, form.tenderId, form.tenderLabel])
 
+  const formerNames = useFormerNames(!!cps)
   const cpOptions = useMemo(() => {
     const all = cps || []
-    const opts = counterpartyPickerOptions(all.filter(isPickableCounterparty), counterpartyNumbers(all))
+    const opts = counterpartyPickerOptions(all.filter(isPickableCounterparty), counterpartyNumbers(all), formerNames)
     // Выбранный (или победитель тендера) не из «Активных» реестра — всё равно показать его название.
     if (form.cpId && !opts.some((o) => o.value === form.cpId)) {
       const name = all.find((c) => c.id === form.cpId)?.name || pickers?.winnerNames?.get(form.cpId) || k?.name || 'Контрагент'
       opts.unshift({ value: form.cpId, label: name, inn: '', no: null, text: '' })
     }
     return opts
-  }, [cps, form.cpId, pickers, k])
+  }, [cps, form.cpId, pickers, k, formerNames])
 
   const winnersOf = (tenderId) => (pickers?.winners || []).filter((w) => w.tender_id === tenderId && w.counterparty_id)
 
@@ -96,7 +98,8 @@ export default function ObjectGsrContractorForm({ objectId, node, k = null, draf
     if (invalid || busy) return
     setBusy(true)
     setError('')
-    const cpName = form.cpId ? (cpOptions.find((o) => o.value === form.cpId)?.label || null) : (form.cpName.trim() || null)
+    const cpOption = cpOptions.find((o) => o.value === form.cpId)
+    const cpName = form.cpId ? (cpOption?.name || cpOption?.label || null) : (form.cpName.trim() || null)
     const fields = {
       counterparty_id: form.cpId || null,
       counterparty_name: cpName,

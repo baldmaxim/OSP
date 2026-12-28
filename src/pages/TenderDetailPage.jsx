@@ -16,6 +16,8 @@ import { describeSupabaseError, isAuthError, SESSION_EXPIRED_MESSAGE } from '../
 import { STAFF_TABS, toTenderView, tabSummaries, phaseSummaryText, docSectionCounts, isWorksTender } from '../utils/tenderScreenModel'
 import { useRole } from '../contexts/RoleContext'
 import useBodyClass from '../hooks/useBodyClass'
+import { counterpartyFits } from '../utils/counterpartyFormerNames'
+import { useFormerNames } from '../hooks/useFormerNames'
 import '../components/ParticipantsTable.css'
 import VorDocsModal from '../components/VorDocsModal'
 import { useContractTemplateFile } from '../hooks/useContractTemplateFile'
@@ -1433,6 +1435,7 @@ function TenderDetailPage() {
   )].sort((a, b) => a.localeCompare(b, 'ru')), [availableCounterparties])
 
   // task 415: фильтрация по категории ОС/ОГ убрана — только поиск + вид работ.
+  const formerNames = useFormerNames(availableCounterparties.length > 0)
   const filteredAvailableCounterparties = useMemo(() => availableCounterparties.filter(cp => {
     if (participantWorkTypeFilter) {
       const types = (cp.work_type || '').split(',').map(wt => wt.trim())
@@ -1441,11 +1444,10 @@ function TenderDetailPage() {
     if (!participantSearchQuery.trim()) return true
     const query = participantSearchQuery.toLowerCase().trim()
     return (
-      (cp.name && cp.name.toLowerCase().includes(query)) ||
-      (cp.inn && cp.inn.toLowerCase().includes(query)) ||
+      counterpartyFits(cp, query, formerNames) ||
       (cp.work_type && cp.work_type.toLowerCase().includes(query))
     )
-  }), [availableCounterparties, participantWorkTypeFilter, participantSearchQuery])
+  }), [availableCounterparties, participantWorkTypeFilter, participantSearchQuery, formerNames])
 
   // Уже приглашённые в тендер: их показываем в списке с пометкой, но выбрать нельзя.
   const participantAddedIds = useMemo(

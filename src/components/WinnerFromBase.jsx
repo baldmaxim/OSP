@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { useRole } from '../contexts/RoleContext'
 import { createWinnerCounterparty, fetchWinnerCandidates } from '../services/tenderConceptAgreement'
 import { CP_STATUS_ACTIVE, CP_STATUS_BLACKLIST, cpStatusLabel } from '../utils/counterpartyStatus'
-import { counterpartySearchIndex, searchCounterparties, searchKey } from '../utils/counterpartySearch'
+import { counterpartySearchIndex, searchCounterparties } from '../utils/counterpartySearch'
+import { cleanInn, cleanName, twinProblem } from '../utils/counterpartyIdentity'
 import { innProblem } from '../utils/tenderConceptAgreement'
 import { IconTrash } from './icons/ActionIcons'
 import './ConceptAgreementStep.css'
@@ -56,21 +57,20 @@ export default function WinnerFromBase({ selected, participantIds, tenderLabel, 
   }
 
   const submitForm = async () => {
-    const name = form.name.trim()
-    const inn = form.inn.trim()
+    const name = cleanName(form.name)
+    const inn = cleanInn(form.inn)
     if (!name) { setFormError('Укажите название контрагента'); return }
     const badInn = innProblem(inn)
     if (badInn) { setFormError(badInn); return }
     if (!list) { setFormError('База контрагентов ещё загружается'); return }
-    // Дубль ловим до записи: UNIQUE на названии нет. Один ИНН бывает и у разных записей (филиалы) — как в реестре контрагентов, по вопросу.
-    const sameName = list.find((cp) => searchKey(cp.name) === searchKey(name))
-    if (sameName) {
-      setFormError(`«${sameName.name}» уже есть в базе: выберите его из списка`)
-      setQuery(sameName.name)
+    // Дубль ловим до записи — как в реестре контрагентов: та же компания — из списка, одноимённая с другим ИНН — по вопросу.
+    const problem = twinProblem(list, { name, inn })
+    if (problem?.block) {
+      setFormError(`«${problem.twin.name}» уже есть в базе: выберите его из списка. Если это другая компания с таким же названием, укажите её ИНН`)
+      setQuery(problem.twin.name)
       return
     }
-    const sameInn = inn && list.find((cp) => (cp.inn || '').trim() === inn)
-    if (sameInn && !window.confirm(`ИНН ${inn} уже указан у контрагента «${sameInn.name}». Всё равно добавить новую запись?`)) return
+    if (problem?.ask && !window.confirm(problem.ask)) return
 
     setSaving(true)
     setFormError('')

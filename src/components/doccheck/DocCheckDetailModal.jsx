@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { db, signal } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
+import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 import FilterDropdown from '../FilterDropdown'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
@@ -87,6 +88,8 @@ const EVENT_LABEL = {
   contract_created: 'Внесена в реестр',
   // Не внесена: дубль, нет договора для ДС, отказ базы — причину пишет база (20270228).
   registry_skipped: 'Не внесена в реестр',
+  // Контрагента заявки сменили, а документ реестра остался с прежним — причину пишет база (20270419).
+  registry_party_kept: 'Контрагент в реестре не сменился',
 }
 const FILE_EVENTS = new Set(['file_attached', 'file_removed', 'file_renamed', 'file_moved', 'file_replaced'])
 
@@ -268,13 +271,17 @@ export default function DocCheckDetailModal({
     return () => { cancelled = true }
   }, [tab, request.id, refreshKey])
 
+  // Одноимённые компании — с ИНН.
+  const cpLabel = useMemo(() => counterpartyLabeler(counterparties), [counterparties])
   // Контрагентов — тысячи: собираем только для вкладки истории, и один раз.
   const ctx = useMemo(() => (tab !== 'history' ? null : {
     employees,
     objects: new Map(objects.map(o => [o.id, o.name])),
-    counterparties: new Map(counterparties.map(c => [c.id, c.name])),
+    counterparties: new Map(counterparties.map(c => [c.id, cpLabel(c)])),
     tenders: tendersById,
-  }), [tab, employees, objects, counterparties, tendersById])
+  }), [tab, employees, objects, counterparties, tendersById, cpLabel])
+  const cp = counterparties.find(c => c.id === request.counterparty_id)
+  const counterpartyName = cp ? cpLabel(cp) : (request.counterparties?.name || '—')
   const due = dueState(request)
   const shownIds = shownAssigneeIds(request, employees)
   const people = shownIds.map(id => ({ key: id, name: employeeName(employees, id), tone: avatarTone(id) }))
@@ -346,7 +353,7 @@ export default function DocCheckDetailModal({
                   <Box title="Документы" className="dc-docs">
                     <dl className="dc-kv">
                       <Row label="Объект">{request.objects?.name || '—'}</Row>
-                      <Row label="Контрагент">{request.counterparties?.name || '—'}</Row>
+                      <Row label="Контрагент">{counterpartyName}</Row>
                       {/* Тендер «Заключения ДП» (20270221, необязательно): ссылка на карточку — у кого есть раздел «Тендеры». */}
                       {hasTenderField && request.doc_type === DP_CONCLUSION && (
                         <Row label="Тендер">

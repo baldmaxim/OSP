@@ -18,6 +18,7 @@ import { fetchAllRows } from '../utils/fetchAllRows'
 import { counterpartyNumbers } from '../utils/counterpartyFilters'
 import { counterpartyPickerOptions, filterCounterpartyOptions, isPickableCounterparty } from '../utils/counterpartyPicker'
 import { fetchPickerCounterparties } from '../services/counterpartyPicker'
+import { useFormerNames } from '../hooks/useFormerNames'
 import { chunkList } from '../utils/inChunks'
 import { employeeName, employeesById, fetchEmployees } from '../services/employees'
 import { fetchCardCounts as readCardCounts, fetchDeletions, fetchTalkReads, prefetchCard, saveTalkRead } from '../services/docCheckCard'
@@ -654,10 +655,11 @@ export default function DocCheckRequestsPage() {
     .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'ru')), [objects, objectCounts])
   // Контрагенты — весь реестр (номера без колонки считаются по нему), выбрать — только из «Активных» реестра контрагентов.
   // Поиск — по названию, ИНН и постоянному номеру (06.11.2026), и в форме, и в фильтре.
+  const formerNames = useFormerNames(counterparties.length > 0)
   const counterpartyOptions = useMemo(() => {
     const numbers = counterpartyNumbers(counterparties)
-    return counterpartyPickerOptions(counterparties.filter(isPickableCounterparty), numbers)
-  }, [counterparties])
+    return counterpartyPickerOptions(counterparties.filter(isPickableCounterparty), numbers, formerNames)
+  }, [counterparties, formerNames])
 
   const detail = detailId ? withCounts.find(r => r.id === detailId) : null
 

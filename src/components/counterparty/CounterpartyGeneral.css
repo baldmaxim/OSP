@@ -229,6 +229,7 @@
   border-radius: 6px;
   cursor: pointer;
 }
+.cpg-search-option:disabled { cursor: default; opacity: 0.6; }
 .cpg-search-option:hover, .cpg-search-option:focus-visible { background: var(--bg-tertiary); outline: none; }
 .cpg-search-name { min-width: 0; overflow-wrap: anywhere; }
 .cpg-search-inn { flex-shrink: 0; font-size: 0.75rem; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }

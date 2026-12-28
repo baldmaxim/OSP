@@ -1,5 +1,6 @@
 // Фильтр «Контрагент» «Реестра по договорам» (/contracts/registry). Документ подходит, если выбранный контрагент — его сторона.
 // ДС сверяется только со своими сторонами: на базе 05.11 у всех 839 ДС они те же, что у договора.
+import { counterpartyLabeler } from './counterpartyIdentity.js'
 import { searchKey } from './counterpartySearch.js'
 
 // Все стороны договора (может быть несколько — трёхсторонний договор), по порядку.
@@ -21,8 +22,9 @@ export function hasCounterparty(doc, ids) {
 
 // Варианты фильтра: контрагенты строк docs, по алфавиту. Выбранный остаётся в списке, даже если строк с ним сейчас нет
 // (другой отдел, вкладка или объект): иначе фильтр действовал бы невидимо и реестр был бы пуст без видимой причины.
-// allDocs — откуда взять название выбранного. Одинаковые названия (на базе 05.11 такая пара одна) различает ИНН.
-export function counterpartyFilterOptions(docs, selectedIds, allDocs) {
+// allDocs — откуда взять название выбранного. Одинаковые названия различает ИНН (counterpartyLabeler). former — прежние
+// названия (utils/counterpartyFormerNames.js): по ним тоже ищут.
+export function counterpartyFilterOptions(docs, selectedIds, allDocs, former = null) {
   const byId = new Map()
   const add = (doc, only) => {
     for (const p of contractParties(doc)) {
@@ -34,20 +36,18 @@ export function counterpartyFilterOptions(docs, selectedIds, allDocs) {
   const missing = new Set(selectedIds.map(String).filter(id => !byId.has(id)))
   if (missing.size > 0) allDocs.forEach(doc => add(doc, missing))
 
-  const nameCount = new Map()
-  for (const p of byId.values()) nameCount.set(p.name, (nameCount.get(p.name) || 0) + 1)
+  const labelOf = counterpartyLabeler([...byId.values()])
   return [...byId.entries()]
-    .map(([value, p]) => ({
-      value,
-      inn: p.inn || '',
-      label: nameCount.get(p.name) > 1 && p.inn ? `${p.name} · ИНН ${p.inn}` : (p.name || ''),
-    }))
+    .map(([value, p]) => ({ value, inn: p.inn || '', label: labelOf(p), former: formerText(former, p.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, 'ru'))
 }
 
+// Прежние названия одной строкой — для поиска в списке.
+export const formerText = (former, id) => (former?.get(id) || []).map((n) => n.name).join(' ')
+
 // Поиск в списке — как в реестре контрагентов: регистр, ё / й, пробелы, кавычки и дефисы не важны, слова в любом порядке
-// («проматомстрой» и «атом пром» находят «ООО Пром Атом Строй»); ещё — по ИНН.
+// («проматомстрой» и «атом пром» находят «ООО Пром Атом Строй»); ещё — по ИНН и прежнему названию.
 export function matchCounterpartyOption(option, query) {
-  const text = searchKey(`${option.label} ${option.inn || ''}`)
+  const text = searchKey(`${option.label} ${option.inn || ''} ${option.former || ''}`)
   return String(query).trim().split(/\s+/).every(word => text.includes(searchKey(word)))
 }

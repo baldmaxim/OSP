@@ -9,29 +9,37 @@
 //    реестра контрагентов (searchKey), но без опечаток и другой раскладки: список короткий, лишнее только мешает.
 // Узел без браузера: его грузит node-тест, поэтому соседи — с «.js».
 import { searchKey } from './counterpartySearch.js'
+import { counterpartyLabeler } from './counterpartyIdentity.js'
 import { counterpartyTab } from './counterpartyFilters.js'
 
 // Кого предлагать выбрать: как вкладка «Активные» реестра — действующие, без «Неактивных», чёрного списка и удалённых.
 export const isPickableCounterparty = (cp) => counterpartyTab(cp) === 'active'
 
-// Опции списка: value — id, label — название (его же показывает выбранное значение), inn — цифры ИНН, no — постоянный номер.
+// Опции списка: value — id, label — название, у одноимённых — с ИНН (его же показывает выбранное значение), name — название как
+// есть, inn — цифры ИНН, no — постоянный номер.
 // numbers — Map(id → номер) из counterpartyNumbers; нет — номер из строки, нет и его — без номера.
-export function counterpartyPickerOptions(list, numbers = null) {
+// former — прежние названия (utils/counterpartyFormerNames.js): по ним тоже ищут, последнее видно в подписи.
+export function counterpartyPickerOptions(list, numbers = null, former = null) {
+  const labelOf = counterpartyLabeler(list)
   return (list || []).map((cp) => {
     const inn = String(cp.inn ?? '').replace(/\D/g, '')
+    const was = former?.get(cp.id) || []
     return {
       value: cp.id,
-      label: cp.name,
+      label: labelOf(cp),
+      name: cp.name,
       inn,
       no: numbers?.get(cp.id) ?? cp.counterparty_number ?? null,
-      text: [searchKey(cp.name), inn].filter(Boolean).join('\n'),
+      former: was.at(-1)?.name ?? null,
+      text: [searchKey(cp.name), inn, ...was.map((n) => n.key)].filter(Boolean).join('\n'),
     }
   })
 }
 
-// Подпись под названием в списке: «№ 12 · ИНН 7708203762».
+// Подпись под названием в списке: «№ 12 · ИНН 7708203762 · ранее «Высотник»»; ИНН, который уже стоит в названии, не повторяется.
 export function counterpartyOptionMeta(option) {
-  return [option.no != null && `№ ${option.no}`, option.inn && `ИНН ${option.inn}`].filter(Boolean).join(' · ')
+  return [option.no != null && `№ ${option.no}`, option.inn && !option.label?.includes(option.inn) && `ИНН ${option.inn}`,
+    option.former && `ранее ${option.former}`].filter(Boolean).join(' · ')
 }
 
 // Поиск по опциям counterpartyPickerOptions; порядок сохраняется, кроме контрагента с набранным номером — он первый.

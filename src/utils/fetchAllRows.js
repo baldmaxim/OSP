@@ -29,6 +29,7 @@ export async function fetchAllActiveCounterparties(select = 'id, name') {
     .from('counterparties')
     .select(select)
     .eq('status', 'active')
+    .is('deleted_at', null)
     .order('name', { ascending: true })
     .order('id', { ascending: true })
     .range(from, to))

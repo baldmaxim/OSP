@@ -181,7 +181,7 @@ describe('Импорт «Контур.Фокус (.xlsx)» из реестра �
     try {
       const book = (name) => {
         const wb = XLSX.utils.book_new()
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Наименование организации', 'ИНН'], [name, '']]), 'Контрагенты')
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Наименование организации', 'ИНН'], [name, '7700009901']]), 'Контрагенты')
         return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }))
       }
       const instructions = page.locator('.modal', { hasText: 'Инструкция по импорту контрагентов из Excel' })

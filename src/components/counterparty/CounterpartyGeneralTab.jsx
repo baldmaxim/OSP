@@ -4,6 +4,7 @@ import CounterpartyContracts from './CounterpartyContracts'
 import CounterpartySu10Org from './CounterpartySu10Org'
 import CounterpartyVatSelect from './CounterpartyVatSelect'
 import { VAT_NONE, vatSelectValue, vatText } from '../../utils/counterpartyVat'
+import { counterpartySearchIndex, searchCounterparties } from '../../utils/counterpartySearch'
 import { phoneHref } from '../../utils/phoneFormat'
 import { CP_INACTIVE_HINT, CP_INACTIVE_LABEL, cpStatusLabel } from '../../utils/counterpartyStatus'
 import './CounterpartyGeneral.css'
@@ -31,6 +32,7 @@ function Field({ label, children }) {
 export default function CounterpartyGeneralTab({
   counterparty,
   counterparties,
+  searchIndexById,
   canEdit,
   isAdmin,
   canViewContracts,
@@ -55,18 +57,14 @@ export default function CounterpartyGeneralTab({
   const vatValue = vatSelectValue(cp)
 
   const affiliateIds = useMemo(() => new Set(affiliates.map(a => a.id)), [affiliates])
-  const candidates = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return []
-    const out = []
-    for (const c of counterparties) {
-      if (c.id === cp.id || c.deleted_at || affiliateIds.has(c.id)) continue
-      if (!((c.name || '').toLowerCase().includes(q) || (c.inn || '').includes(q))) continue
-      out.push(c)
-      if (out.length >= AFFILIATE_SEARCH_LIMIT) break
-    }
-    return out
-  }, [search, counterparties, cp.id, affiliateIds])
+  // Поиск — тот же, что у реестра (utils/counterpartySearch.js): «су 90», «су90» и «ООО СУ-90» находят «ООО «СУ-90»».
+  // Уже связанные остаются в списке с пометкой: иначе «Не найдено» читается как «нет в реестре».
+  const found = useMemo(() => {
+    if (!search.trim()) return []
+    const others = counterparties.filter(c => c.id !== cp.id && !c.deleted_at)
+    return searchCounterparties(others, search, c => searchIndexById?.get(c.id) || counterpartySearchIndex(c)).items
+  }, [search, counterparties, cp.id, searchIndexById])
+  const candidates = found.slice(0, AFFILIATE_SEARCH_LIMIT)
 
   const handleAdd = async (other) => {
     if (await onAddAffiliate(other)) setSearch('')
@@ -222,12 +220,17 @@ export default function CounterpartyGeneralTab({
                         <li className="cpg-muted cpg-search-empty">Не найдено в реестре контрагентов</li>
                       ) : candidates.map(c => (
                         <li key={c.id}>
-                          <button type="button" className="cpg-search-option" onClick={() => handleAdd(c)}>
+                          <button type="button" className="cpg-search-option" disabled={affiliateIds.has(c.id)} onClick={() => handleAdd(c)}>
                             <span className="cpg-search-name">{c.name}</span>
-                            {c.inn && <span className="cpg-search-inn">ИНН {c.inn}</span>}
+                            {affiliateIds.has(c.id)
+                              ? <span className="cpg-search-inn">уже в группе</span>
+                              : c.inn && <span className="cpg-search-inn">ИНН {c.inn}</span>}
                           </button>
                         </li>
                       ))}
+                      {found.length > candidates.length && (
+                        <li className="cpg-muted cpg-search-empty">Показаны первые {candidates.length} из {found.length} — уточните запрос</li>
+                      )}
                     </ul>
                   )}
                 </div>

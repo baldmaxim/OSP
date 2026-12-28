@@ -19,6 +19,7 @@ import ResponsibleTab from '../components/admin/ResponsibleTab'
 import RefExchangeTab from '../components/admin/RefExchangeTab'
 import { alertCount, signalTabVisible } from '../utils/signalPathRow'
 import { fetchAllActiveCounterparties } from '../utils/fetchAllRows'
+import { counterpartyLabeler } from '../utils/counterpartyIdentity'
 import './AdminPage.css'
 
 const PAGE_SIZES = [10, 25, 50, 100]
@@ -155,8 +156,10 @@ function AdminPage() {
     if (loadedRef.current.counterparties) return
     loadedRef.current.counterparties = true
     try {
-      const data = await fetchAllActiveCounterparties('id, name')
-      setCounterpartiesList(data || [])
+      const data = await fetchAllActiveCounterparties('id, name, inn')
+      // Одноимённые компании — с ИНН: логин, привязанный не к той, открыл бы подрядчику чужой кабинет.
+      const labelOf = counterpartyLabeler(data)
+      setCounterpartiesList((data || []).map(c => ({ ...c, name: labelOf(c) })))
     } catch (err) {
       loadedRef.current.counterparties = false // дать повторить при следующем открытии
       console.warn('Не удалось загрузить список контрагентов:', err.message)

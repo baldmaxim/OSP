@@ -33,11 +33,15 @@ import {
 import { matchNotice, softWarningText } from '../utils/signalReview'
 import { amendmentTargets, docIdLabel, docIdSearchText, docIdText, findAmendmentTargets, labelDocIds, resolveDocId } from '../utils/contractDocId'
 import { contractParties, counterpartyFilterOptions, hasCounterparty, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
+import { counterpartyLabeler } from '../utils/counterpartyIdentity'
+import { counterpartyFits } from '../utils/counterpartyFormerNames'
+import { useFormerNames } from '../hooks/useFormerNames'
 import { docTender, tenderChoices, tenderOptionLabel, tenderTitle } from '../utils/contractTender'
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
 import { contractDivisionEnabled, contractDivisionOf } from '../utils/contractDivision'
 import { LAWYER_FIELD, contractLawyerName, contractLawyerSaveError, lawyerNameById, lawyerOptions, shownLawyerId } from '../utils/contractLawyer'
 import { fetchOspLawyers, employeesById } from '../services/employees'
+import { findPartyFollowers, followersCount, followersText, movePartyFollowers } from '../services/contractPartyFollow'
 import { logContractEvent as writeContractEvent, saveContractField, saveContractStatus } from '../services/contractFields'
 import { STATUS_LABEL, STATUS_OPTIONS, statusOption } from '../utils/contractStatus'
 import { isContractOverdue, todayIso } from '../utils/contractOverdue'
@@ -734,16 +738,18 @@ function ContractRegistry() {
     ...availableTenders.map(t => ({ value: t.id, label: tenderOptionLabel(t) })),
   ], [availableTenders, formData.tender_id])
 
+  const formerNames = useFormerNames(counterparties.length > 0)
   const filteredCounterparties = useMemo(() => {
     // Контрагентов из «Удалённых» к договору не привязываем.
     const live = counterparties.filter(cp => !cp.deleted_at)
-    const q = counterpartySearch.trim().toLowerCase()
-    if (!q) return live
-    return live.filter(cp =>
-      (cp.name || '').toLowerCase().includes(q) ||
-      (cp.inn || '').toLowerCase().includes(q)
-    )
-  }, [counterparties, counterpartySearch])
+    if (!counterpartySearch.trim()) return live
+    return live.filter(cp => counterpartyFits(cp, counterpartySearch, formerNames))
+  }, [counterparties, counterpartySearch, formerNames])
+
+  // Одноимённые компании в форме и сообщениях — с ИНН.
+  const cpLabel = useMemo(() => counterpartyLabeler(counterparties), [counterparties])
+  const partyLabel = (cp) => (cp ? cpLabel(cp) : '—')
+  const partyLabelById = (id) => partyLabel(counterparties.find(cp => cp.id === id))
 
   // Выбранные стороны договора в порядке добавления (первая — основная).
   const selectedParties = useMemo(() => {
@@ -942,8 +948,8 @@ function ContractRegistry() {
 
   // Контрагенты в списке — у кого есть документы при остальных фильтрах: выбрали объект — только его подрядчики.
   const counterpartyOptions = useMemo(
-    () => counterpartyFilterOptions(filteredBeforeCounterparty.filter(passesDivision), filterCounterpartyIds, contracts),
-    [filteredBeforeCounterparty, passesDivision, filterCounterpartyIds, contracts])
+    () => counterpartyFilterOptions(filteredBeforeCounterparty.filter(passesDivision), filterCounterpartyIds, contracts, formerNames),
+    [filteredBeforeCounterparty, passesDivision, filterCounterpartyIds, contracts, formerNames])
 
   const divisionCounts = useMemo(() => {
     if (!divisionEnabled) return null
@@ -1237,6 +1243,27 @@ function ContractRegistry() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, contracts, docIndex])
 
+  // Контрагента договора сменили: его ДС и заявки с прежним контрагентом — по вопросу, вместе с ним. Сам договор уже записан,
+  // поэтому сбой здесь — сообщение, а не отказ формы.
+  const followPartyChange = async (before, afterId) => {
+    const beforeId = before.counterparty_id
+    if (!beforeId || !afterId || beforeId === afterId) return
+    try {
+      const followers = await findPartyFollowers(before.id, beforeId)
+      if (followersCount(followers) === 0) return
+      const beforeName = partyLabel(contractParties(before)[0])
+      const afterName = partyLabelById(formCounterpartyIds[0])
+      if (!window.confirm(`Контрагент договора: ${beforeName} → ${afterName}.\n\nС прежним контрагентом остались:\n${followersText(followers)}\n\nСменить контрагента и в них?`)) return
+      const { failed } = await movePartyFollowers(followers, {
+        before: beforeId, after: afterId, beforeName, afterName, actorName: userProfile?.full_name,
+      })
+      if (failed.length > 0) alert(`Договор сохранён, но контрагент сменился не везде:\n${failed.map(f => `• ${f}`).join('\n')}`)
+    } catch (error) {
+      console.error('Связанные документы договора:', error.message)
+      alert(`Договор сохранён, но не удалось проверить его ДС и заявки: ${error.message}`)
+    }
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     const isDsForm = formData.record_type !== DOC_TYPE.CONTRACT
@@ -1263,6 +1290,12 @@ function ContractRegistry() {
       alert('Выберите объект работ')
       return
     }
+    // ДС — часть договора: сторона, которой в договоре нет, — почти всегда одноимённая компания, выбранная по ошибке.
+    const rootDoc = isDsForm ? docIndex.byId.get(parentDoc.root_contract_id) || parentDoc : null
+    const rootParties = rootDoc ? contractParties(rootDoc) : []
+    if (rootParties.length > 0 && formCounterpartyIds[0] && !rootParties.some(p => p.id === formCounterpartyIds[0])
+        && !window.confirm(`Договор ID ${rootDoc.display_id} заключён с другим контрагентом: ${rootParties.map(partyLabel).join(', ')}.\n`
+          + `В ДС выбран: ${partyLabelById(formCounterpartyIds[0])}.\n\nВсё равно сохранить?`)) return
     // Номер по схеме, набранный вручную: не тот код, не по порядку, уже выдавался — одно окно подтверждения.
     // Подставленный формой номер не переспрашиваем; занятый номер база всё равно не примет.
     const typedNumber = formData.contract_number.trim()
@@ -1324,7 +1357,10 @@ function ContractRegistry() {
       if (editingContract) {
         const { error } = await db.from('contracts').update(payload).eq('id', editingContract.id)
         if (error) throw error
-        await logContractEvent(contractId, 'field_updated', { description: `Обновлены данные документа (${docWord})` })
+        const partyBefore = editingContract.counterparty_id || null
+        const partyChange = partyBefore !== payload.counterparty_id
+          ? `. Контрагент: ${partyLabel(contractParties(editingContract)[0])} → ${partyLabelById(formCounterpartyIds[0])}` : ''
+        await logContractEvent(contractId, 'field_updated', { description: `Обновлены данные документа (${docWord})${partyChange}` })
       } else {
         let { data, error } = await db.from('contracts').insert([payload]).select('id, display_id').single()
         // Подставленный номер успел взять другой договор (коллега сохранил раньше): база отказала по уникальности —
@@ -1392,6 +1428,8 @@ function ContractRegistry() {
           if (ccErr) throw ccErr
         }
       }
+
+      if (editingContract && !isDsForm) await followPartyChange(editingContract, payload.counterparty_id)
 
       const savedRoot = parentDoc ? docIndex.byId.get(parentDoc.root_contract_id) || parentDoc : null
       const savedLabel = docIdText({ ...payload, display_id: savedDisplayId }, savedRoot?.display_id)
@@ -2698,7 +2736,7 @@ function ContractRegistry() {
                       {selectedParties.map((cp, i) => (
                         <span key={cp.id} className="cp-chip">
                           {i === 0 && <span className="cp-chip-badge">Основной</span>}
-                          <span className="cp-chip-name">{cp.name}</span>
+                          <span className="cp-chip-name">{cpLabel(cp)}</span>
                           <button
                             type="button"
                             className="cp-chip-remove"

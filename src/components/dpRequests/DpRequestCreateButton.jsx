@@ -5,6 +5,7 @@ import { useRole } from '../../contexts/RoleContext'
 import DocCheckFormModal from '../doccheck/DocCheckFormModal'
 import { IconClose } from '../icons/ToolbarIcons'
 import { fetchPickerCounterparties } from '../../services/counterpartyPicker'
+import { useFormerNames } from '../../hooks/useFormerNames'
 import {
   createDocCheckRequest, failedFilesText, hasTenderColumn, loadPickerObjects, loadPickerTenders, topSortOrder,
 } from '../../services/docCheckRequests'
@@ -77,10 +78,11 @@ export default function DpRequestCreateButton() {
     return () => clearTimeout(t)
   }, [created])
 
+  const formerNames = useFormerNames(counterparties.length > 0)
   const counterpartyOptions = useMemo(() => {
     const numbers = counterpartyNumbers(counterparties)
-    return counterpartyPickerOptions(counterparties.filter(isPickableCounterparty), numbers)
-  }, [counterparties])
+    return counterpartyPickerOptions(counterparties.filter(isPickableCounterparty), numbers, formerNames)
+  }, [counterparties, formerNames])
   const employees = useMemo(() => new Map(), [])
 
   if (!canCreate) return null
