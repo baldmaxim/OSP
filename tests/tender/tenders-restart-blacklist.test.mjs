@@ -114,7 +114,7 @@ describe('Перезапуск, «ЧС», № тендера, счётчики L
       })
       assert.equal(style.border, 'solid')
       assert.equal(style.borderColor, style.color, 'обводка цветом текста')
-      assert.equal(style.color, 'rgb(220, 38, 38)')
+      assert.equal(style.color, 'rgb(184, 71, 77)')
       assert.equal(style.size, '11px')
 
       // Вкладка «Завершен»: победитель № 196 — с «ЧС».
