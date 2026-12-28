@@ -1,4 +1,5 @@
-// Клиент API выгрузки (ТЗ, раздел 4). Только чтение: методы GET и HEAD.
+// Клиент API выгрузки (ТЗ, раздел 4). Чтение — методы GET и HEAD. Запись — только PUT и только по адресам /analysis/
+// («ИИ-анализ» заявки, docs/DOC_CHECK_AI.md, разд. 3): остальное программа по-прежнему лишь читает.
 //
 //   const api = createApiClient({ baseUrl, getKey, fetchImpl, sleep, ... })
 //   api.getMe()                       GET /me
@@ -7,6 +8,11 @@
 //   api.getPackage('contract', id)    GET /contracts/<id> -> { status: 200, body } | { status: 404 }
 //   api.request(method, path, opts)   JSON и HEAD: тело читается целиком, таймаут — на весь ответ
 //   api.stream(path, opts)            тело как поток (файлы, этап 6), таймаут — на простой между кусками
+//   api.getAnalysisQueue()            GET /analysis/queue без повторов: программа сама спросит через минуту
+//   api.putJson(path, body)           PUT /analysis/… с телом JSON
+//   api.putBytes(path, bytes, opts)   PUT /analysis/… с байтами файла (opts.headers — имя и тип)
+//   Запись повторяется при сетевом сбое, 429 и 503 с теми же паузами; 4xx и прочие 5xx — сразу ошибка. Все методы
+//   записи повторяемы по договору: тот же запрос даёт тот же итог. Предел частоты общий с выгрузкой.
 //
 // api.stream(path, { headers, accept, signal, method }) -> { status, headers, body: ReadableStream }
 //   • ключ, User-Agent, redirect: 'error', только GET и HEAD, повторы до получения заголовков — как у request;
@@ -92,6 +98,10 @@ export function parseRetryAfter(value, nowMs) {
 }
 
 const HEADER_VALUE_RE = /^[\x21-\x7e]+$/
+// Без точек в адресе: `..` при разборе URL увёл бы запись из раздела.
+const ANALYSIS_WRITE_RE = /^\/analysis(?:\/[A-Za-z0-9-]+)+$/
+// Отправка файла до 25 МиБ по медленному каналу не укладывается в обычный предел ответа.
+const UPLOAD_TIMEOUT_MS = 10 * 60_000
 const STATUS_TEXT = { 400: 'неверный запрос', 401: 'ключ не принят', 403: 'доступ запрещён', 404: 'не найдено', 429: 'превышен предел запросов', 500: 'ошибка сервера', 502: 'шлюз не ответил', 503: 'сервис недоступен', 504: 'шлюз не дождался ответа' }
 
 export function createApiClient({
@@ -137,13 +147,13 @@ export function createApiClient({
   // Один запрос без повторов. Режимы тела: 'json' и 'none' читают ответ целиком под одним таймаутом timeoutMs;
   // 'stream' ждёт только заголовки (timeoutMs), а тело отдаёт потоком с таймаутом на простой. Для 'stream' ответ с
   // неподходящим статусом (не из accept) читается целиком как ошибка.
-  async function once(method, pathname, headers, signal, mode, accept) {
+  async function once(method, pathname, headers, signal, mode, accept, { body, limitMs = timeoutMs } = {}) {
     const ac = new AbortController()
-    let timer = setTimeout(() => ac.abort(), timeoutMs)
+    let timer = setTimeout(() => ac.abort(), limitMs)
     const joined = signal ? AbortSignal.any([ac.signal, signal]) : ac.signal
     const classify = (err) => {
       if (signal?.aborted) return new AbortedError()
-      if (ac.signal.aborted) return new ApiError('timeout', `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с`)
+      if (ac.signal.aborted) return new ApiError('timeout', `Сервер не ответил за ${Math.round(limitMs / 1000)} с`)
       const cause = err?.cause
       if (/redirect/i.test(String(cause?.message ?? err?.message))) {
         return new ApiError('redirect', 'Сервер ответил перенаправлением. Ключ на другой адрес не отправляется — проверьте адрес API в настройках')
@@ -152,7 +162,7 @@ export function createApiClient({
       return new ApiError('network', `Сетевая ошибка: ${redact(reason)}`)
     }
     try {
-      const res = await fetchImpl(base + pathname, { method, headers, redirect: 'error', signal: joined })
+      const res = await fetchImpl(base + pathname, { method, headers, redirect: 'error', signal: joined, ...(body === undefined ? {} : { body }) })
       if (mode === 'stream' && accept.includes(res.status) && res.body) {
         clearTimeout(timer)
         timer = null
@@ -215,8 +225,9 @@ export function createApiClient({
 
   // Общий вызов с повторами до получения ответа. accept — статусы, которые вернуть вызывающему как есть.
   // mode: 'json' (по умолчанию), 'none' (HEAD и ответы без тела) или 'stream'.
-  async function exchange(method, pathname, { headers = {}, accept = [200], mode = 'json', signal } = {}) {
-    if (method !== 'GET' && method !== 'HEAD') throw new ApiError('config', `Метод ${method} не разрешён: API выгрузки только читает`)
+  async function exchange(method, pathname, { headers = {}, accept = [200], mode = 'json', signal, body, attempts = maxAttempts, limitMs } = {}) {
+    const write = method === 'PUT' && ANALYSIS_WRITE_RE.test(pathname)
+    if (method !== 'GET' && method !== 'HEAD' && !write) throw new ApiError('config', `Метод ${method} не разрешён: API выгрузки только читает`)
     if (pathname.includes('?') || /key=/i.test(pathname)) throw new ApiError('config', 'Ключ и параметры в адресе не передаются')
     const key = getKey()
     if (typeof key !== 'string' || !HEADER_VALUE_RE.test(key)) throw new ApiAuthError('Ключ API не задан или содержит недопустимые знаки — задайте ключ заново (set-key)', { status: null })
@@ -227,7 +238,7 @@ export function createApiClient({
       await throttle(signal)
       let transient = null
       try {
-        const res = await once(method, pathname, allHeaders, signal, method === 'HEAD' && mode === 'json' ? 'none' : mode, accept)
+        const res = await once(method, pathname, allHeaders, signal, method === 'HEAD' && mode === 'json' ? 'none' : mode, accept, { body, limitMs })
         const { status } = res
         if (accept.includes(status)) return finish(res, mode, method)
         const info = errorInfo(res.text)
@@ -260,7 +271,8 @@ export function createApiClient({
         transient = err
       }
       failures++
-      if (failures >= maxAttempts) {
+      // Запись при прочих 5xx не повторяется: что стало с ней на сервере, выяснит следующий обход программы.
+      if (failures >= attempts || (write && transient.kind === 'server')) {
         transient.attempts = failures
         throw transient
       }
@@ -289,6 +301,11 @@ export function createApiClient({
   // Файлы: тело потоком. Возвращает { status, headers, body: ReadableStream | null }.
   const stream = (pathname, { headers, accept = [200], signal, method = 'GET' } = {}) => exchange(method, pathname, { headers, accept, mode: 'stream', signal })
 
+  const put = (pathname, { headers, body, signal, limitMs }) => {
+    if (!ANALYSIS_WRITE_RE.test(pathname)) return Promise.reject(new ApiError('config', 'Запись разрешена только по адресам /analysis/'))
+    return exchange('PUT', pathname, { headers, body, signal, limitMs, accept: [200, 201] })
+  }
+
   const idPath = (prefix, id) => {
     if (!UUID_RE.test(String(id))) throw new ApiError('config', 'ID должен быть UUID в нижнем регистре')
     return `${prefix}/${id}`
@@ -297,6 +314,11 @@ export function createApiClient({
   return {
     request,
     stream,
+    async getAnalysisQueue({ signal } = {}) {
+      return (await exchange('GET', '/analysis/queue', { signal, attempts: 1 })).body
+    },
+    putJson: (pathname, data, { signal } = {}) => put(pathname, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(data), signal }),
+    putBytes: (pathname, bytes, { headers = {}, signal } = {}) => put(pathname, { headers, body: bytes, signal, limitMs: UPLOAD_TIMEOUT_MS }),
     async getMe({ signal } = {}) {
       return (await request('GET', '/me', { signal })).body
     },

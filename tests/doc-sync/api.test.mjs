@@ -394,3 +394,61 @@ describe('Клиент API', () => {
     })
   })
 })
+
+describe('Клиент API: запись результата анализа', () => {
+  let api
+  before(async () => { api = await startFakeApi() })
+  after(async () => { await api.close() })
+  afterEach(() => { api.clearFaults(); api.resetCalls() })
+
+  const client = () => {
+    const sleep = fakeSleep()
+    return { sleep, api: createApiClient({ baseUrl: api.baseUrl, getKey: () => TEST_KEY, sleep, maxPerMinute: null }) }
+  }
+  const claimPath = () => {
+    const requestId = api.addRequest({ n: 1051 + api.state.requests.size })
+    const jobId = api.addJob(requestId)
+    return { path: `/analysis/jobs/${jobId}/claim`, body: { corpusHash: api.corpusHashOf(requestId) }, jobId }
+  }
+
+  it('пишет только PUT по адресам /analysis/: остальные адреса и методы отвергаются до запроса', async () => {
+    const { api: c } = client()
+    for (const path of ['/requests/x', '/index', '/analysis', '/analysis/', '/analysis/../requests/x', '/analysis/jobs/%2e%2e/claim', '/analysis/jobs/x/claim?key=1']) {
+      await assert.rejects(c.putJson(path, {}), (err) => err.kind === 'config', path)
+      await assert.rejects(c.putBytes(path, Buffer.from('x')), (err) => err.kind === 'config', path)
+    }
+    for (const method of ['PUT', 'POST', 'DELETE']) await assert.rejects(c.request(method, '/requests/x'), (err) => err.kind === 'config', method)
+    await assert.rejects(c.request('POST', '/analysis/jobs/x/claim'), (err) => err.kind === 'config')
+    assert.equal(api.calls.length, 0, 'ни одного запроса не ушло')
+    const { path, body, jobId } = claimPath()
+    const res = await c.putJson(path, body)
+    assert.equal(res.status, 200)
+    assert.equal(res.body.jobId, jobId)
+    assert.equal(api.calls[0].keyOk, true)
+  })
+
+  it('запись повторяется при обрыве связи, 429 и 503; 4xx и прочие 5xx — сразу ошибка', async () => {
+    const { api: c, sleep } = client()
+    const { path, body } = claimPath()
+    api.fault({ match: path, drop: true })
+    api.fault({ match: path, status: 429, retryAfter: 3 })
+    api.fault({ match: path, status: 503, code: 'OSP_UNAVAILABLE', retryAfter: 4 })
+    assert.equal((await c.putJson(path, body)).status, 200)
+    assert.equal(api.calls.length, 4)
+    assert.deepEqual(sleep.waits.slice(1), [3000, 4000])
+    for (const status of [400, 404, 409, 413, 500]) {
+      api.resetCalls()
+      api.fault({ match: path, status, code: 'OSP_X' })
+      await assert.rejects(c.putJson(path, body), (err) => err.status === status && err.code === 'OSP_X', String(status))
+      assert.equal(api.calls.length, 1, `${status}: без повторов`)
+    }
+  })
+
+  it('очередь анализа спрашивается одним запросом: старый портал (404, 503) повторами не заваливается', async () => {
+    const { api: c, sleep } = client()
+    api.fault({ match: '/analysis/queue', status: 503, code: 'OSP_UNAVAILABLE', times: 9 })
+    await assert.rejects(c.getAnalysisQueue(), (err) => err.status === 503)
+    assert.equal(api.calls.length, 1)
+    assert.equal(sleep.waits.length, 0)
+  })
+})
