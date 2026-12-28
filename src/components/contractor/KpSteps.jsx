@@ -14,7 +14,7 @@ import { fieldsCount } from '../../utils/bidKpReady'
 // mode — kpView; priced / items — позиции всех ведомостей; blank — пустые поля анкеты (null — ещё читается, false — анкеты нет);
 // vatText — подпись ставки; anketaTo — адрес «Моей компании»; ready — всё расценено и заполнено; confirmedText — дата отметки.
 // → [{ key, title, note, done, now, warn }]
-export function kpStepList({ mode, priced, items, blank, vatText, anketaTo, editable, ready, confirmedText, mailed, mailHref, onMail, onFirstEmpty }) {
+export function kpStepList({ mode, priced, items, blank, vatText, anketaTo, ready, confirmedText, mailed, mailHref, onMail }) {
   const closed = mode === 'closed' || mode === 'closed-stale'
   const full = items > 0 && priced === items
   const confirmNote = {
@@ -24,7 +24,7 @@ export function kpStepList({ mode, priced, items, blank, vatText, anketaTo, edit
   const steps = [
     !closed && {
       key: 'price', title: 'Расценить ВОР', done: full,
-      note: full ? 'все позиции с ценой' : <>{priced} из {items}{editable && items > 0 && <> · <button type="button" className="bid-link" onClick={onFirstEmpty}>к пустой</button></>}</>,
+      note: full ? 'все позиции с ценой' : `${priced} из ${items}`,
     },
     !closed && blank !== false && {
       key: 'anketa', title: 'Заполнить анкету', done: blank === 0,
@@ -73,12 +73,11 @@ export function CopyMailbox() {
   )
 }
 
-// Строка шагов над сводкой: «?» открывает окно «Как отправить КП».
-export function KpStepsLine({ steps, onHow }) {
+// Строка шагов над сводкой. Окно «Как отправить КП» открывает кнопка «Инструкции» в шапке тендера (BidWorkspace).
+export function KpStepsLine({ steps }) {
   return (
     <section className="kp-line" aria-label="Как отправить КП">
       <KpSteps steps={steps} />
-      <button type="button" className="kp-how" aria-label="Как отправить КП" title="КП фиксируется электронным письмом на почту тендерного отдела" onClick={onHow}>?</button>
     </section>
   )
 }

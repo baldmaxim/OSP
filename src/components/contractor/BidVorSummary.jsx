@@ -7,7 +7,8 @@ import { IconChevronDown, IconFileCheck, IconFileDown, IconLetter } from '../ico
 
 // Сводка расценки по ведомостям ВОР — общим деревом документов (решения владельца 25.12.2026): «Объединённый ВОР» и ведомости под ним,
 // справа столбцами «с ценой», материалы, работы, итого и колонка КП. Одна ведомость — одной строкой без ветки.
-// Значок у плашки — исходный ВОР отдела (у «Объединённого» — все одним ZIP). Колонка КП: «Подтвердить» — справа в строке
+// Значок сразу после названия — исходный ВОР отдела (у «Объединённого» — все одним ZIP; решение владельца 28.12.2026: на том же месте, что
+// у ведомостей). Колонка КП: «Подтвердить» — справа в строке
 // «Объединённый ВОР» (недоступна, пока не всё расценено и не заполнена анкета); после подтверждения там же «файл ✓» (заполненное КП) и
 // «Написать», у ведомостей — свои «файл ✓». Расценка закрыта — значки и «КП не подтверждено» либо «устарело», кнопок нет. Прежний портал
 // (без подтверждения) — значки «файл ✓» видны всегда.
@@ -25,16 +26,18 @@ const allOf = (s) => ({ items: s.material.items + s.work.items, priced: s.materi
 // Столбцы строки: s = { material, work, total, computed, incomplete }; sums вида работ — { items, priced, total, computed, unknown }.
 function Sums({ s, totalLabel, vatNote }) {
   const { items, priced } = allOf(s)
-  const col = (key, label, value, title, warn) => (
-    <span className={`bid-sum is-${key}${warn ? ' is-incomplete' : ''}`} title={title}><i>{label}</i> <b>{value}</b></span>
+  const col = (key, label, value, title, mark = '') => (
+    <span className={`bid-sum is-${key}${mark ? ` ${mark}` : ''}`} title={title}><i>{label}</i> <b>{value}</b></span>
   )
   const kind = (key, label, k) => col(key, label, k.items && k.computed ? formatAmount(k.total) : '—',
     !k.items ? `${label}: позиций нет`
       : k.priced < k.items || k.unknown > 0 ? `${label}: без цены ${k.items - k.priced} из ${k.items} поз.${k.unknown ? `, без объёма ${k.unknown}` : ''} — сумма неполная`
-        : `${label}: расценены все ${k.items} поз.`)
+        : `${label}: расценены все ${k.items} поз.`,
+    // Не все позиции вида с ценой — сумма красной плашкой, как ячейка без цены в таблице «КП» (решение владельца 28.12.2026).
+    k.priced < k.items ? 'is-missing' : '')
   return (
     <span className="bid-sums">
-      {col('count', 'с ценой', `${priced} из ${items}`, undefined, priced < items)}
+      {col('count', 'с ценой', `${priced} из ${items}`, undefined, priced < items ? 'is-incomplete' : '')}
       {kind('material', 'Материалы, ₽', s.material)}
       {kind('work', 'Работы, ₽', s.work)}
       {col('total', `${totalLabel}, ₽`, s.computed ? formatAmount(s.total) : '—', [s.incomplete && `Без цены ${items - priced} из ${items} поз. — итог неполный`, vatNote].filter(Boolean).join('. ') || undefined)}
@@ -169,7 +172,7 @@ export default function BidVorSummary({
         parent={{
           label: one ? rows[0].title : 'Объединённый ВОР', count: one ? null : rows.length, title: one ? undefined : 'Показать позиции всех ведомостей',
           hint: one && held.has(rows[0].id) ? 'не входит в итог' : <Sums s={total} totalLabel={totalLabel} vatNote={vatNote} />,
-          addon: oneFile ? source(oneFile) : sourceAll, action: totalAction(), below: one ? below(rows[0]) : null,
+          addon: oneFile ? source(oneFile) : sourceAll, addonNear: true, action: totalAction(), below: one ? below(rows[0]) : null,
         }}
         items={rows.map((r) => {
           const f = fileById.get(r.id)

@@ -11,6 +11,7 @@
 //   • завершённый тендер — только чтение и каждый вид итога; старая база без функции итога — «Тендер завершён» без ошибки в консоли;
 //   • нет предпросмотров (кроме счёта снабжения), скачивание — downloadS3File; учётка с регистрации — файлы ВОР отдельным маршрутом;
 //   • «Скачать все документы» — ZIP по папкам блоков с шаблоном договора: ход, итог, неполный архив, предупреждение о большом объёме;
+//   • «Инструкции» — справа вверху в шапке на «Отправке КП»; на телефоне вместо кнопки панель шагов, и места она не занимает;
 //   • 1280 и 390, обе темы, страница не шире окна.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -615,6 +616,62 @@ describe('Экран тендера подрядчика', { skip: !launch && '�
       assert.equal(await text(page.locator('.tsc-head h1')), 'ЖК «Лесной»')
       assert.deepEqual(errors, [])
     } finally { await close() }
+  })
+
+  it('«Инструкции» — кнопкой справа вверху в шапке, только на «Отправке КП»; открывает «Как отправить КП»', async () => {
+    const { page, errors, close } = await open('s=participant')
+    try {
+      const button = page.locator('.tsc-head .ctp-how')
+      await page.locator('.ctp-blocks').waitFor()
+      assert.equal(await button.count(), 0, 'на «Тендерном пакете» кнопки нет')
+      await openOffer(page)
+      await button.waitFor()
+      assert.equal(await text(button), 'Инструкции')
+      const [own, head] = await Promise.all([button.boundingBox(), page.locator('.tsc-head').boundingBox()])
+      assert.ok(head.x + head.width - (own.x + own.width) <= 20 && own.y - head.y <= 20, `правый верхний угол шапки: ${JSON.stringify({ own, head })}`)
+      await button.click()
+      await page.getByRole('dialog', { name: /Как отправить КП/ }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
+      await tab(page, 'package').click()
+      await button.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('телефон 390: вместо «Инструкций» — панель шагов, пустое место под кнопку строку в шапке не занимает; с кнопкой — на виду', async () => {
+    const phone = { viewport: { width: 390, height: 844 } }
+    // Высота строки названия с местом под кнопки и без него: пустое место не должно её менять.
+    const headRows = (page) => page.evaluate(() => {
+      const title = document.querySelector('.tsc-title')
+      const tools = title.querySelector('.tsc-tools')
+      const withTools = title.getBoundingClientRect().height
+      const shown = tools.getClientRects().length > 0
+      tools.style.display = 'none'
+      const without = title.getBoundingClientRect().height
+      tools.style.display = ''
+      return { shown, extra: Math.round(withTools - without) }
+    })
+    const running = await open('s=participant', phone)
+    try {
+      await running.page.locator('.ctp-blocks').waitFor()
+      assert.deepEqual(await headRows(running.page), { shown: false, extra: 0 }, '«Тендерный пакет»')
+      // На телефоне позиции — карточками, а не строками таблицы: ждём панель шагов (она появляется, когда ведомости прочитаны).
+      await tab(running.page, 'offer').click()
+      await running.page.locator('.kp-bar').waitFor({ timeout: 60000 })
+      assert.equal(await running.page.locator('.ctp-how').count(), 0, 'на телефоне кнопки нет')
+      assert.equal(await running.page.locator('.tsc-head .ctp-head-slot').count(), 1)
+      assert.deepEqual(await headRows(running.page), { shown: false, extra: 0 }, '«Отправка КП»')
+      assert.deepEqual(running.errors, [])
+    } finally { await running.close() }
+    // Приём закрыт — панели нет, «Инструкции» остаются в шапке.
+    const done = await open('s=completed', phone)
+    try {
+      await tab(done.page, 'offer').click()
+      await done.page.locator('.tsc-head .ctp-how').waitFor({ timeout: 60000 })
+      assert.equal((await headRows(done.page)).shown, true)
+      assert.deepEqual(done.errors, [])
+    } finally { await done.close() }
   })
 
   it('отказ от участия: участнику — кнопка в «Отправке КП»; после подтверждения расценка становится только для чтения', async () => {

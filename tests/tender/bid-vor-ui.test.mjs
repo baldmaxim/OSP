@@ -3,7 +3,8 @@
 //   • «Только без цены»: позиция, получив цену, остаётся на месте до переключения фильтра;
 //   • Esc возвращает цену до правки — и до записи, и после неё (записывается прежняя);
 //   • телефон 320 и 390: карточки с ценой и суммой рядом, страница не шире окна;
-//   • «Структура КП»: двухуровневая шапка, свёртывание разделов и материалов работы, поиск, подвал с НДС;
+//   • «КП»: двухуровневая шапка, свёртывание разделов и материалов работы, поиск и «Свернуть всё» в строке инструментов, подвал с НДС;
+//     две ведомости — обе под своими строками, выбор ведомости в сводке — одна;
 //   • вкладки расценки с клавиатуры.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -222,9 +223,9 @@ describe('Расценка подрядчика на общей таблице �
         assert.match(await page.locator('.bid-card-foot').textContent(), /1\s234\s560,00/)
         assert.ok(await noOverflow(page) <= 0, 'страница не шире окна')
 
-        await bidTab(page, 'Структура').click()
+        await bidTab(page, 'КП').click()
         await page.locator('.bid-kp .vor-list').waitFor()
-        assert.ok(await noOverflow(page) <= 0, 'структура на телефоне не шире окна')
+        assert.ok(await noOverflow(page) <= 0, '«КП» на телефоне не шире окна')
         const work = page.locator('.bid-kp li.bid-kp-work')
         await work.locator('.vor-row-main').click()
         assert.match(await work.locator('.vor-details').textContent(), /Комментарий контрагента/)
@@ -233,13 +234,13 @@ describe('Расценка подрядчика на общей таблице �
     })
   }
 
-  it('«Структура КП»: двухуровневая шапка, свёртывание, поиск, итог и НДС', async () => {
+  it('«КП»: двухуровневая шапка, свёртывание, поиск, итог и НДС', async () => {
     const { page, errors, close } = await openOffer()
     try {
       await price(page, 'Бетон В25 W8').fill('1000')
       await page.keyboard.press('Enter')
       await saved(page)
-      await bidTab(page, 'Структура').click()
+      await bidTab(page, 'КП').click()
       const kp = page.locator('.bid-kp-table')
       await kp.waitFor()
       assert.equal(await kp.locator('thead tr').count(), 2)
@@ -253,16 +254,44 @@ describe('Расценка подрядчика на общей таблице �
 
       await page.getByRole('button', { name: /^Материалы к работе 1\.1/ }).click()
       assert.equal(await materials.count(), 2, 'материалы работы свёрнуты')
-      await page.getByRole('button', { name: 'Свернуть всё' }).click()
+      // Поиск и «Свернуть всё» — в строке инструментов рядом с вкладками, не над таблицей.
+      await page.locator('.bid-tools').getByRole('button', { name: 'Свернуть всё' }).click()
       assert.equal(await works.count(), 0)
-      await page.getByRole('searchbox', { name: 'Поиск по позициям' }).fill('арматура')
+      const search = page.locator('.bid-tools').getByRole('searchbox', { name: 'Найти в КП…' })
+      await search.fill('арматура')
       assert.equal(await materials.count(), 1, 'поиск показывает и в свёрнутом')
       assert.equal(await works.count(), 1, 'с работой-родителем')
-      await page.getByRole('searchbox', { name: 'Поиск по позициям' }).fill('нет такой позиции')
+      await search.fill('нет такой позиции')
       await page.locator('.vor-void', { hasText: 'Нет позиций по запросу' }).waitFor()
-      await page.getByRole('searchbox', { name: 'Поиск по позициям' }).fill('')
+      await search.fill('')
       await page.getByRole('button', { name: 'Развернуть всё' }).click()
       assert.equal(await materials.count(), 3)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«КП», две ведомости: обе под своими строками; ведомость, выбранная в сводке, — одна', async () => {
+    const { page, errors, close } = await openOffer({ query: '&bidFiles=1' })
+    try {
+      await bidTab(page, 'КП').click()
+      const kp = page.locator('.bid-kp-table')
+      const docs = kp.locator('tbody tr.bid-kp-doc')
+      const works = kp.locator('tbody tr.bid-kp-work')
+      await docs.nth(1).waitFor({ timeout: 60000 })
+      assert.deepEqual((await docs.allInnerTexts()).map((t) => t.match(/ВОР (корпус 2|паркинга)/)?.[0]).sort(), ['ВОР корпус 2', 'ВОР паркинга'])
+      assert.equal(await works.count(), 6, 'работы обеих ведомостей')
+      // Ведомость сворачивается целиком, соседняя остаётся.
+      const parking = docs.filter({ hasText: 'ВОР паркинга' }).locator('.vor-fold')
+      await parking.click()
+      assert.equal(await works.count(), 3)
+      await parking.click()
+      assert.equal(await works.count(), 6)
+      await page.getByRole('tab', { name: 'ВОР паркинга', exact: true }).click()
+      await docs.first().waitFor({ state: 'detached' })
+      assert.equal(await works.count(), 3, 'только выбранная ведомость, без строки ведомости')
+      await page.getByRole('tab', { name: /^Объединённый ВОР/ }).click()
+      await docs.nth(1).waitFor()
+      assert.equal(await works.count(), 6)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
@@ -271,17 +300,22 @@ describe('Расценка подрядчика на общей таблице �
     const { page, errors, close } = await openOffer()
     try {
       const selected = () => page.locator('.bid-tools [role="tab"][aria-selected="true"]').textContent()
+      assert.deepEqual((await page.locator('.bid-tools [role="tab"]').allTextContents()).map((t) => t.replace(/\s*\d.*$/, '')), ['КП', 'Материалы', 'Работы'])
       await bidTab(page, 'Материалы').focus()
       await page.keyboard.press('ArrowRight')
       assert.match(await selected(), /Работы/)
-      await page.keyboard.press('End')
-      const last = await selected()
       await page.keyboard.press('ArrowRight')
-      assert.match(await selected(), /Материалы/, `по кругу после «${last}»`)
+      assert.equal(await selected(), 'КП', 'по кругу')
       await page.keyboard.press('ArrowLeft')
-      assert.equal(await selected(), last)
+      assert.match(await selected(), /Работы/)
       await page.keyboard.press('Home')
-      assert.match(await selected(), /Материалы/)
+      assert.equal(await selected(), 'КП')
+      await page.keyboard.press('End')
+      assert.match(await selected(), /Работы/)
+      // Общий заголовок над «Материалы» и «Работы» — не вкладка, а описание обеих.
+      assert.deepEqual(await page.locator('.bid-tools [role="tab"][aria-describedby]').evaluateAll((els) => els.map((el) => [el.dataset.sub,
+        document.getElementById(el.getAttribute('aria-describedby')).textContent])), [['material', 'Необходимо расценить'], ['work', 'Необходимо расценить']])
+      await page.keyboard.press('ArrowLeft')
       const panel = await page.locator('.bid-tools [role="tab"][aria-selected="true"]').getAttribute('aria-controls')
       assert.equal(await page.locator(`[role="tabpanel"][id="${panel}"]`).count(), 1)
       assert.deepEqual(errors, [])

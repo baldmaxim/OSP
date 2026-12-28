@@ -32,6 +32,7 @@ import './ContractorTender.css'
 // В шапке: статус участия (плашка между № и объектом), срок «до …» и «Участвовать и расценить» (пока заявки нет и идёт приём); у завершённого — итог
 // (bid_tender_result): «Вы победили» / «Вы на 2-м месте · победитель дешевле на N %» / «Итоги подводятся» / «Тендер завершён» /
 // «Тендер перезапущен».
+// Там же на вкладке «Отправка КП» — «Инструкции» (на телефоне вместо кнопки панель шагов).
 // Вкладка — в адресе ?view=package|offer (прежняя ссылка &sub=vor|rd|docs раскрывает свой блок пакета): ?tab= в кабинете занят «Моей компанией». Рабочее место — один
 // экземпляр на тендер и организацию: вкладка «Отправка КП» после первого открытия остаётся смонтированной (скрытой), чтобы ввод цен
 // и очередь их записи не терялись при переходе в пакет (TenderScreen: keepAlive без sub).
@@ -102,6 +103,7 @@ function ContractorTenderBody({
   }, [onSummary])
   const [joining, setJoining] = useState(false)
   const [joinError, setJoinError] = useState('')
+  const [headSlot, setHeadSlot] = useState(null) // узел шапки под кнопку «Инструкции»
   const [explainReject, setExplainReject] = useState(false) // щелчок по недоступной «Отправке КП» у отклонённой заявки
 
   const addressTabs = useMemo(() => [
@@ -156,7 +158,8 @@ function ContractorTenderBody({
   const lead = chip ? <HeadChip chip={chip} /> : null
   const actions = canJoin(tender)
     ? <button type="button" className="ctp-join" disabled={joining} onClick={join}>{joining ? 'Подаём заявку…' : 'Участвовать и расценить'}</button>
-    : null
+    // Заявка есть — вместо этой кнопки (вместе они не бывают) место под «Инструкции»: её ставит сюда рабочее место, оно знает шаги и окно.
+    : offerOn ? <span ref={setHeadSlot} className="ctp-head-slot" /> : null
 
   // ── «Тендерный пакет» ──
   const link = packageLink(tender)
@@ -232,6 +235,7 @@ function ContractorTenderBody({
             companyCard={companyCard}
             companyAnswers={companyAnswers}
             onCompanyAnswers={onCompanyAnswers}
+            headSlot={headSlot}
             keepInput
           />
         </Suspense>

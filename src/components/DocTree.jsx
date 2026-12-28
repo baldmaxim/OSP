@@ -8,6 +8,7 @@ import './DocTree.css'
 //   label    — подпись списка вкладок для экранного диктора (aria-label);
 //   selected — 'all' («Объединённый») или key части; onSelect(key);
 //   parent   — { label, count, hint, title, addon }: hint — сводка справа в строке «Объединённого»;
+//              addonNear — addon стоит сразу после названия, как у частей, а hint — в той же полосе справа, вне кнопки (сводка подрядчика);
 //   items    — [{ key, label, count, title, addon, meta, below, rowTitle }]:
 //              addon — кнопка вплотную справа от плашки (значок xlsx), класс doc-tree-addon ставит вызывающий;
 //              meta  — сведения в той же строке после плашки; below — строки под плашкой (изменения, замечания);
@@ -54,14 +55,24 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
       </span>
       <span className="doc-tree-label">{parent.label}</span>
       {parent.count != null && <span className="doc-tree-count">{parent.count}</span>}
-      {parent.hint && <span className="doc-tree-hint">{parent.hint}</span>}
+      {parent.hint && !parent.addonNear && <span className="doc-tree-hint">{parent.hint}</span>}
     </>
   )
+  // Полоса «Объединённого»: плашка с кнопкой; при addonNear — «название · кнопка … сводка». Щелчок по сводке тоже выбирает документ:
+  // это удобство мыши, с клавиатуры — сама вкладка.
+  const parentPlate = (tab, onHint) => (parent.addonNear
+    ? (
+      <span className={`doc-tree-plate is-band${!single && allOn ? ' active' : ''}`}>
+        {tab}{parent.addon || null}
+        {parent.hint && <span className="doc-tree-hint" onClick={onHint}>{parent.hint}</span>}
+      </span>
+    )
+    : plate(tab, parent.addon))
   if (single) {
     return (
       <div className={rootClass} role="group" aria-label={label}>
         <div className="doc-tree-row is-parent" title={parent.title}>
-          {plate(<div className="doc-tree-tab doc-tree-parent">{parentBody}</div>, parent.addon)}
+          {parentPlate(<div className="doc-tree-tab doc-tree-parent">{parentBody}</div>)}
           {act(parent.action)}
         </div>
         {parent.below && <div className="doc-tree-below">{parent.below}</div>}
@@ -73,7 +84,7 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
     <div className={rootClass} onKeyDown={onKeyDown}>
       <div className="doc-tree-tablist" role="tablist" aria-label={label} aria-orientation="vertical" aria-owns={owns} />
       <div className="doc-tree-row is-parent">
-        {plate(
+        {parentPlate(
           <button
             type="button"
             id={tabId(0)}
@@ -85,7 +96,7 @@ export default function DocTree({ label, selected, onSelect, parent, items, clas
           >
             {parentBody}
           </button>,
-          parent.addon,
+          () => onSelect('all'),
         )}
         {act(parent.action)}
       </div>
