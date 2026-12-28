@@ -137,15 +137,48 @@ describe('«ИИ-анализ»: программа, сайдкар и Antigravi
     assert.equal(program.status().analysis.problem, 'портал не принимает запросы анализа')
   })
 
-  it('анализ выключен: ни одного запроса к анализу и никаких файлов рабочей папки', async () => {
-    seedRequest(api)
+  it('анализ выключен: при живом сайдкаре и запросе в очереди — ни одного обращения к анализу', async () => {
+    const ids = seedRequest(api)
+    const jobId = api.addJob(ids.requestId)
+    startSidecar()
+    await until(() => fs.existsSync(path.join(workDir, 'alive.json')), 'отметка сайдкара')
     const program = startProgram({ enabled: false })
     await program.ready()
-    await pause(200)
+    await pause(300)
     await program.cycle()
     assert.equal(api.analysisCalls().length, 0)
-    assert.equal(fs.existsSync(workDir), false)
+    assert.equal(api.job(jobId).state, 'waiting')
+    assert.equal(fs.existsSync(path.join(workDir, 'jobs')), false)
     assert.equal(fs.existsSync(path.join(dirs.root, '.sync', 'analysis.json')), false)
+    assert.deepEqual(program.status().analysis, { enabled: false })
+  })
+
+  it('пока служба собирает пути файлов, цикл выгрузки их не раскладывает', async () => {
+    const ids = seedRequest(api)
+    startSidecar()
+    // Сбор путей «зависает» на первом обращении к файлу архива, пока тест не отпустит.
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    let held = false
+    const fsp = { ...fs.promises, lstat: async (file) => {
+      if (String(file).startsWith(dirs.root)) { held = true; await gate }
+      return fs.promises.lstat(file)
+    } }
+    const program = startProgram({ analysisDeps: { timings: TIMINGS, fsp } })
+    await program.ready()
+    api.addJob(ids.requestId)
+    await until(() => held, 'служба начала собирать пути')
+    api.patchRequest(ids.requestId, (pkg) => { pkg.files.push(storedFile(api, { n: 57, name: 'Во время анализа.docx' })) })
+    const arrived = () => treeOf(dirs.root).some((p) => p.endsWith('/Во время анализа.docx'))
+    const cycle = program.cycle()
+    try {
+      await pause(500)
+      assert.equal(arrived(), false, 'цикл ждёт')
+    } finally {
+      release()
+      await cycle
+    }
+    assert.equal(arrived(), true)
   })
 
   it('ошибка службы анализа не останавливает выгрузку', async () => {

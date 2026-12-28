@@ -52,9 +52,10 @@ describe('Сайдкар без ключа и адреса портала', () =
       seen.add(file)
       const text = fs.readFileSync(file, 'utf8')
       assert.ok(!/\bimport\(/.test(text), `${file}: динамический импорт не проверить`)
-      for (const [, spec] of text.matchAll(/^\s*(?:import|export)\s[^'"\n]*?from\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
+      for (const [, from, bare] of text.matchAll(/^\s*(?:import|export)\s[^'"]*?\sfrom\s+['"]([^'"]+)['"]|^\s*import\s+['"]([^'"]+)['"]/gm)) {
+        const spec = from ?? bare
         if (spec?.startsWith('.')) walk(path.resolve(path.dirname(file), spec))
-        else if (spec) assert.ok(spec.startsWith('node:'), `${file}: ${spec}`)
+        else assert.ok(spec.startsWith('node:'), `${file}: ${spec}`)
       }
     }
     walk(SIDECAR)
@@ -150,6 +151,15 @@ describe('Передача заданий', { skip: !posix && 'подделка 
     const { folders } = writeTask({ attempt: 2 })
     await sidecar().scan()
     assert.deepEqual(agent.calls().map((c) => c.command), ['new-conversation', 'send-message', 'new-conversation'])
+    assert.equal(dispatchOf(folders).state, 'sent')
+  })
+
+  it('папки данных сайдкара ещё нет — создаётся, задание отправляется один раз', async () => {
+    const stateDir = path.join(base, 'ещё не создана', 'data')
+    const { folders } = writeTask()
+    await sidecar({ stateDir }).scan()
+    await sidecar({ stateDir }).scan()
+    assert.equal(agent.calls().length, 1)
     assert.equal(dispatchOf(folders).state, 'sent')
   })
 

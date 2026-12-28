@@ -29,7 +29,10 @@ export function createSidecar({ dir, stateDir, log, env = process.env, platform 
   let controller = null
   let loops = []
 
-  const save = () => atomicWriteFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { fsp })
+  const save = async () => {
+    await fsp.mkdir(stateDir, { recursive: true })
+    await atomicWriteFile(stateFile, `${JSON.stringify(state, null, 2)}\n`, { fsp })
+  }
   async function load() {
     if (state) return
     const raw = await readJsonFile(stateFile, { fsp }).catch(() => null)

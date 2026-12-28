@@ -145,9 +145,13 @@ export function createAnalysisService({
   }
 
   const remember = (jobId) => { state.finished = [...state.finished.filter((id) => id !== jobId), jobId].slice(-MAX_FINISHED) }
+  // Занятый файл (открыт в другой программе) не должен мешать закрыть задание: остаток уберётся при следующей подготовке
+  // папки с этим номером.
   async function removeFolders(job) {
-    await fsp.rm(work.job(job.number).folder, { recursive: true, force: true })
-    await fsp.rm(stagingOf(job.jobId), { recursive: true, force: true })
+    for (const dir of [work.job(job.number).folder, stagingOf(job.jobId)]) {
+      await fsp.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+        .catch((err) => log.warn('analysis_cleanup_failed', { number: job.number, code: err?.code ?? null }))
+    }
   }
 
   async function drop(reason) {

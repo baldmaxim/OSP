@@ -148,7 +148,7 @@ describe('Готовность папки заявки', () => {
     api.patchRequest(requestId, (pkg) => { pkg.files.push(storedFile(api, { n: 98, name: 'Досланный.docx' })) })
     await env.drive(service)
     assert.equal(api.job(jobId).state, 'waiting')
-    assert.equal(api.job(jobId).claims, 0)
+    assert.deepEqual(api.analysisCalls().filter((c) => c.path.endsWith('/claim')), [], 'чужую версию документов программа и не пытается брать')
 
     await env.cycle()
     await env.drive(service)
@@ -493,6 +493,21 @@ describe('Срок, сбои и отзыв', () => {
     await env.drive(env.service())
     assert.equal(api.job(jobId).failure, 'timeout')
     assert.equal(env.state().job, null)
+  })
+
+  it('папку задания не удаётся убрать (файл занят) — задание всё равно закрывается', async () => {
+    const { jobId } = await prepared()
+    const fsp = { ...fs.promises, rm: async (target, options) => {
+      if (String(target) === env.folder().folder && fs.existsSync(env.folder().resultFile)) throw Object.assign(new Error('занят'), { code: 'EBUSY' })
+      return fs.promises.rm(target, options)
+    } }
+    const service = env.service({ fsp })
+    await env.drive(service)
+    answer(env)
+    await env.drive(service)
+    assert.equal(api.job(jobId).state, 'done')
+    assert.equal(env.state().job, null)
+    assert.equal(env.logged('analysis_cleanup_failed').length, 1)
   })
 
   it('запись о задании повреждена — служба начинает заново', async () => {
