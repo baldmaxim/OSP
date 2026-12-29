@@ -3,7 +3,9 @@ import DocCheckCardMenu from './DocCheckCardMenu'
 import DocCheckColumn, { SLOT_AT_END } from './DocCheckColumn'
 import { dragCard, panByDrag, pressedScrollbar } from './boardGestures'
 import {
+  CANCELLED,
   COLUMN_SORTS,
+  NO_IV_VISA,
   availableStatuses,
   boardColumns,
   columnSortOf,
@@ -35,6 +37,15 @@ const CONTROLS = 'button:not(.dc-card-title), input, select, textarea, label, .f
 const SCROLL_KEY = 'docCheckBoardScroll'
 const SORT_KEY = 'docCheckColumnSort'
 const EMPTY = []
+// Сворачиваются только «Отмена заявки» и «Нет визы ИВ». Ключи — прежних кнопок «Скрыть…»: у кого колонка была скрыта, она
+// откроется свёрнутой.
+const COLLAPSE_KEYS = { [CANCELLED]: 'docCheckHideCancelled', [NO_IV_VISA]: 'docCheckHideNoIvVisa' }
+
+function readCollapsed() {
+  return Object.fromEntries(Object.entries(COLLAPSE_KEYS).map(([status, key]) => {
+    try { return [status, localStorage.getItem(key) === 'true'] } catch { return [status, false] }
+  }))
+}
 
 function readSorts() {
   try { return normalizeColumnSorts(JSON.parse(localStorage.getItem(SORT_KEY) || 'null')) } catch { return {} }
@@ -56,10 +67,10 @@ const placeOf = (byColumn, status, id) => {
 }
 
 // addOnly — колонка, куда может добавлять тот, у кого нет права правки, а есть право создания (20270102: только «Новые заявки»).
-// hiddenStatuses — колонки, скрытые кнопками над доской («Скрыть «Отмена заявки»», «Скрыть «Нет визы ИВ»»): ни колонки, ни её
-// заявок (страница их и так не передаёт); перенести заявку туда меню карточки по-прежнему может.
+// Свёрнутые колонки (COLLAPSE_KEYS) помнит браузер; это вид только доски — реестр показывает все заявки. Бросок на свёрнутую
+// полосу ставит карточку наверх колонки.
 function DocCheckBoard({
-  requests, employees, canEdit, addOnly = null, hasBoardFields, hiddenStatuses = EMPTY,
+  requests, employees, canEdit, addOnly = null, hasBoardFields,
   onOpen, onMove, onAdd, onToggleDone, onCardAction, onArchiveDone,
 }) {
   // { id, origin: { column, beforeId }, target: { column, beforeId } | null }
@@ -75,14 +86,19 @@ function DocCheckBoard({
     try { localStorage.setItem(SORT_KEY, JSON.stringify(sorts)) } catch { /* приватный режим */ }
   }, [sorts])
 
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+  const changeCollapsed = useCallback((status, on) => {
+    setCollapsed(prev => ({ ...prev, [status]: on }))
+    try { localStorage.setItem(COLLAPSE_KEYS[status], JSON.stringify(on)) } catch { /* приватный режим */ }
+  }, [])
+
   const statuses = availableStatuses(hasBoardFields)
 
   // Раскладка считается заново только при новых заявках: перетаскивание меняет лишь подсветку.
   const { byColumn, allColumns } = useMemo(() => {
-    const columns = boardColumns(hasBoardFields).filter(c => !hiddenStatuses.includes(c.value))
+    const columns = boardColumns(hasBoardFields)
     const map = new Map(columns.map(c => [c.value, []]))
     for (const r of requests) {
-      if (hiddenStatuses.includes(r.status)) continue
       // Статус вне справочника (убранная колонка, ручная правка в БД) не должен
       // прятать заявку — заводим для него колонку на лету.
       if (!map.has(r.status)) map.set(r.status, [])
@@ -94,7 +110,7 @@ function DocCheckBoard({
       byColumn: map,
       allColumns: [...columns, ...extra.map(extraColumn)],
     }
-  }, [requests, hasBoardFields, sorts, hiddenStatuses])
+  }, [requests, hasBoardFields, sorts])
 
   // Пока несут карточку, заявки могли перечитаться: бросок решается по свежим данным.
   const latest = useRef(null)
@@ -123,6 +139,11 @@ function DocCheckBoard({
         const { byColumn: columns, onMove: move, onCardAction: cardAction, sorts: current } = latest.current
         const fresh = findRequest(columns, id)
         if (!target || !fresh) return
+        // Свёрнутая полоса: мест внутри не видно — в другую колонку наверх (как перенос из меню).
+        if (target.collapsed) {
+          if (target.column !== fresh.status) cardAction(fresh, 'status', target.column)
+          return
+        }
         const place = placeOf(columns, fresh.status, id)
         if (target.column === place.column && target.beforeId === place.beforeId) return
         // Колонка по дате: место решает дата, в своём порядке — наверх (moveTo страницы); своя колонка — без изменений.
@@ -195,6 +216,8 @@ function DocCheckBoard({
             isOver={drag?.target?.column === col.value}
             slotBefore={slotIn(col, sort)}
             liftedId={drag?.origin.column === col.value ? drag.id : null}
+            collapsed={collapsed[col.value] === true}
+            onCollapsedChange={COLLAPSE_KEYS[col.value] ? changeCollapsed : undefined}
             onOpen={onOpen}
             onAdd={onAdd}
             onToggleDone={onToggleDone}

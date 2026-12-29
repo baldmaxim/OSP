@@ -1,6 +1,6 @@
-import { Fragment, memo } from 'react'
+import { Fragment, memo, useLayoutEffect, useRef } from 'react'
 import DocCheckCard from './DocCheckCard'
-import { IconArchive, IconSortManual, IconSortNewest, IconSortOldest } from '../icons/ActionIcons'
+import { IconArchive, IconColumnCollapse, IconColumnExpand, IconSortManual, IconSortNewest, IconSortOldest } from '../icons/ActionIcons'
 import { CLOSED_DOC_CHECK_STATUSES, COLUMN_SORTS, nextColumnSort } from '../../utils/docCheckHelpers'
 
 // Значение slotBefore «встанет последней»: id карточки им быть не может.
@@ -34,16 +34,52 @@ function SortButton({ column, sort, onSortChange }) {
 // slotBefore — перед какой карточкой заглушка места (SLOT_AT_END — в конце), liftedId — карточка, которую сейчас несут: её
 // место занимает заглушка. Колонка статуса вне справочника (kind 'extra' — статус, которого нет в DOC_CHECK_STATUSES) карточки не
 // принимает: вытащить из неё можно, бросить в неё — нет.
+// onCollapsedChange есть только у колонок, которые сворачиваются; свёрнутая (collapsed) — узкая полоса той же высоты: вся она
+// кнопка «Развернуть», карточек в ней нет, число — то же, что в шапке развёрнутой (с учётом фильтров).
 function DocCheckColumn({
   col, sort, list, employees, canEdit, hasBoardFields, canAdd, isOver, slotBefore, liftedId,
+  collapsed, onCollapsedChange,
   onSortChange, onOpen, onAdd, onToggleDone, onMenu, onArchiveDone,
 }) {
+  // Нажатая кнопка пропадает вместе с прежним видом колонки — фокус переходит на парную.
+  const toggleRef = useRef(null)
+  const refocus = useRef(false)
+  useLayoutEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    toggleRef.current?.focus()
+  }, [collapsed])
+  const toggle = () => {
+    refocus.current = true
+    onCollapsedChange(col.value, !collapsed)
+  }
+
   const shown = list.filter(r => r.id !== liftedId).length
   const classes = ['dc-column', col.className, isOver && 'is-over'].filter(Boolean).join(' ')
   const slot = <div className="dc-card-slot" aria-hidden="true" />
+  const droppable = col.kind === 'status' ? 'true' : 'false'
+
+  if (collapsed) {
+    return (
+      <section className={`${classes} is-collapsed`} aria-label={col.label} data-status={col.value} data-droppable={droppable} data-collapsed="true">
+        <button
+          ref={toggleRef}
+          type="button"
+          className="dc-column-expand"
+          aria-label={`Развернуть колонку «${col.label}», заявок: ${list.length}`}
+          title={`Развернуть «${col.label}»`}
+          onClick={toggle}
+        >
+          <span className="dc-column-expand-icon"><IconColumnExpand size={15} /></span>
+          <span className="dc-column-count">{list.length}</span>
+          <span className="dc-column-vtitle">{col.label}</span>
+        </button>
+      </section>
+    )
+  }
 
   return (
-    <section className={classes} data-status={col.value} data-droppable={col.kind === 'status' ? 'true' : 'false'}>
+    <section className={classes} data-status={col.value} data-droppable={droppable}>
       <header className="dc-column-head">
         <div className="dc-column-top">
           <h3 className="dc-column-title" title={col.label}>{col.label}</h3>
@@ -57,6 +93,16 @@ function DocCheckColumn({
               title="Отправить завершённые в архив"
               onClick={() => onArchiveDone(list)}
             ><IconArchive size={15} /></button>
+          )}
+          {onCollapsedChange && (
+            <button
+              ref={toggleRef}
+              type="button"
+              className="dc-icon-btn dc-column-collapse"
+              aria-label={`Свернуть колонку «${col.label}»`}
+              title="Свернуть"
+              onClick={toggle}
+            ><IconColumnCollapse size={15} /></button>
           )}
           {canAdd && (
             <button

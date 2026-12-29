@@ -6,6 +6,8 @@
 //   • кружок «завершить», меню карточки (цвет, перенос в колонку, архив), «+ Добавить заявку» в колонке,
 //     «В архив» у «Завершено» и «Архив» с возвратом, перетаскивание; в базу — только сменившийся порядок;
 //   • шапка: объект — выпадающим списком (со счётчиком заявок); ни плашек объектов, ни «Мои заявки», ни фильтра меток;
+//   • «Отмена заявки» и «Нет визы ИВ» сворачиваются в узкие полосы (29.12.2026): реестр показывает все заявки, бросок на полосу
+//     ставит карточку наверх колонки;
 //   • жесты мышью (boardGestures.js): предпросмотр и заглушка места, автопрокрутка, Escape; касание карточки не двигает её;
 //     прокрутка удержанием; шапка в две низкие строки, доска на всё окно; «Удалённые»: кто удалил;
 //   • колонок 20261113 ещё нет — доска как раньше, без ошибок; без права правки — только просмотр.
@@ -142,14 +144,15 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     await stand?.server.close()
   })
 
-  const openPage = async (extra = '') => {
-    const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1700, height: 950 } })
+  const openPage = async (extra = '', { route = '/doc-check-requests', init, initArg, ...options } = {}) => {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1700, height: 950 }, ...options })
+    if (init) await context.addInitScript(init, initArg)
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', (d) => d.accept())
-    await page.goto(`${stand.url}?route=/doc-check-requests&docCheck=1&latency=0${extra}`)
+    await page.goto(`${stand.url}?route=${encodeURIComponent(route)}&docCheck=1&latency=0${extra}`)
     await page.locator('.dc-board, .dc-error').first().waitFor({ timeout: 120000 })
     return { page, errors, close: () => context.close().catch(() => {}) }
   }
@@ -168,6 +171,18 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     const r = window.__fakeDb.doc_check_requests.find((q) => q.id === x)
     return r && { status: r.status, sort_order: r.sort_order, color: r.color, archived_at: r.archived_at, labels: r.labels }
   }, id)
+  // Свёрнутые колонки. Ключи браузера — прежних кнопок «Скрыть…».
+  const strip = (page, status) => page.locator(`.dc-column.is-collapsed[data-status="${status}"]`)
+  const collapsed = (page) => page.locator('.dc-column.is-collapsed').evaluateAll((els) => els.map((el) => el.dataset.status))
+  const focused = (page) => page.evaluate(() => document.activeElement?.getAttribute('aria-label'))
+  const stored = (page) => page.evaluate(() => [localStorage.getItem('docCheckHideCancelled'), localStorage.getItem('docCheckHideNoIvVisa')])
+  // Выбор, сохранённый до открытия страницы, — один раз на вкладку: после обновления действует то, что записала сама страница.
+  const saved = (keys) => {
+    if (sessionStorage.getItem('saved')) return
+    sessionStorage.setItem('saved', '1')
+    for (const key of keys) localStorage.setItem(key, 'true')
+  }
+  const BOTH = { init: saved, initArg: ['docCheckHideCancelled', 'docCheckHideNoIvVisa'] }
 
   it('доска: колонки, счётчики, карточка как на прежней доске; «Сводки» и «Проверки документов» нет, чужой статус — колонкой без «+»', async () => {
     const { page, errors, close } = await openPage()
@@ -271,108 +286,262 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     }
   })
 
-  it('«Нет визы ИВ» — вторая слева, после «Отмены заявки»; «Скрыть «Нет визы ИВ»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
-    const { page, errors, close } = await openPage()
+  it('«Отмена заявки» и «Нет визы ИВ» — слева; только они сворачиваются в полосу, мышью и клавиатурой, фокус — на парной кнопке; выбор помнит браузер, «Сбросить» не снимает', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1')
     try {
-      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'no_iv_visa')
-      assert.equal(await page.locator('.dc-column-title').nth(1).textContent(), 'Нет визы ИВ')
-      assert.equal(await column(page, 'no_iv_visa').getAttribute('data-droppable'), 'true')
-      assert.equal(await column(page, 'no_iv_visa').locator('.dc-column-add').count(), 1)
-      // Перенос из меню карточки — как в любую колонку; в базу — новый статус.
-      await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Нет визы ИВ' }).click()
-      await column(page, 'no_iv_visa').locator('.dc-card[data-id="dcr-1"]').waitFor()
-      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-1').status === 'no_iv_visa')
+      assert.deepEqual(await page.locator('.dc-column-title').evaluateAll((els) => els.slice(0, 2).map((el) => el.textContent)),
+        ['Отмена заявки', 'Нет визы ИВ'])
+      for (const status of ['cancelled', 'no_iv_visa']) {
+        assert.equal(await column(page, status).getAttribute('data-droppable'), 'true')
+        assert.equal(await column(page, status).locator('.dc-column-add').count(), 1)
+      }
+      assert.equal(await page.getByText(/^Скрыть «/).count(), 0, 'кнопок «Скрыть…» над доской нет')
+      assert.deepEqual(await page.locator('.dc-column:has(.dc-column-collapse)').evaluateAll((els) => els.map((el) => el.dataset.status)),
+        ['cancelled', 'no_iv_visa'])
+      assert.deepEqual(await collapsed(page), [])
 
-      const toggle = page.locator('.dc-toolbar .dc-hide-col', { hasText: 'Нет визы ИВ' })
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
-      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ»')
-      await toggle.click()
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Нет визы ИВ» (1)')
-      assert.equal(await column(page, 'no_iv_visa').count(), 0)
-      assert.equal(await page.locator('.dc-card[data-id="dcr-1"]').count(), 0)
-      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'new')
-      // Реестр — тоже без её заявок; остальные на месте.
+      // Мышью. Полоса той же высоты, что соседние колонки; число на ней — как в шапке, названо и в подсказке.
+      await page.getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
+      assert.deepEqual(await collapsed(page), ['cancelled'])
+      assert.equal(await focused(page), 'Развернуть колонку «Отмена заявки», заявок: 2')
+      const cancelled = strip(page, 'cancelled')
+      assert.equal(await cancelled.locator('.dc-column-count').textContent(), '2')
+      assert.equal(await cancelled.locator('.dc-column-vtitle').textContent(), 'Отмена заявки')
+      assert.equal(await cancelled.getByRole('button').getAttribute('title'), 'Развернуть «Отмена заявки»')
+      assert.equal(await cancelled.locator('.dc-card, .dc-column-head, .dc-column-add').count(), 0)
+      const box = await cancelled.boundingBox()
+      assert.ok(box.width <= 40, `полоса узкая: ${box.width}`)
+      assert.equal(Math.round(box.height), Math.round((await column(page, 'done').boundingBox()).height))
+      // Кнопка — вся полоса, а не только значок.
+      await cancelled.click({ position: { x: box.width / 2, y: box.height - 30 } })
+      assert.deepEqual(await collapsed(page), [])
+      assert.equal(await focused(page), 'Свернуть колонку «Отмена заявки»')
+      assert.deepEqual(await cardsIn(page, 'cancelled'), ['dcr-3', 'dcr-6'])
+
+      // Клавиатурой: Enter и пробел.
+      await page.getByRole('button', { name: 'Свернуть колонку «Нет визы ИВ»' }).focus()
+      await page.keyboard.press('Enter')
+      assert.equal(await focused(page), 'Развернуть колонку «Нет визы ИВ», заявок: 1')
+      await page.keyboard.press('Space')
+      assert.equal(await focused(page), 'Свернуть колонку «Нет визы ИВ»')
+      await page.keyboard.press('Enter')
+      assert.deepEqual(await collapsed(page), ['no_iv_visa'])
+      assert.deepEqual(await stored(page), ['false', 'true'])
+
+      // Перенос из меню карточки в свёрнутую колонку: число на полосе растёт.
+      await column(page, 'cancelled').getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
+      await column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"] .dc-card-more').click()
+      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Отмена заявки' }).click()
+      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-2').status === 'cancelled')
+      assert.equal(await strip(page, 'cancelled').locator('.dc-column-count').textContent(), '3')
+      assert.equal(await page.locator('.dc-card[data-id="dcr-2"]').count(), 0)
+
+      // Реестр сворачивание не трогает: в нём все заявки.
       await page.getByRole('tab', { name: 'Реестр' }).click()
       await page.locator('.dc-table').waitFor()
-      assert.equal(await page.locator('tr[data-dc-open="dcr-1"]').count(), 0)
-      assert.equal(await page.locator('tr[data-dc-open="dcr-2"]').count(), 1)
+      for (const id of ['dcr-1', 'dcr-2', 'dcr-3', 'dcr-6']) assert.equal(await page.locator(`tr[data-dc-open="${id}"]`).count(), 1, id)
       await page.getByRole('tab', { name: 'Доска' }).click()
       await page.locator('.dc-board').waitFor()
-
-      // После обновления страницы — так же скрыта; «Сбросить» снимает поиск, но не скрытие.
-      await page.reload()
-      await page.locator('.dc-board').waitFor({ timeout: 120000 })
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal(await column(page, 'no_iv_visa').count(), 0)
+      assert.deepEqual(await collapsed(page), ['cancelled', 'no_iv_visa'])
       await page.locator('.dc-search').fill('Подрядчик')
       await page.locator('.dc-toolbar .dc-reset').click()
-      assert.equal(await page.locator('.dc-search').inputValue(), '')
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal(await column(page, 'no_iv_visa').count(), 0)
+      assert.deepEqual(await collapsed(page), ['cancelled', 'no_iv_visa'])
 
-      await toggle.click()
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
-      assert.equal(await page.locator('.dc-column').nth(1).getAttribute('data-status'), 'no_iv_visa')
-      // Стенд после обновления страницы засевает базу заново: в колонке — то, что в базе стенда.
-      assert.deepEqual(await cardsIn(page, 'no_iv_visa'),
-        await page.evaluate(() => window.__fakeDb.doc_check_requests.filter((r) => r.status === 'no_iv_visa' && !r.deleted_at && !r.archived_at).map((r) => r.id)))
-      assert.equal(await page.evaluate(() => localStorage.getItem('docCheckHideNoIvVisa')), 'false')
+      // После обновления страницы — так же; развёрнутая остаётся развёрнутой.
+      await strip(page, 'cancelled').getByRole('button').click()
+      await page.reload()
+      await page.locator('.dc-board').waitFor({ timeout: 120000 })
+      assert.deepEqual(await collapsed(page), ['no_iv_visa'])
+      assert.deepEqual(await stored(page), ['false', 'true'])
       assert.deepEqual(errors, [])
     } finally {
       await close()
     }
   })
 
-  it('«Отмена заявки» — самая левая колонка; «Скрыть «Отмена заявки»» прячет её и её заявки на доске и в реестре, выбор помнит браузер, «Сбросить» не снимает', async () => {
-    const { page, errors, close } = await openPage()
+  it('у кого колонка была скрыта кнопкой «Скрыть…», она открывается свёрнутой; ссылка на заявку из неё открывает окно', async () => {
+    for (const [key, status, id, number] of [
+      ['docCheckHideCancelled', 'cancelled', 'dcr-3', 'ID 3'],
+      ['docCheckHideNoIvVisa', 'no_iv_visa', 'dcr-1', 'ID 1'],
+    ]) {
+      const { page, errors, close } = await openPage('&dcFolded=1', { route: `/doc-check-requests?request=${id}`, init: saved, initArg: [key] })
+      try {
+        const modal = page.locator('.dc-detail-modal')
+        await modal.waitFor()
+        assert.equal(await modal.locator('.dc-detail-sub .dc-chip--id').textContent(), number)
+        assert.deepEqual(await collapsed(page), [status], key)
+        await modal.locator('.modal-close').click()
+        await modal.waitFor({ state: 'detached' })
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  it('число на полосе — как в шапке развёрнутой колонки: с учётом поиска и фильтров', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1', BOTH)
     try {
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'cancelled')
-      assert.equal(await page.locator('.dc-column-title').first().textContent(), 'Отмена заявки')
-      assert.equal(await column(page, 'cancelled').getAttribute('data-droppable'), 'true')
-      assert.equal(await column(page, 'cancelled').locator('.dc-column-add').count(), 1)
-      // Перенос из меню карточки — как в любую колонку; в базу — новый статус.
-      await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Отмена заявки' }).click()
-      await column(page, 'cancelled').locator('.dc-card[data-id="dcr-1"]').waitFor()
-      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-1').status === 'cancelled')
+      const folded = async () => { const all = await counts(page); return [all.cancelled, all.no_iv_visa] }
+      assert.deepEqual(await folded(), [2, 1])
+      await page.locator('.dc-search').fill('СУ2-006')
+      assert.deepEqual(await folded(), [1, 0])
+      await strip(page, 'cancelled').getByRole('button').click()
+      assert.equal(await column(page, 'cancelled').locator('.dc-column-count').textContent(), '1')
+      assert.deepEqual(await cardsIn(page, 'cancelled'), ['dcr-6'])
+      await column(page, 'cancelled').getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
+      await page.locator('.dc-reset').click()
+      await pickObject(page, 'Бизнес-центр')
+      assert.deepEqual(await folded(), [1, 0])
+      await page.locator('.dc-reset').click()
+      assert.deepEqual(await folded(), [2, 1])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
 
-      const toggle = page.locator('.dc-toolbar .dc-hide-col', { hasText: 'Отмена заявки' })
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
-      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Отмена заявки»')
-      await toggle.click()
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal((await toggle.textContent()).trim(), 'Скрыть «Отмена заявки» (1)')
-      assert.equal(await column(page, 'cancelled').count(), 0)
-      assert.equal(await page.locator('.dc-card[data-id="dcr-1"]').count(), 0)
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'no_iv_visa')
-      // Реестр — тоже без её заявок; остальные на месте.
+  it('карточку бросают на свёрнутую полосу — мышью, в том числе у края окна: она встаёт наверх колонки', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1', { ...BOTH, viewport: { width: 900, height: 950 } })
+    try {
+      await page.evaluate(() => {
+        window.__updates = []
+        window.__fakeHold = ({ table, op, patch, payload }) => {
+          if (table === 'doc_check_requests' && op === 'update') window.__updates.push(patch ?? payload)
+          return {}
+        }
+        // «Завершено» — у левого края окна, полосы — за ним: доска подъедет к ним сама.
+        document.querySelector('.dc-column[data-status="done"]').scrollIntoView({ inline: 'start', block: 'nearest' })
+      })
+      assert.ok(await boardLeft(page) > 100, 'полосы за краем')
+      const card = await column(page, 'done').locator('.dc-card[data-id="dcr-4"]').boundingBox()
+      await page.mouse.move(card.x + 60, card.y + 10)
+      await page.mouse.down()
+      await page.mouse.move(20, card.y + 300, { steps: 8 })
+      await page.waitForFunction(() => document.querySelector('.dc-board').scrollLeft === 0, null, { timeout: 8000 })
+      await page.locator('.dc-column.is-collapsed.is-over[data-status="cancelled"]').waitFor()
+      assert.equal(await page.locator('.dc-card-slot').count(), 0, 'мест внутри полосы нет — подсвечена она сама')
+      await page.mouse.up()
+      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-4').status === 'cancelled')
+      // Наверх — над dcr-3 (номер 2), а не в конец под dcr-6.
+      assert.deepEqual(await page.evaluate(() => window.__updates), [{ status: 'cancelled', sort_order: 3 }])
+      assert.equal(await strip(page, 'cancelled').locator('.dc-column-count').textContent(), '3')
+      assert.equal(await page.locator('.dc-detail-modal, .dc-drag-ghost').count(), 0)
+      await strip(page, 'cancelled').getByRole('button').click()
+      assert.deepEqual(await cardsIn(page, 'cancelled'), ['dcr-4', 'dcr-3', 'dcr-6'])
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('статус сменился, пока карточку несли к полосе этой колонки: бросок ничего не пишет', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1', BOTH)
+    try {
+      await press(page, 'in_progress', 'dcr-2')
+      const box = await strip(page, 'cancelled').boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + 300, { steps: 8 })
+      await page.locator('.dc-column.is-collapsed.is-over').waitFor()
+      // Коллега уже отменил заявку: тихое перечитывание при возврате на вкладку (не чаще раза в 30 с).
+      await page.evaluate(() => {
+        Object.assign(window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-2'), { status: 'cancelled', sort_order: 9 })
+        window.__fakeTouch('doc_check_requests')
+        const real = Date.now.bind(Date)
+        Date.now = () => real() + 120000
+        window.dispatchEvent(new Event('focus'))
+      })
+      await page.waitForFunction(() => document.querySelector('.dc-column[data-status="cancelled"] .dc-column-count').textContent === '3')
+      await page.mouse.move(box.x + box.width / 2, box.y + 320, { steps: 2 })
+      await page.mouse.up()
+      await page.waitForTimeout(200)
+      assert.equal(await writes(page), 0)
+      assert.equal(await page.locator('.dc-drag-ghost, .dc-card-slot, .dc-gesture-veil, .dc-detail-modal').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('без права правки колонки сворачиваются и разворачиваются так же', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1&canEdit=0', { init: saved, initArg: ['docCheckHideNoIvVisa'] })
+    try {
+      assert.deepEqual(await collapsed(page), ['no_iv_visa'])
+      await strip(page, 'no_iv_visa').getByRole('button').click()
+      assert.deepEqual(await cardsIn(page, 'no_iv_visa'), ['dcr-1'])
+      await page.getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
+      assert.deepEqual(await collapsed(page), ['cancelled'])
+      assert.deepEqual(await stored(page), ['true', 'false'])
+      assert.equal(await writes(page), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('выбор в браузере не читается или испорчен: колонки развёрнуты, доска и сворачивание работают', async () => {
+    const broken = () => {
+      for (const name of ['getItem', 'setItem']) {
+        const real = Storage.prototype[name]
+        Storage.prototype[name] = function (key, ...rest) {
+          if (String(key).startsWith('docCheckHide')) throw new Error('хранилище недоступно')
+          return real.call(this, key, ...rest)
+        }
+      }
+    }
+    const garbage = () => {
+      localStorage.setItem('docCheckHideCancelled', '{мусор')
+      localStorage.setItem('docCheckHideNoIvVisa', '1')
+    }
+    for (const init of [broken, garbage]) {
+      const { page, errors, close } = await openPage('', { init })
+      try {
+        assert.deepEqual(await collapsed(page), [])
+        await page.getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
+        assert.deepEqual(await collapsed(page), ['cancelled'])
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
+  it('телефон: «Фильтры (N)» не считает свёрнутые колонки, полосы помещаются и раскрываются касанием; реестр — со всеми заявками', async () => {
+    const { page, errors, close } = await openPage('&dcFolded=1&shell=1',
+      { ...BOTH, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+    try {
+      const filters = page.locator('.dc-filters-btn')
+      assert.equal((await filters.textContent()).trim(), 'Фильтры')
+      await filters.tap()
+      assert.equal(await page.getByText(/^Скрыть «/).count(), 0)
+      await pickObject(page, 'Бизнес-центр')
+      assert.equal((await filters.textContent()).trim(), 'Фильтры (1)')
+      await page.locator('.dc-reset').click()
+      await filters.tap()
+
+      const geo = await page.evaluate(() => ({
+        wide: document.documentElement.scrollWidth - window.innerWidth,
+        columns: [...document.querySelectorAll('.dc-column')].map((el) => {
+          const r = el.getBoundingClientRect()
+          return { folded: el.classList.contains('is-collapsed'), left: r.left, right: r.right, height: r.height }
+        }),
+      }))
+      assert.equal(geo.wide, 0, 'страница не шире экрана')
+      const strips = geo.columns.filter((c) => c.folded)
+      const tallest = Math.max(...geo.columns.filter((c) => !c.folded).map((c) => c.height))
+      for (const s of strips) {
+        assert.ok(s.right - s.left <= 40 && s.left >= 0 && s.right <= 390, `полоса на экране: ${s.left}–${s.right}`)
+        assert.ok(s.height >= tallest - 1, `полоса во всю высоту доски: ${s.height} и ${tallest}`)
+      }
+      assert.ok(geo.columns[2].left < 390, 'рядом с полосами виден край следующей колонки')
+
+      await strip(page, 'cancelled').getByRole('button').tap()
+      assert.deepEqual(await collapsed(page), ['no_iv_visa'])
+      await page.getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).tap()
+      assert.deepEqual(await collapsed(page), ['cancelled', 'no_iv_visa'])
+
       await page.getByRole('tab', { name: 'Реестр' }).click()
-      await page.locator('.dc-table').waitFor()
-      assert.equal(await page.locator('tr[data-dc-open="dcr-1"]').count(), 0)
-      assert.equal(await page.locator('tr[data-dc-open="dcr-2"]').count(), 1)
-      await page.getByRole('tab', { name: 'Доска' }).click()
-      await page.locator('.dc-board').waitFor()
-
-      // После обновления страницы — так же скрыта; «Сбросить» снимает поиск, но не скрытие.
-      await page.reload()
-      await page.locator('.dc-board').waitFor({ timeout: 120000 })
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal(await column(page, 'cancelled').count(), 0)
-      await page.locator('.dc-search').fill('Подрядчик')
-      await page.locator('.dc-toolbar .dc-reset').click()
-      assert.equal(await page.locator('.dc-search').inputValue(), '')
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'true')
-      assert.equal(await column(page, 'cancelled').count(), 0)
-
-      await toggle.click()
-      assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
-      assert.equal(await page.locator('.dc-column').first().getAttribute('data-status'), 'cancelled')
-      // Стенд после обновления страницы засевает базу заново: в колонке — то, что в базе стенда.
-      assert.deepEqual(await cardsIn(page, 'cancelled'),
-        await page.evaluate(() => window.__fakeDb.doc_check_requests.filter((r) => r.status === 'cancelled' && !r.deleted_at && !r.archived_at).map((r) => r.id)))
-      assert.equal(await page.evaluate(() => localStorage.getItem('docCheckHideCancelled')), 'false')
+      await page.locator('.dc-mcards').waitFor()
+      for (const id of ['dcr-1', 'dcr-3', 'dcr-6']) assert.equal(await page.locator(`.dc-mcard[data-dc-open="${id}"]`).count(), 1, id)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -994,7 +1163,12 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       }))
       assert.ok(geo.top >= 52, `шапка не под полосой меню: ${geo.top}`)
       assert.equal(geo.wide, 0)
-      await column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"]').tap()
+      // Карточку за краем экрана браузер не раскладывает (content-visibility), и её высота — оценка: касаемся, когда она
+      // подъехала и нарисована, как палец.
+      const card = column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"]')
+      await card.scrollIntoViewIfNeeded()
+      await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+      await card.tap()
       await page.locator('.dc-detail-modal').waitFor()
       assert.equal(await page.locator('.dc-drag-ghost').count(), 0)
     } finally {

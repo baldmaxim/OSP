@@ -1776,6 +1776,13 @@ if (params.get('docCheck') === '1') {
       assignee_ids: n % 3 ? ['user-2'] : ['user-3'], manual_assignees: n % 4 ? [] : ['Сидорова Анна Павловна'],
       labels: n % 6 ? [] : ['Переподписание'], due_date: n % 7 ? null : day(n % 30) }))
   }
+  // dcFolded=1 — заявки в сворачиваемых колонках: «Отмена заявки» — dcr-3 и dcr-6, «Нет визы ИВ» — dcr-1.
+  if (params.get('dcFolded') === '1') {
+    const move = (id, status, sort_order) => Object.assign(fdb.doc_check_requests.find((r) => r.id === id), { status, sort_order })
+    move('dcr-3', 'cancelled', 2)
+    move('dcr-6', 'cancelled', 1)
+    move('dcr-1', 'no_iv_visa', 1)
+  }
   // dcDates=1 — ДП из «Сводки» добавлены в разные дни; у самой старой — самый большой номер порядка своей колонки.
   if (params.get('dcDates') === '1') {
     const dated = (id, created_at, o) => Object.assign(fdb.doc_check_requests.find((r) => r.id === id), { created_at }, o)

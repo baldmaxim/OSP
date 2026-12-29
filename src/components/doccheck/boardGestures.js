@@ -97,6 +97,8 @@ function findTarget(box, x, y, draggedId) {
   }
   column ||= columns[columns.length - 1]
   if (!column || column.dataset.droppable !== 'true') return null
+  // Свёрнутая колонка — карточек в ней не видно, места внутри выбирать не из чего.
+  if (column.dataset.collapsed) return { column: column.dataset.status, beforeId: null, collapsed: true }
   const body = column.querySelector('.dc-column-body')
   const bodyRect = body.getBoundingClientRect()
   const py = Math.min(Math.max(y, bodyRect.top), bodyRect.bottom)

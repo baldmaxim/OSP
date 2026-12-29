@@ -226,6 +226,59 @@
 .dc-icon-btn:hover, .dc-icon-btn.is-active { border-color: var(--border-color); background: var(--bg-secondary); color: var(--text-primary); }
 .dc-column-add { color: var(--ui-link); font-size: 1.125rem; line-height: 1; font-weight: var(--ui-medium); }
 
+/* Свёрнутая колонка («Отмена заявки», «Нет визы ИВ»): узкая полоса той же высоты, что соседние. Вся полоса — кнопка
+   «Развернуть»: значок, число заявок и название столбиком — две голые полосы различались бы одним цветом. Цвет статуса — в
+   верхней черте и лёгкой заливке. */
+.dc-column.is-collapsed {
+  flex: 0 0 2.25rem;
+  align-self: stretch;
+  background: color-mix(in srgb, var(--dcs) 10%, var(--bg-tertiary));
+}
+[data-theme='dark'] .dc-column.is-collapsed { background: color-mix(in srgb, var(--dcs) 12%, var(--bg-secondary)); }
+.dc-column.is-collapsed.is-over { background: color-mix(in srgb, var(--primary-color) 22%, var(--bg-tertiary)); box-shadow: inset 0 0 0 1px var(--primary-color); }
+.dc-column-expand {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 0;
+  padding: 0.1875rem 0 0.5rem;
+  border: 0;
+  border-radius: 0 0 7px 7px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dc-column-expand:hover { background: var(--hover-bg); color: var(--text-primary); }
+/* Обводка фокуса — внутри полосы: снаружи её обрезала бы прокрутка доски. */
+.ui-work.ui-work .dc-column-expand:focus-visible { outline-offset: -2px; }
+.dc-column-expand-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.dc-column-expand:hover .dc-column-expand-icon { border-color: var(--border-color); background: var(--bg-secondary); }
+.dc-column-vtitle {
+  min-height: 0;
+  margin-top: 0.25rem;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  font-weight: var(--ui-semibold);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .dc-column-body {
   flex: 1;
   min-height: 3rem;
