@@ -5,6 +5,7 @@ import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import JSZip from 'jszip'
+import XLSX from 'xlsx'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 import { markTourSeen } from './lib/tour-seen.mjs'
@@ -20,6 +21,22 @@ const plain = (text) => String(text).replace(/\u00ad/g, '').replace(/\s+/g, ' ')
 // Дополнения стенда (window.__contractsExtra) для своих случаев.
 const contract = (id, over) => ({ id, record_type: 'dp', parent_contract_id: null, root_contract_id: null, status: 'completed', display_id: 150,
   counterparty_id: 'cp-alpha', contract_date: '2026-01-10', object_id: 'co-2', ...over })
+
+// В «Лесном квартале» ещё договор с давальческим материалом в ценах без НДС и договор без ПДЦ.
+const DM_EXTRA = {
+  contracts: [
+    contract('c-dm', { object_id: 'co-1', contract_number: 'ДП-150', work_name: 'Перегородки', amount_includes_vat: false, psdc_applied_id: 'p-dm' }),
+    contract('c-nopdc', { object_id: 'co-1', display_id: 151, contract_number: 'ДП-151', work_name: 'Разовые работы', contract_amount: 1000 }),
+  ],
+  psdc: { 'p-dm': { vat: '22', included: false, rows: [
+    { kind: 'section', id: 'dm-s', number: '1', name: 'Перегородки', parent: null },
+    { kind: 'work', id: 'dm-1', number: '1.1', name: 'Кладка перегородок', unit: 'м3', volume: '10', matPrice: 10000, workPrice: 100, parent: 'dm-s',
+      dm: true, material: 'Блок газобетонный D500' },
+    // Дороже блока только после приведения к «без НДС»: порядок свода — по показанной сумме.
+    { kind: 'work', id: 'dm-2', number: '1.2', name: 'Утепление перегородок', unit: 'м3', volume: '10', matPrice: 80000, workPrice: 100, parent: 'dm-s',
+      dm: true, material: 'Утеплитель каменная вата' },
+  ] } },
+}
 
 function bigExtra(count) {
   const rows = []
@@ -432,6 +449,68 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await has(page.locator('.vor-grid tbody tr.vor-pos').first(), 'ДП-102 без НДС')
     const file = await download(page, () => page.getByRole('button', { name: 'Скачать смету' }).click())
     assert.match(file.name, /\.xlsx$/)
+    await done()
+  })
+
+  it('материалы СУ-10 в разных режимах НДС — «без НДС» в шапке и в своде; скачанная смета называет то, чего в ней нет', async () => {
+    const { page, done } = await open('&object=co-1', { extra: DM_EXTRA })
+    await page.locator('.vor-grid tbody tr.bid-kp-doc').first().waitFor({ timeout: WAIT })
+    // 765 000,00 с НДС — это 627 049,18 без него; ещё 100 000,00 и 800 000,00 без НДС.
+    await has(head(page), 'Материалы СУ-10 1 527 049,18 ₽ без НДС')
+    const titles = async () => {
+      const file = await download(page, () => page.getByRole('button', { name: 'Скачать смету' }).click())
+      const book = XLSX.read(file.bytes, { type: 'buffer' })
+      return XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '' }).map((cells) => cells.filter(Boolean).join(' | '))
+    }
+    const whole = await titles()
+    assert.ok(whole.includes('№ ДП-151 | ПДЦ не загружена'), whole.join('\n'))
+    assert.equal(whole.some((line) => line.startsWith('Отбор')), false)
+    await page.locator('label.bid-chip', { hasText: 'Действующие' }).click()
+    const active = await titles()
+    assert.ok(active.includes('Отбор: действующие договоры'), active.slice(0, 6).join('\n'))
+    assert.equal(active.some((line) => line.includes('ДП-151')), false)
+
+    await page.goto(page.url().replace(encodeURIComponent('&object=co-1'), encodeURIComponent('&contract=c-mono&view=materials')))
+    await table(page).waitFor({ timeout: WAIT })
+    await page.getByRole('tab', { name: 'Свод по материалам' }).click()
+    await page.locator('label.bid-chip', { hasText: 'Все договоры объекта' }).click()
+    const tip = page.locator('.vor-grid tbody tr.vor-pos', { hasText: 'Блок газобетонный D500' }).locator('.bid-muted-cell')
+    await page.waitForFunction(() => document.querySelector('.vor-grid tbody .bid-muted-cell[title*="без НДС"]'), null, { timeout: WAIT })
+    assert.match(plain(await tip.getAttribute('title')), /^727 049,18 ₽ без НДС — поставка СУ-10/)
+    await page.locator('label.bid-chip', { hasText: 'Давальческие' }).click()
+    const order = (await positions(page)).map((name) => name.replace(/ ДМ.*$/, ''))
+    assert.deepEqual(order, ['Утеплитель каменная вата', 'Блок газобетонный D500'])
+    await done()
+  })
+
+  it('смета по объекту: у выбранного договора без прочитанной ПДЦ названо, что с ней', async () => {
+    const { page, done } = await open('', { extra: DM_EXTRA })
+    await objectRow(page, 'co-1').waitFor({ timeout: WAIT })
+    await page.evaluate(() => {
+      const real = window.__fakeRpc.psdc_get_rows
+      window.__held = []
+      window.__fakeRpc.psdc_get_rows = (args) => (args.p_psdc_id === 'p-facade' && !window.__rowsOk
+        ? new Promise((resolve) => window.__held.push(resolve))
+        : real(args))
+    })
+    await objectRow(page, 'co-1').getByRole('link', { name: /Смета по объекту/ }).click()
+    await page.locator('.vor-grid tbody tr.bid-kp-doc').first().waitFor({ timeout: WAIT })
+    const band = page.locator('.bid-vs-wrap')
+    const area = page.locator('.bid-ws')
+    await band.getByText('ДП-102').click()
+    await has(area, 'Загружаем ПДЦ…')
+    await hasNot(area, 'Нет позиций по запросу')
+    await page.evaluate(() => window.__held.splice(0).forEach((resolve) => resolve({ data: null, error: { message: 'сбой стенда' } })))
+    const failed = area.locator('.ccn-load-error')
+    await has(failed, 'ПДЦ не загрузилась.')
+    await hasNot(area, 'Нет позиций по запросу')
+    await band.getByText('ДП-151').click()
+    await has(area, 'У договора нет ПДЦ.')
+    await hasNot(area, 'Нет позиций по запросу')
+    await band.getByText('ДП-102').click()
+    await page.evaluate(() => { window.__rowsOk = true })
+    await failed.getByRole('button', { name: 'Повторить' }).click()
+    await table(page).waitFor({ timeout: WAIT })
     await done()
   })
 

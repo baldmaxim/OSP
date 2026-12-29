@@ -557,6 +557,16 @@ describe('ПДЦ, смета, материалы', () => {
     assert.ok(find(table, 'ПДЦ неполная: ДС № 7 изменило НДС или валюту, ПДЦ ещё не обновлена'))
   })
 
+  it('смета: отбор назван в шапке файла', async () => {
+    const state = two()
+    const items = [{ contract: state.contract, derived: state.derived() }]
+    const object = { name: 'Дом', address: '' }
+    const all = open(await buildEstimate(object, items, 'ООО «Проба»')).table
+    assert.equal(all.some((line) => String(line[0]).startsWith('Отбор')), false)
+    const picked = open(await buildEstimate(object, items, 'ООО «Проба»', 'договор № 15-ПД, действующие договоры')).table
+    assert.equal(picked.findIndex((line) => line[0] === 'Отбор: договор № 15-ПД, действующие договоры'), 3)
+  })
+
   it('смета: смешанный НДС подписан у договоров; разные валюты общим итогом не складываются', async () => {
     const withVat = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 122 })] }])
     const without = setup([{ rows: [section('s1', '1'), work('a', { workPrice: 100 })], included: false }])

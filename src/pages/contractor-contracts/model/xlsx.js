@@ -178,7 +178,8 @@ export function buildMaterials(items, name) {
 
 // ── Смета по объекту ────────────────────────────────────────────────────────
 
-export function buildEstimate(object, items, organization) {
+// selection — чем отобраны договоры («договор № …», «действующие договоры»); пусто — все.
+export function buildEstimate(object, items, organization, selection = '') {
   // Договор без ПДЦ в общий итог не входит: его нули сменили бы режим НДС итога.
   const list = items.map((item) => ({ ...item, sums: item.derived.pdc ? totalsOf(item.derived, item.derived.rows) : null }))
   const grand = sumTotals(list.map((x) => x.sums))
@@ -186,7 +187,8 @@ export function buildEstimate(object, items, organization) {
   const uniform = !!grand?.currency && grand.mode !== 'mixed'
   const of = (label) => (uniform ? caption(label, grand.mode, grand.currency) : label)
   const rows = [
-    title(`Смета по объекту · ${object.name}`), plain(organization || ''), plain(object.address || ''), plain(),
+    title(`Смета по объекту · ${object.name}`), plain(organization || ''), plain(object.address || ''),
+    ...(selection ? [plain(`Отбор: ${selection}`)] : []), plain(),
     head('Договор', '№', 'Раздел / позиция', 'Ед. изм.', 'Объём', of('Материалы'), of('Работы'), of('Общая стоимость'), of('Предъявлено по КС')),
   ]
   for (const { contract, derived, sums } of list) {
@@ -325,7 +327,7 @@ export function buildRequest(contract, derived, request, organization) {
 
 export const savePdc = async (contract, derived, partKeys) => download(await buildPdc(contract, derived, partKeys))
 export const saveMaterials = async (items, name) => download(await buildMaterials(items, name))
-export const saveEstimate = async (object, items, organization) => download(await buildEstimate(object, items, organization))
+export const saveEstimate = async (object, items, organization, selection) => download(await buildEstimate(object, items, organization, selection))
 export const saveKs2Template = async (contract, derived, act) => download(await buildKs2Template(contract, derived, act))
 export const saveKs2 = async (contract, derived, act, organization) => download(await buildKs2(contract, derived, act, organization))
 export const saveKs3 = async (contract, derived, act, organization) => download(await buildKs3(contract, derived, act, organization))

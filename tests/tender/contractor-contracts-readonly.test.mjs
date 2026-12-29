@@ -34,12 +34,13 @@ const SRC = path.join(REPO, 'src')
 const SECTION = path.join(SRC, 'pages', 'contractor-contracts')
 const SERVICE = path.join(SRC, 'services', 'contractorContracts.js')
 const at = (file) => path.relative(SRC, file).split(path.sep).join('/')
-// Модули, из которых разделу можно брать только названное; where — единственный файл, которому это можно.
-const LIMITED = {
+// Всё, что разделу можно брать из src/services (кроме своего сервиса), поимённо; where — единственный файл, которому это можно.
+// Остальные модули и имена — нарушение: в сервисах есть запись, и список запрещённых всегда отстаёт.
+const ALLOWED = {
+  'services/cabinetPreview.js': { names: ['cabinetSandbox'] },
   'services/psdc.js': { names: ['getPsdc', 'getPsdcRows', 'comparePsdc'], where: SERVICE },
   'services/counterpartyContracts.js': { names: ['counterpartyContractRoots'] },
   'services/s3.js': { names: ['fetchFileBytes'] },
-  'services/contractorBids.js': { names: [] },
 }
 const ours = (file) => file === SERVICE || file.startsWith(SECTION + path.sep)
 
@@ -119,11 +120,11 @@ async function inspect(entries, overrides = new Map()) {
         else if (names.some((name) => name !== 'db')) say(`из src/api берётся не только db: ${names.join(', ')}`)
         else for (const bad of misusedDb(ast, locals[0])) say(`${bad}: разрешено только db.from(…).select(…)`)
       }
-      const limit = LIMITED[module]
-      if (!limit) continue
+      if (!module.startsWith('services/')) continue
+      const limit = ALLOWED[module]
+      if (!limit) { say(`${module} разделу не нужен`); continue }
       const extra = names.filter((name) => !limit.names.includes(name))
       if (limit.where && file !== limit.where) say(`${module} — только в ${at(limit.where)}`)
-      else if (!limit.names.length) say(`${module} разделу не нужен`)
       else if (extra.length) say(`из ${module} взято лишнее: ${extra.join(', ')}`)
     }
   }
@@ -156,6 +157,7 @@ describe('Раздел «Договоры»: только чтение — по 
       ["export * from '../../../services/s3'", /лишнее: \*/],
       ["import { uploadToS3 } from '../../../services/s3.js'\nexport default uploadToS3", /лишнее: uploadToS3/],
       ["export default () => import('../../../services/contractorBids')", /contractorBids\.js разделу не нужен/],
+      ["import { deleteTenderDoc } from '../../../services/tenderDocs'\nexport default deleteTenderDoc", /tenderDocs\.js разделу не нужен/],
       ['export default (name) => import(`../../../services/${name}.js`)', /вычисляемым путём/],
     ]
     for (const [code, expected] of samples) {

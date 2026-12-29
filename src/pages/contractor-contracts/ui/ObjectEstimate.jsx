@@ -17,7 +17,7 @@ import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveEstimate } from '../model/xlsx'
 import { contractLink, registryLink, useGo } from './links'
-import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, contractNo, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { ChangeMark, DmMark, FilterChip, LoadError, Meter, SummaryBand, Tools, contractNo, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
 import { groupLabel, pushSection, searchRows, treeRows } from './rows'
 
 const numbers = (items) => items.map((x) => contractNo(x.contract.number)).join(', ')
@@ -112,6 +112,13 @@ function sectionName(part, row) {
   return names.get(row.sectionId)
 }
 
+// Выбранный в сводке договор, которого нет среди прочитанных: вместо «нет позиций» — что с его ПДЦ.
+function Absent({ item: { derived, read } }) {
+  if (!derived.pdc) return <div className="bid-state">У договора нет ПДЦ.</div>
+  if (read.status === 'error') return <LoadError text="ПДЦ не загрузилась." onRetry={read.retry} />
+  return <LoadingState label="Загружаем ПДЦ…" />
+}
+
 function Estimate({ view, items, ready, incomplete, object, organization }) {
   const [picked, setPicked] = useState('all')
   const [query, setQuery] = useState('')
@@ -121,6 +128,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
   const search = useDeferredValue(query)
   const bySections = view === 'sections'
   const list = useMemo(() => ready.filter((x) => (picked === 'all' || x.contract.id === picked) && (!state || x.derived.finished === (state === 'done'))), [ready, picked, state])
+  const absent = items.find((x) => x.contract.id === picked && !ready.includes(x))
   const owner = useMemo(() => new Map(list.flatMap((x) => x.derived.rows.map((r) => [r.id, x]))), [list])
 
   const tree = useMemo(() => {
@@ -148,6 +156,13 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
     return out
   }, [list, bySections, folds, search])
   const rows = useMemo(() => searchRows(tree, search, ({ r }) => `${r.code} ${r.name} ${owner.get(r.id).contract.number}`), [tree, search, owner])
+
+  // Без отбора в смету идут все договоры объекта, и без ПДЦ тоже — они в ней названы; отбор пишется в шапку файла.
+  const selection = [
+    picked !== 'all' && `договор ${contractNo(items.find((x) => x.contract.id === picked).contract.number)}`,
+    state && `${state === 'done' ? 'завершённые' : 'действующие'} договоры`,
+  ].filter(Boolean).join(', ')
+  const save = () => saveEstimate(object, (selection ? list : items).map(({ contract, derived }) => ({ contract, derived })), organization, selection)
 
   // Итоги строк, в том числе из нескольких договоров: по договору — totalsOf, вместе — sumTotals.
   const totalsFor = useMemo(() => {
@@ -225,7 +240,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
       <SummaryBand title={incomplete ? 'Все договоры · итог неполный' : 'Все договоры'} label="Договоры объекта" count={items.length} selected={picked} onSelect={setPicked}
         sums={totalSums(whole)} items={bandItems}
         action={(
-          <ActionButton onClick={() => run(() => saveEstimate(object, list.map(({ contract, derived }) => ({ contract, derived })), organization))}
+          <ActionButton onClick={() => run(save)}
             disabled={incomplete || !list.length} title={incomplete ? 'Смету можно скачать, когда загружены все договоры объекта' : undefined}>
             <IconFileDown size={14} />Скачать смету
           </ActionButton>
@@ -236,7 +251,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
         <FilterChip on={state === 'active'} onChange={pick('active')} count={count(false)}>Действующие</FilterChip>
         <FilterChip on={state === 'done'} onChange={pick('done')} count={count(true)}>Завершённые</FilterChip>
       </Tools>
-      {rows.length ? (
+      {absent ? <Absent item={absent} /> : rows.length ? (
         <VorTable className="bid-vor bid-kp-table ccn-table" label="Смета по объекту" columns={columns} rows={rows} cell={cell} onToggle={folds.toggle}
           groupCells={(row) => cells(totalsFor(row.rows))}
           group={(row) => (row.item ? contractTitle(row.item) : groupLabel(row))}
