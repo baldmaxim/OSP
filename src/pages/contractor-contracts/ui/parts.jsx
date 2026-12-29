@@ -10,11 +10,12 @@ import { IconCheck, IconChevronDown } from '../../../components/icons/ActionIcon
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { ActionButton } from '../../../shared/ui/action-button'
 import { Dialog } from '../../../shared/ui/dialog'
-import { amendmentLabel } from '../../../utils/dcRequestContracts'
 import { currencySymbol } from '../../../utils/estimateImport'
+import { gapName, gapText } from '../model/contracts'
 import { money, pct, share } from '../model/format'
 
 export { EmptyBlock, Files } from '../../../components/contractor/cabinet-files'
+export { gapText }
 
 export const usePhone = () => useMediaQuery('(max-width: 768px)')
 export const Chip = ({ label, cls = '' }) => <span className={`cab-chip ${cls}`}>{label}</span>
@@ -91,10 +92,6 @@ export function footTotals(totals, label = 'ИТОГО') {
 
 // ── «ПДЦ неполная» ──────────────────────────────────────────────────────────
 
-const gapName = (number) => (number == null ? 'основной договор' : amendmentLabel({ contract_number: number }))
-export const gapText = ({ number, reason }) => (reason === 'no-pdc'
-  ? `${gapName(number)} — ПДЦ не загружена`
-  : `${gapName(number)} изменило цену, ПДЦ ещё не обновлена`)
 // «ПДЦ неполная: ДС № 1» — в строке реестра и в смете.
 export const gapShort = (contract) => `ПДЦ неполная: ${[...new Set(contract.gaps.map((g) => gapName(g.number)))].join(', ')}`
 

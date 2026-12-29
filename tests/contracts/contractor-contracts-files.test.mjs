@@ -391,9 +391,9 @@ describe('КС-2 и КС-3', () => {
 })
 
 // ПДЦ неполная: ДС № 7 изменил сумму без своей ПСДЦ.
-const gapDoc = () => doc('g', {
+const gapDoc = (over = {}) => doc('g', {
   record_type: 'ds_vor', parent_contract_id: 'c', root_contract_id: 'c', contract_number: '7', contract_amount: '1.00',
-  changed_fields: ['contract_amount'], psdc_applied_id: null,
+  changed_fields: ['contract_amount'], psdc_applied_id: null, ...over,
 })
 const WARNING = 'ПДЦ неполная: ДС № 7 изменило цену, ПДЦ ещё не обновлена'
 
@@ -452,6 +452,13 @@ describe('ПДЦ, смета, материалы', () => {
     assert.deepEqual(find(table, 'ИТОГО без НДС').slice(5), ['', '', totals.net / 100, ''])
     assert.equal(built.fileName, 'Смета по объекту — Дом на Тестовой.xlsx')
     noGarbage(sheet)
+  })
+
+  it('предупреждение называет ДС, изменившее НДС или валюту', async () => {
+    const state = two({ docs: [gapDoc({ contract_amount: null, vat_rate: '10.00', changed_fields: ['vat_rate'] })] })
+    const d = state.derived()
+    const { table } = open(await buildPdc(state.contract, d, ['c']))
+    assert.ok(find(table, 'ПДЦ неполная: ДС № 7 изменило НДС или валюту, ПДЦ ещё не обновлена'))
   })
 
   it('смета: смешанный НДС подписан у договоров; разные валюты общим итогом не складываются', async () => {

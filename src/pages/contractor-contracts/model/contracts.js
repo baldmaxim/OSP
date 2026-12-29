@@ -16,22 +16,22 @@ const dsName = (number) => amendmentLabel({ contract_number: number })
 // ── Договоры ────────────────────────────────────────────────────────────────
 
 // Ставка и признак НДС документа по правилу функции базы psdc_document_vat: договор и доп. работы берут свои,
-// ДС на изменение — своё, только если меняет это поле, иначе значение изменяемого документа.
-function documentVat(document, index) {
+// ДС на изменение — своё, только если меняет это поле, иначе значение изменяемого документа. Так же наследуется валюта.
+const TERMS = ['vat_rate', 'amount_includes_vat', 'currency']
+function documentTerms(document, index) {
   let current = document
-  let rate
-  let included
+  const terms = {}
   const seen = new Set()
   while (current && !seen.has(current.id)) {
     seen.add(current.id)
     const own = current.record_type !== DOC_TYPE.CHANGE || !current.parent_contract_id
     const changed = current.changed_fields || []
-    if (rate === undefined && (own || changed.includes('vat_rate'))) rate = current.vat_rate ?? null
-    if (included === undefined && (own || changed.includes('amount_includes_vat'))) included = current.amount_includes_vat ?? null
+    for (const field of TERMS) if (terms[field] === undefined && (own || changed.includes(field))) terms[field] = current[field] ?? null
     if (own) break
     current = index.byId.get(current.parent_contract_id)
   }
-  return { vatRate: rate == null || rate === '' ? null : Number(rate), vatIncluded: included !== false }
+  const { vat_rate: rate, amount_includes_vat: included, currency } = terms
+  return { vat: { vatRate: rate == null || rate === '' ? null : Number(rate), vatIncluded: included !== false }, currency }
 }
 
 // Часть ПДЦ из одной ветки: основной договор или ветка доп. работ.
@@ -48,22 +48,34 @@ function branchPart(base, index) {
   const name = extra ? `${dsName(base.contract_number)}, дополнительные работы` : 'Основной договор'
   const revised = chosen && chosen.id !== base.id
   const document = chosen || base
+  const terms = documentTerms(document, index)
   const ref = {
     key: base.id,
     label: revised ? `${name}, ПДЦ в редакции ${dsName(chosen.contract_number)}` : name,
     documentId: document.id,
     psdcId: chosen ? chosen.psdc_applied_id : null,
     total: chosen ? toKopecks(chosen.psdc_total) : null,
-    ...documentVat(document, index),
+    ...terms.vat,
     changeNumber: chosen?.record_type === DOC_TYPE.CHANGE ? chosen.contract_number || NO_DS_NUMBER : null,
   }
-  // Без ПДЦ названа сама часть; с ПДЦ — ДС после выбранного документа, изменившие цену.
+  // Без ПДЦ названа сама часть; с ПДЦ — ДС после выбранного документа, изменившие цену, НДС или валюту.
   const gaps = chosen
-    ? done.slice(at + 1).filter((d) => (d.changed_fields || []).includes('contract_amount'))
-      .map((d) => ({ number: d.contract_number || '', reason: 'price-changed' }))
+    ? done.slice(at + 1).flatMap((d) => {
+      const changed = d.changed_fields || []
+      let reason = TERMS.some((field) => changed.includes(field)) ? 'terms-changed' : null
+      if (changed.includes('contract_amount')) reason = 'price-changed'
+      return reason ? [{ number: d.contract_number || '', reason }] : []
+    })
     : [{ number: extra ? base.contract_number || '' : null, reason: 'no-pdc' }]
-  return { ref, gaps }
+  return { ref, gaps, currency: chosen ? terms.currency : null }
 }
+
+export const gapName = (number) => (number == null ? 'основной договор' : dsName(number))
+const GAP_WORDS = { 'price-changed': 'изменило цену', 'terms-changed': 'изменило НДС или валюту' }
+/** Пропуск «ПДЦ неполная» словами — на экране и в выгрузках. */
+export const gapText = ({ number, reason }) => (reason === 'no-pdc'
+  ? `${gapName(number)} — ПДЦ не загружена`
+  : `${gapName(number)} ${GAP_WORDS[reason]}, ПДЦ ещё не обновлена`)
 
 function buildContract(root, index, engineers) {
   const { view } = currentTerms(root, index)
@@ -76,7 +88,8 @@ function buildContract(root, index, engineers) {
     number: root.contract_number || '',
     date: root.contract_date || '',
     status: STATUS[root.status],
-    currency: view.currency || 'RUB',
+    // Суммы ПДЦ — в валюте её документа (основной части, без неё — первой с ПДЦ); без ПДЦ — в действующей, вместе с суммой договора.
+    currency: branches.find((b) => b.currency)?.currency || view.currency || 'RUB',
     object: { id: root.object_id || null, name: root.objects?.name || NO_OBJECT, address: root.objects?.address || '' },
     subject: view.work_name || '',
     start: view.work_start_date || '',
@@ -101,7 +114,8 @@ function buildContract(root, index, engineers) {
  * refs: PartRef[] — основная часть и завершённые ветки доп. работ: { key (ID основания ветки), label, documentId,
  *   psdcId | null, total: копейки | null, vatRate, vatIncluded, changeNumber: № ДС на изменение, чья ПДЦ взята, | null },
  * pending: [{ number, status: 'signing' | 'paused' }] — ДС вне сумм,
- * gaps: [{ number: № ДС | null — основной договор, reason: 'no-pdc' | 'price-changed' }] — непустой список значит «ПДЦ неполная»,
+ * gaps: [{ number: № ДС | null — основной договор, reason: 'no-pdc' | 'price-changed' | 'terms-changed' }] — непустой список
+ *   значит «ПДЦ неполная»,
  * docs: [{ id, number }] — документы с файлами: первым сам договор, затем видимые ДС.
  */
 export function buildContracts({ docs, engineers }) {
@@ -189,6 +203,13 @@ function totalsByVat(entries, number, currency) {
     }
   }
   return sumTotals([...groups.values()].map((g) => groupTotals(g.vat, g.sums, number, currency)))
+}
+
+/** Стоимость материалов СУ-10 (ДМ): в materials итогов они не входят, а НДС и режим цен — по тем же правилам. */
+export function dmTotalsOf(derived, rows) {
+  return totalsByVat(rows.filter((row) => row.dm).map((row) => (
+    { vat: derived.vatOf(row.partKey), own: row.matCost, materials: row.matCost, works: 0, done: 0 }
+  )), derived.contract.number, derived.contract.currency)
 }
 
 /** Итоги строк одного договора (часть, раздел, отобранные): материалы без ДМ, работы, всего и предъявленное по ним. */

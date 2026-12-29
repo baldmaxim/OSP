@@ -4,8 +4,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { dec, mul, add, round, fixed } from '../psdc/lib/decimal.mjs'
 import {
-  actBlock, actTitle, buildContracts, checkAct, checkRequest, derive, formName, periodsFor, requestBlock, requestMissing,
-  requestTitle, sumTotals, totalsOf,
+  actBlock, actTitle, buildContracts, checkAct, checkRequest, derive, dmTotalsOf, formName, gapText, periodsFor, requestBlock,
+  requestMissing, requestTitle, sumTotals, totalsOf,
 } from '../../src/pages/contractor-contracts/model/contracts.js'
 import { buildPart } from '../../src/pages/contractor-contracts/model/pdc.js'
 import { mulDiv, toKopecks, toQtyUnits, vatIn, vatOnTop } from '../../src/pages/contractor-contracts/model/money.js'
@@ -186,6 +186,30 @@ describe('состав договора и ПДЦ', () => {
     assert.deepEqual([c.refs[0].psdcId, c.amount], ['p0', 12000])
     // Изменило только срок — ПДЦ остаётся полной.
     assert.deepEqual(contractOf([base(), change('7', 'c', { changed_fields: ['work_end_date'] })]).gaps, [])
+  })
+
+  it('ДС изменило НДС или валюту без своей ПСДЦ — своя пометка; изменило и цену — одна, о цене', () => {
+    for (const over of [{ vat_rate: '10.00', changed_fields: ['vat_rate'] }, { amount_includes_vat: false, changed_fields: ['amount_includes_vat'] },
+      { currency: 'USD', changed_fields: ['currency'] }]) {
+      const c = contractOf([base(), change('1', 'c', over)])
+      assert.deepEqual(c.gaps, [{ number: '1', reason: 'terms-changed' }], over.changed_fields[0])
+      // Суммы остаются по снимку ПДЦ: и валюта, и НДС — прежние.
+      assert.deepEqual([c.currency, c.refs[0].vatRate, c.refs[0].vatIncluded], ['RUB', 22, true])
+      assert.equal(gapText(c.gaps[0]), 'ДС № 1 изменило НДС или валюту, ПДЦ ещё не обновлена')
+    }
+    const both = contractOf([base(), change('1', 'c', { currency: 'USD', contract_amount: '5.00', changed_fields: ['currency', 'contract_amount'] })])
+    assert.deepEqual(both.gaps, [{ number: '1', reason: 'price-changed' }])
+  })
+
+  it('валюта договора — у документа, чья ПДЦ выбрана; без ПДЦ — действующая', () => {
+    const usd = { currency: 'USD', changed_fields: ['currency'] }
+    // ДС принесло и валюту, и ПДЦ.
+    assert.equal(contractOf([base(), change('1', 'c', { ...usd, ...applied('p1', '5.00') })]).currency, 'USD')
+    // ДС со своей ПДЦ валюту не меняло — она наследуется, даже если в строке документа записана другая.
+    assert.equal(contractOf([base(), change('1', 'c', { currency: 'USD', ...applied('p1', '5.00') })]).currency, 'RUB')
+    // Следующее ДС сменило валюту без ПДЦ: суммы прежней ведомости — в прежней.
+    assert.equal(contractOf([base(), change('1', 'c', applied('p1', '5.00')), change('2', '1', usd)]).currency, 'RUB')
+    assert.equal(contractOf([doc('c', { contract_amount: '10' }), change('1', 'c', usd)]).currency, 'USD')
   })
 
   it('ДС № 1 без ПДЦ, ДС № 2 с полной ПДЦ — пометки нет', () => {
@@ -400,6 +424,22 @@ describe('НДС и итоги', () => {
     const d = derive(contract, parts, undefined)
     assert.equal(d.pdc.own, toKopecks(fixed(round(mul(dec('123456.78901'), dec('98765.43')), 2))))
     assert.equal(d.rows[0].total, d.pdc.own)
+  })
+
+  it('материалы СУ-10 складываются по тем же правилам НДС', () => {
+    const rows = () => [work('a', { volume: '1', materialPrice: '1220', dm: true }), work('b', { volume: '1', materialPrice: '5' })]
+    const dmOf = (options) => {
+      const { contract, parts } = single(rows(), options)
+      const derived = derive(contract, parts, { acts: [], requests: [] })
+      return dmTotalsOf(derived, derived.rows)
+    }
+    const withVat = dmOf()
+    const without = dmOf({ rate: '22.00', included: false })
+    assert.deepEqual([withVat.mode, withVat.own, without.mode, without.own], ['with', 122000, 'without', 122000])
+    // Разные режимы — «без НДС»: 1 000,00 из суммы с НДС и 1 220,00 как есть.
+    const both = sumTotals([withVat, without])
+    assert.deepEqual([both.mode, both.own, both.net, both.materials], ['mixed', null, 222000, 222000])
+    assert.equal(sumTotals([dmOf({ rate: null }), without]).net, null)
   })
 
   it('пустой отбор строк даёт нули в режиме договора', () => {

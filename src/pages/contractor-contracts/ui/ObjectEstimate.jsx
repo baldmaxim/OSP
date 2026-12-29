@@ -11,7 +11,7 @@ import { ActionButton } from '../../../shared/ui/action-button'
 import { LoadingState } from '../../../shared/ui/loading-state'
 import { currencySymbol } from '../../../utils/estimateImport'
 import { pluralRu } from '../../../utils/tenderScreenModel'
-import { derive, sumTotals, totalsOf } from '../model/contracts'
+import { derive, dmTotalsOf, sumTotals, totalsOf } from '../model/contracts'
 import { useDrafts, useParts } from '../model/data'
 import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
@@ -51,7 +51,9 @@ export default function ObjectEstimate({ contracts, organization }) {
   const partial = incomplete ? ' (итог неполный)' : ''
 
   const sectionNames = useMemo(() => new Set(ready.flatMap((x) => x.derived.parts.flatMap((part) => part.rows.map((r) => sectionName(part, r))))).size, [ready])
-  const dm = ready.flatMap((x) => x.derived.rows).filter((r) => r.dm).reduce((sum, r) => sum + r.matCost, 0)
+  // Материалы СУ-10 — тоже через модель: суммы с НДС и без него не складываются.
+  const dm = useMemo(() => sumTotals(ready.filter((x) => x.derived.rows.some((r) => r.dm)).map((x) => dmTotalsOf(x.derived, x.derived.rows))), [ready])
+  const dmMain = dm && mainOf(dm)
 
   const render = () => {
     if (ready.length) return <Estimate key={view} view={view} items={items} ready={ready} incomplete={incomplete} object={object} organization={organization} />
@@ -78,7 +80,7 @@ export default function ObjectEstimate({ contracts, organization }) {
     { key: 'done', label: 'Предъявлено', className: 'ui-num', content: grand ? <>{amount(grand, grand.done)} ({pct(grand.done, main)})</> : '—' },
     // Остаток — разность двух итогов модели в одном режиме (копейки, целые числа).
     { key: 'rest', label: 'Остаток', className: 'ui-num', content: grand ? amount(grand, main == null || grand.done == null ? null : main - grand.done) : '—' },
-    dm > 0 && grand.currency != null && { key: 'dm', label: 'Материалы СУ-10', className: 'ui-num', content: `${money(dm)} ${currencySymbol(grand.currency)}` },
+    dm && dm.currency != null && dmMain !== 0 && { key: 'dm', label: 'Материалы СУ-10', className: 'ui-num', content: <>{amount(dm, dmMain)} {dmMain != null && vatWords(dm.mode === 'mixed' ? 'without' : dm.mode)}</> },
   ].filter(Boolean)
 
   return (

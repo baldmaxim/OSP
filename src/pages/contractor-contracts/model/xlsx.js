@@ -2,10 +2,9 @@
 // Суммы берутся из модели и здесь не пересчитываются: строка акта, закрывающая позицию, отличается от «объём × цена» на копейку.
 // build* собирает книгу ({ fileName, bytes }), save* отдаёт её файлом.
 import saveAs from 'file-saver'
-import { amendmentLabel } from '../../../utils/dcRequestContracts.js'
 import { currencySymbol } from '../../../utils/estimateImport.js'
 import { safeFileName } from '../../../utils/fileNames.js'
-import { WAYS, formName, requestTitle, sumTotals, totalsOf } from './contracts.js'
+import { WAYS, formName, gapText, requestTitle, sumTotals, totalsOf } from './contracts.js'
 import { parseQty, periodLabel, periodRange, ruDate } from './format.js'
 import { fromQtyUnits } from './money.js'
 
@@ -74,11 +73,7 @@ const parties = (contract, organization) => [
 // «ПДЦ неполная» с названием ДС — в ПДЦ, смете, шаблоне и КС-2 (§3.4 плана).
 function warning(contract) {
   if (!contract.gaps.length) return []
-  const gaps = contract.gaps.map(({ number, reason }) => {
-    const name = number == null ? 'основной договор' : amendmentLabel({ contract_number: number })
-    return reason === 'no-pdc' ? `${name} — ПДЦ не загружена` : `${name} изменило цену, ПДЦ ещё не обновлена`
-  })
-  return [{ cells: [`ПДЦ неполная: ${gaps.join('; ')}`], plain: true, bold: true, fill: FILL.total }]
+  return [{ cells: [`ПДЦ неполная: ${contract.gaps.map(gapText).join('; ')}`], plain: true, bold: true, fill: FILL.total }]
 }
 
 // Режим цен так же, как в итогах модели: ставка 0 — «без НДС» при любом признаке.

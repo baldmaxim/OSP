@@ -7,7 +7,7 @@ import VorSearch from '../../../components/vor-table/VorSearch'
 import { IconFileDown } from '../../../components/icons/ActionIcons'
 import { currencySymbol } from '../../../utils/estimateImport'
 import { pluralRu } from '../../../utils/tenderScreenModel'
-import { derive, sumTotals, totalsOf } from '../model/contracts'
+import { derive, dmTotalsOf, sumTotals, totalsOf } from '../model/contracts'
 import { useDrafts, useParts } from '../model/data'
 import { money, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
@@ -23,8 +23,11 @@ const DM_NOTE = 'поставка СУ-10, в цену договора не в�
 const hasPdc = (contract) => contract.refs.some((ref) => ref.psdcId)
 const numbers = (list) => list.map((x) => contractNo(x.number)).join(', ')
 
+// Стоимость строки свода, как она показана: при разных режимах НДС в таблице — «без НДС». Ею же строки и сортируются.
+const shownCost = (sum, mixed) => (mixed ? sum.netMaterials : sum.materials)
+
 // Одинаковые текст, единица и приобретатель — одна строка; цены и стоимости считаются по каждому договору отдельно.
-function summaryOf(items) {
+function summaryOf(items, mixed) {
   const map = new Map()
   for (const { contract, derived } of items) {
     for (const row of derived.rows) {
@@ -33,7 +36,7 @@ function summaryOf(items) {
       let m = map.get(key)
       if (!m) {
         map.set(key, m = { id: key, material: row.material, unit: row.unit, dm: row.dm, makers: new Set(), prices: new Map(), byContract: new Map(),
-          at: [], needUnits: 0, orderedUnits: 0, draftedUnits: 0, cost: 0 })
+          at: [], needUnits: 0, orderedUnits: 0, draftedUnits: 0 })
       }
       const mode = vatMode(derived.vatOf(row.partKey))
       if (row.maker) m.makers.add(row.maker)
@@ -44,15 +47,17 @@ function summaryOf(items) {
       m.needUnits += row.needUnits
       m.orderedUnits += derived.orderedUnits(row.id)
       m.draftedUnits += toQtyUnits(derived.drafted(row.id))
-      m.cost += row.matCost
     }
   }
-  return [...map.values()].sort((a, b) => b.cost - a.cost).map((m) => ({
+  // Без суммы (не указана ставка) — в конце.
+  const rank = (m) => shownCost(m.sum, mixed) ?? -Number.MAX_VALUE
+  return [...map.values()].map((m) => ({
     ...m,
     maker: [...m.makers].join(', '),
     need: fromQtyUnits(m.needUnits),
-    sum: sumTotals([...m.byContract].map(([derived, rows]) => totalsOf(derived, rows))),
-  }))
+    // Стоимость ДМ в materials обычных итогов не входит — у давальческой строки свода итог свой.
+    sum: sumTotals([...m.byContract].map(([derived, rows]) => (m.dm ? dmTotalsOf : totalsOf)(derived, rows))),
+  })).sort((a, b) => rank(b) - rank(a))
 }
 
 export default function MaterialsTab({ contract, contracts, derived }) {
@@ -80,13 +85,13 @@ export default function MaterialsTab({ contract, contracts, derived }) {
   const failed = items.filter((x) => x.read?.status === 'error')
   const incomplete = ready.length < items.length
 
-  const groups = useMemo(() => (summary ? summaryOf(ready) : []), [summary, ready])
-  const own = useMemo(() => derived.rows.filter((r) => r.hasMaterial), [derived])
-  const all = summary ? groups : own
   // Режим НДС и валюта выгрузки: разные режимы приводятся к «без НДС», разные валюты не складываются.
   const grand = useMemo(() => sumTotals(ready.map((x) => totalsOf(x.derived, x.derived.rows))), [ready])
   const mixed = grand.mode === 'mixed'
   const { currency } = grand
+  const groups = useMemo(() => (summary ? summaryOf(ready, mixed) : []), [summary, ready, mixed])
+  const own = useMemo(() => derived.rows.filter((r) => r.hasMaterial), [derived])
+  const all = summary ? groups : own
 
   const searching = !!query.trim()
   const tree = useMemo(() => {
@@ -111,9 +116,7 @@ export default function MaterialsTab({ contract, contracts, derived }) {
     const byNorm = summary ? [...r.byContract.values()].some((found) => found.some((row) => row.norm !== 1)) : r.norm !== 1
     return byNorm ? <span title="Единица указана по позиции ПДЦ">{r.unit}</span> : r.unit
   }
-  const notInPrice = (value, symbol) => (
-    <span className="bid-muted-cell" title={symbol ? `${money(value)} ${symbol} — ${DM_NOTE}` : DM_NOTE}>не в цене</span>
-  )
+  const notInPrice = (tip) => <span className="bid-muted-cell" title={tip ? `${tip} — ${DM_NOTE}` : DM_NOTE}>не в цене</span>
   const price = (r) => {
     if (!summary) return money(r.matUnitPrice)
     if (r.prices.size > 1) return <span title="В позициях ПДЦ цены разные">разные</span>
@@ -121,9 +124,13 @@ export default function MaterialsTab({ contract, contracts, derived }) {
     return <>{money(one.price)}{(mixed || !currency) && <span className="vor-sub">{vatWords(one.mode)}, {currencySymbol(one.currency)}</span>}</>
   }
   const cost = (r) => {
-    if (!summary) return r.dm ? notInPrice(r.matCost, currencySymbol(contract.currency)) : money(r.matCost)
-    if (r.dm) return notInPrice(r.cost, r.sum.currency && currencySymbol(r.sum.currency))
-    const value = mixed ? r.sum.netMaterials : r.sum.materials
+    if (!summary) return r.dm ? notInPrice(`${money(r.matCost)} ${currencySymbol(contract.currency)}`) : money(r.matCost)
+    const value = shownCost(r.sum, mixed)
+    if (r.dm) {
+      // Разные валюты не складываются — суммы в подсказке нет.
+      if (r.sum.currency == null) return notInPrice('')
+      return notInPrice(value == null ? `— (${totalsHint(r.sum)})` : `${money(value)} ${currencySymbol(r.sum.currency)} ${vatWords(mixed ? 'without' : r.sum.mode)}`)
+    }
     if (value == null) return <span title={totalsHint(r.sum)}>—</span>
     return currency ? money(value) : `${money(value)} ${currencySymbol(r.sum.currency)}`
   }

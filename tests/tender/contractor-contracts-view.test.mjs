@@ -409,7 +409,7 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     const docs = page.locator('.vor-grid tbody tr.bid-kp-doc')
     await docs.first().waitFor({ timeout: WAIT })
     for (const part of ['Смета по объекту', 'ЖК «Лесной квартал»', 'Договоров 2', 'Цена по ПДЦ 7 379 519,76 ₽ без НДС', 'Остаток 7 379 519,76 ₽',
-      'Материалы СУ-10 765 000,00 ₽', '№ ДП-102, ПДЦ неполная: ДС № 1 изменило цену']) await has(head(page), part)
+      'Материалы СУ-10 765 000,00 ₽ с НДС', '№ ДП-102, ПДЦ неполная: ДС № 1 изменило цену']) await has(head(page), part)
     await hasNot(head(page), 'неполный')
     await has(docs.nth(0), '№ ДП-101. Монолитные работы, корпус 1 · цены с НДС')
     await has(docs.nth(1), '· цены без НДС')
