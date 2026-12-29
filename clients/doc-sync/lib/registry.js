@@ -16,7 +16,7 @@ import { contractKindLabel, contractLabel } from './layout.js'
 import { formatCalendarDate, formatDate, formatDateTime } from './util.js'
 import { bytes, cell, contractLink, oneLine, quote, requestLink, stateText, value } from './render.js'
 
-const MAX_CHAIN = 64
+export const MAX_CHAIN = 64
 
 export function createRegistryIndex() {
   const contracts = new Map() // id -> { id, displayId, parentId, rootId }

@@ -8,13 +8,16 @@
 //     Удаляются только ключи из этой таблицы — чужие объекты бакета (прежний портал) не трогаются.
 //   • записи со служебным пользователем — «.md» заявок ДП/ДС (миграция 20270411: незавершённые загрузки и прежние объекты при
 //     замене и удалении) — в пределы пользователя не входят и убираются только на окончательной загрузке базы (finalLoad): на
-//     репетиционной копии хранилище общее с рабочим порталом, и уборка удалила бы живые тексты.
+//     репетиционной копии хранилище общее с рабочим порталом, и уборка удалила бы живые тексты. Так же — прежние и брошенные файлы
+//     «ИИ-анализа» (миграция 20270422).
 // Таблицы нет (база раньше миграции) — без учёта, как раньше. Служебные операции идут с пропуском (src/lib/db.js).
 import { DeleteObjectCommand } from '@aws-sdk/client-s3'
 
 export const INTENT_MAX_OPEN = 20
 export const INTENT_MAX_BYTES = 2 * 1024 ** 3
 export const INTENT_TTL_MS = 60 * 60 * 1000
+// Объект удаляется внутри транзакции, держащей запись, поэтому срок меньше, чем база терпит простой сеанса (10 с).
+export const INTENT_DELETE_TIMEOUT_MS = 8000
 export const SERVICE_USER_ID = '00000000-0000-0000-0000-000000000000'
 const MISSING_TABLE = new Set(['42P01', '3F000'])
 
@@ -50,24 +53,30 @@ export function createUploadIntents({ db }) {
   return { note, drop }
 }
 
-// Уборка: записи старше часа. Ключ стал файлом (строка s3_documents, tender_bid_files или .md заявки) — снимается только запись;
-// нет — удаляется и объект. finalLoad — база окончательной загрузки (lib/loadStatus.js): без него записи служебного пользователя
+// Уборка: записи старше часа. Ключ стал файлом (строка s3_documents, tender_bid_files, .md заявки или файл «ИИ-анализа») — снимается
+// только запись; нет — удаляется и объект. finalLoad — база окончательной загрузки (lib/loadStatus.js): без него записи служебного пользователя
 // не берутся вовсе (условие в самом запросе: пропуск в цикле занял бы всю пачку самых старых и остановил уборку остальных).
 // → { checked, removed } | { skipped: true }.
 export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now, batch = 200, finalLoad = false }) {
   if (!db || !s3 || !bucket) return { skipped: true }
+  const cutoff = new Date(now() - INTENT_TTL_MS)
+  // Условие «ключ стал файлом» для записи i.
+  let live
   let rows
   try {
     rows = await db.read(null, async (tx) => {
       // Файлы подрядчика (tender_bid_files, 20270113) — только если таблица есть: иначе запрос не разберётся.
-      const { bids, md } = (await tx.query(`select to_regclass('public.tender_bid_files') is not null as bids,
-        to_regclass('osp_private.doc_check_file_md') is not null as md`)).rows[0]
+      const { bids, md, ai } = (await tx.query(`select to_regclass('public.tender_bid_files') is not null as bids,
+        to_regclass('osp_private.doc_check_file_md') is not null as md,
+        to_regclass('osp_private.doc_check_ai_analysis_files') is not null as ai`)).rows[0]
       const bidCheck = bids ? 'or exists (select 1 from public.tender_bid_files b where b.s3_key = i.s3_key)' : ''
       const mdCheck = md ? 'or exists (select 1 from osp_private.doc_check_file_md m where m.s3_key = i.s3_key)' : ''
+      const aiCheck = ai ? 'or exists (select 1 from osp_private.doc_check_ai_analysis_files f where f.s3_key = i.s3_key)' : ''
+      live = `exists (select 1 from public.s3_documents d where d.s3_key = i.s3_key) ${bidCheck} ${mdCheck} ${aiCheck}`
       return (await tx.query(
-        `select i.s3_key, (exists (select 1 from public.s3_documents d where d.s3_key = i.s3_key) ${bidCheck} ${mdCheck}) as confirmed
+        `select i.s3_key, (${live}) as confirmed
            from osp_private.s3_upload_intents i where i.created_at < $1 and ($3 or i.user_id <> $4) order by i.created_at limit $2`,
-        [new Date(now() - INTENT_TTL_MS), batch, finalLoad === true, SERVICE_USER_ID])).rows
+        [cutoff, batch, finalLoad === true, SERVICE_USER_ID])).rows
     })
   } catch (err) {
     if (MISSING_TABLE.has(String(err?.code || ''))) return { skipped: true }
@@ -75,16 +84,36 @@ export async function cleanupUploadIntents({ db, s3, bucket, log, now = Date.now
   }
   let removed = 0
   for (const r of rows) {
-    if (!r.confirmed) {
-      try {
-        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: r.s3_key }))
-        removed += 1
-      } catch (e) {
-        log?.warn({ msg: String(e?.message || e).slice(0, 120) }, 's3 upload intent: object not removed')
-        continue
-      }
+    if (r.confirmed) {
+      await db.write(null, (tx) => tx.query('delete from osp_private.s3_upload_intents where s3_key = $1', [r.s3_key]))
+      continue
     }
-    await db.write(null, (tx) => tx.query('delete from osp_private.s3_upload_intents where s3_key = $1', [r.s3_key]))
+    // Отбор мог устареть: пока удалялись прежние объекты, загрузку с тем же ключом повторили. Запись снимается, только если она всё
+    // ещё просрочена и файла нет, а объект удаляется, пока снятие не зафиксировано: повтор загрузки ждёт и заводит запись заново.
+    // Хранилище отказало — откат, запись остаётся до следующего такта. Не уложилось в срок — кончается и весь проход: молчащее
+    // хранилище держало бы подключение к базе на всю пачку, а с ним такт службы и её остановку.
+    let refused = null
+    let signal = null
+    try {
+      const done = await db.write(null, async (tx) => {
+        const { rowCount } = await tx.query(
+          `delete from osp_private.s3_upload_intents i where i.s3_key = $1 and i.created_at < $2 and not (${live})`, [r.s3_key, cutoff])
+        if (!rowCount) return false
+        signal = AbortSignal.timeout(INTENT_DELETE_TIMEOUT_MS)
+        try {
+          await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: r.s3_key }), { abortSignal: signal })
+        } catch (e) {
+          refused = e
+          throw new Error('osp-api: объект не удалён')
+        }
+        return true
+      })
+      if (done) removed += 1
+    } catch (err) {
+      if (!refused) throw err
+      log?.warn({ msg: String(refused?.message || refused).slice(0, 120) }, 's3 upload intent: object not removed')
+      if (signal?.aborted) break
+    }
   }
   return { checked: rows.length, removed }
 }

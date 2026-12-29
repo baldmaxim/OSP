@@ -46,6 +46,7 @@ import { registerAiAssist } from './routes/aiAssist.js'
 import { registerRates, parseRatesKeys } from './routes/rates.js'
 import { registerDocReview } from './routes/docReview.js'
 import { registerDocCheckMd } from './routes/docCheckMd.js'
+import { registerDocCheckAi } from './routes/docCheckAi.js'
 import { registerCounterparties } from './routes/counterparties.js'
 import { registerCounterpartiesImports } from './routes/counterpartiesImports.js'
 import { registerCounterpartyFocus } from './routes/counterpartyFocus.js'
@@ -1075,6 +1076,8 @@ export function buildApp({ config, deps = defaultDeps, logger = { level: 'info' 
   registerDocReview(app, { config, db, limiters, apiKeys, getS3, options: deps.docReview, now: deps.now, isReadOnly })
   // «.md» к PDF заявки ДП/ДС на портале: своя база нового портала; на прежнем маршруты отвечают 503.
   registerDocCheckMd(app, { config, db: estimatDb, getS3, isReadOnly, options: deps.docCheckMd })
+  // «ИИ-анализ» заявки ДП/ДС — окно карточки (методы ключа регистрирует registerDocReview); выключен без OSP_DOC_CHECK_AI=1.
+  registerDocCheckAi(app, { config, db: estimatDb, getS3, isReadOnly, options: deps.docCheckAi })
   // Только новый портал (своя база и шлюз): так же фильтруется утверждённый список (OPEN_ROUTES.newPortalOnly выше).
   if (estimatDb) {
     registerCounterparties(app, { db: estimatDb, apiKeys, limiters })

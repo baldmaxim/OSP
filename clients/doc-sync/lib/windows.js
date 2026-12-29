@@ -91,6 +91,8 @@ export function createTaskScheduler({ spawn = nodeSpawn, env = process.env, name
     disable: () => call(['/Change', '/TN', name, '/DISABLE']),
     enable: () => call(['/Change', '/TN', name, '/ENABLE']),
     remove: () => call(['/Delete', '/TN', name, '/F']),
+    // Описание задачи: по нему видно, запускает ли она эту программу.
+    xml: () => call(['/Query', '/TN', name, '/XML']),
     async query() {
       const result = await call(['/Query', '/TN', name])
       return { ...result, exists: result.code === 0 }

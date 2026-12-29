@@ -18,6 +18,7 @@ import { defaultRelaunch, parseOptions, relaunchPlan } from '../../clients/doc-s
 import { TEST_KEY, startFakeApi } from './lib/fake-api.mjs'
 import { parseXml, select, textAt } from './lib/xml.mjs'
 import { LABEL_FILE, leftoversCommand } from '../../clients/doc-sync/lib/install.js'
+import { writeJson } from './lib/analysis-env.mjs'
 import { KEY, NEW_KEY, TASK, allFiles, holdArchiveLock, holdStopChannel, instantSleep, makeSource, makeWorld, runCli, secretForms } from './lib/win-env.mjs'
 
 const BIN = fileURLToPath(new URL('../../clients/doc-sync/bin/doc-sync.js', import.meta.url))
@@ -169,7 +170,7 @@ describe('Установка на Windows', () => {
     assert.equal(result.code, 0, result.err + result.out)
     assert.match(result.out, /Обновление программы/)
     assert.ok(sleeps >= 2, 'установщик ждал освобождения замка')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'], 'отключить → остановить → заменить (Create включает) → запустить')
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Run'], 'отключить → остановить → заменить (Create включает) → запустить')
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
     assert.ok(!fs.existsSync(path.join(world.installDir, 'app', 'lib', 'old-only.js')))
     assert.equal(fs.readFileSync(path.join(world.installDir, 'node.exe'), 'utf8'), 'MZ node версии 2')
@@ -270,7 +271,7 @@ describe('Установка на Windows', () => {
       result = await runCli(world, ['install'])
       assert.equal(result.code, 1)
       assert.match(result.err, /Программа не остановилась: архив/)
-      assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+      assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
       assert.ok(world.system.state.enabled && world.system.state.running)
       assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
     } finally {
@@ -288,7 +289,7 @@ describe('Установка на Windows', () => {
     result = await runCli(world, ['install'])
     assert.equal(result.code, 1)
     assert.match(result.err, /Планировщик задач не принял задачу: ОШИБКА: Отказано в доступе/)
-    assert.deepEqual(failing.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Change/ENABLE', 'Run'], 'прежняя задача включена и запущена снова')
+    assert.deepEqual(failing.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Change/ENABLE', 'Run'], 'прежняя задача включена и запущена снова')
     assert.ok(failing.state.enabled && failing.state.running)
   })
 
@@ -515,7 +516,7 @@ describe('Смена ключа', () => {
     assert.match(result.out, /отозвать прежний ключ на портале/)
     assert.notDeepEqual(fs.readFileSync(world.keyFile), before)
     assert.equal(fs.readFileSync(world.configFile, 'utf8'), config)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     assert.ok(world.system.state.running && world.system.state.enabled)
     // Сохранённый ключ читается обратно (проверка через настоящее хранилище с подменой PowerShell).
     const check = await runCli(world, ['check'])
@@ -687,7 +688,7 @@ describe('Удаление (uninstall)', () => {
   it('без подтверждения: задача и программа удалены, настройки и ключ остались; архив и буфер целы', async () => {
     const result = await runCli(world, ['uninstall'])
     assert.equal(result.code, 0, result.err)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Delete'])
     assert.ok(!world.system.state.exists)
     assert.ok(!fs.existsSync(world.installDir), 'папка программы удалена целиком')
     assert.ok(fs.existsSync(world.configFile) && fs.existsSync(world.keyFile))
@@ -729,7 +730,8 @@ describe('Удаление (uninstall)', () => {
   it('node.exe занят (им выполняется сама команда): помощник cmd.exe запускается последним и ждёт выхода процесса по номеру, а не фиксированную паузу', async () => {
     const result = await runCli(world, ['uninstall', '--yes'], { deps: { fsp: busyNodeFsp(), pid: 31337 } })
     assert.equal(result.code, 0, result.err)
-    assert.match(result.out, /отдельная команда удалит его сразу после выхода этого процесса/)
+    assert.match(result.out, /отдельная команда попробует удалить его, когда этот процесс завершится/)
+    assert.ok(result.out.includes(`удалите папку вручную: ${world.installDir}`), 'удаление не обещано')
     const calls = world.system.state.calls
     const helper = calls.at(-1)
     assert.equal(helper.command, 'C:\\Windows\\System32\\cmd.exe', 'помощник — последнее действие')
@@ -738,7 +740,8 @@ describe('Удаление (uninstall)', () => {
     const node = path.join(world.installDir, 'node.exe')
     assert.equal(helper.args[2], leftoversCommand({ pid: 31337, left: [node], dest: world.installDir }))
     assert.match(helper.args[2], /^for \/l %n in \(1,1,30\) do \(tasklist \/FI "PID eq 31337" \/NH 2>nul \| find "31337" >nul && ping -n 2 127\.0\.0\.1 >nul\) & del \/f \/q /)
-    assert.ok(helper.args[2].includes(`"${node}"`) && helper.args[2].includes(`"${path.join(world.installDir, LABEL_FILE)}"`) && helper.args[2].endsWith(`& rmdir "${world.installDir}"`))
+    // Метка и папка — только если node.exe действительно не стало: его может держать и сайдкар.
+    assert.ok(helper.args[2].endsWith(`& del /f /q "${node}" & if not exist "${node}" (del /f /q "${path.join(world.installDir, LABEL_FILE)}" & rmdir "${world.installDir}")`), helper.args[2])
     assert.ok(!/ping -n [3-9]/.test(helper.args[2]), 'нет фиксированной длинной паузы')
     assert.equal(helper.options.detached, true)
     assert.equal(helper.options.windowsVerbatimArguments, true)
@@ -759,7 +762,7 @@ describe('Удаление (uninstall)', () => {
     const result = await runCli(world, ['uninstall'], { deps: { stdin, readLine, fsp: busyNodeFsp(), pid: 7 } })
     assert.equal(result.code, 0, result.err)
     assert.deepEqual(seenAtPrompt, [{ calls: 0, program: true, config: true }], 'в момент вопроса ни одного вызова системы, всё на месте')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Delete'])
     assert.ok(!fs.existsSync(world.dataDir))
     assert.match(world.system.state.calls.at(-1).command, /cmd\.exe$/)
     // Отмена на вопросе (Ctrl+C) — ничего не удалено.
@@ -785,6 +788,59 @@ describe('Удаление (uninstall)', () => {
     assert.deepEqual(world.system.state.verbs, ['Query'])
     assert.ok(!fs.existsSync(world.installDir))
   })
+
+  it('помощник убирает метку, только когда не осталось ни одного из занятых файлов', () => {
+    const line = leftoversCommand({ pid: 1, left: ['a', 'b'], dest: 'd', label: 'метка' })
+    assert.ok(line.endsWith('& del /f /q "a" "b" & if not exist "a" if not exist "b" (del /f /q "метка" & rmdir "d")'), line)
+  })
+
+  for (const [title, xml] of [['чужая обёртка', '<Task><Actions Context="Author"><Exec><Command>C:\\Python\\pythonw.exe</Command><Arguments>C:\\bot\\sync.py</Arguments></Exec></Actions></Task>'], ['действие не читается', null]]) {
+    it(`задачу с тем же именем, но не этой программы (${title}), удаление не трогает и говорит об этом`, async () => {
+      world.system.state.taskXml = xml
+      const result = await runCli(world, ['uninstall'])
+      assert.equal(result.code, 0, result.err)
+      assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml'])
+      assert.ok(world.system.state.exists)
+      assert.match(result.out, /Задачу «ОСП — выгрузка заявок» не трогали/)
+      assert.ok(!fs.existsSync(world.installDir))
+    })
+  }
+
+  // Сайдкар этой копии включён в Antigravity: его описание и отметка «жив» заданной давности.
+  function sidecarOf({ command = path.join(world.installDir, 'node.exe'), ageMs = 0 } = {}) {
+    const dir = path.join(world.local, 'osp-ai-analysis')
+    writeJson(path.join(world.env.USERPROFILE, '.gemini', 'config', 'sidecars', 'osp-ai-analysis', 'sidecar.json'), { command, args: [path.join(world.installDir, 'app', 'sidecar', 'main.js'), '--dir', dir] })
+    writeJson(path.join(dir, 'alive.json'), { format: 1, at: new Date(Date.now() - ageMs).toISOString(), agentapi: true })
+  }
+  const console_ = (asked) => ({
+    stdin: Object.assign(new PassThrough(), { isTTY: true }),
+    readLine: async ({ prompt }) => { asked.push({ prompt, program: fs.existsSync(path.join(world.installDir, 'app')), verbs: world.system.state.verbs.length }); return '' },
+  })
+
+  it('сайдкар работает: до всякого удаления просит выключить его или закрыть Antigravity; без консоли — предупреждает', async () => {
+    sidecarOf()
+    const asked = []
+    assert.equal((await runCli(world, ['uninstall'], { deps: console_(asked) })).code, 0)
+    assert.equal(asked.length, 2)
+    assert.match(asked[1].prompt, /выключите его в Antigravity или закройте приложение и нажмите Enter/)
+    assert.deepEqual([asked[1].program, asked[1].verbs], [true, 0])
+
+    assert.equal((await runCli(world, ['install', '--root', world.root, '--api-base', api.baseUrl, '--key-stdin'], { stdinText: `${KEY}\n` })).code, 0)
+    sidecarOf()
+    const quiet = await runCli(world, ['uninstall', '--yes'])
+    assert.match(quiet.out, /Внимание: Сайдкар «ОСП — ИИ-анализ» работает.*выключите его в Antigravity/)
+  })
+
+  for (const [title, options] of [['отметка устарела', { ageMs: 10 * 60_000 }], ['сайдкар другой копии', { command: path.join('где-то', 'node.exe') }]]) {
+    it(`сайдкар не мешает (${title}) — о нём не спрашивают`, async () => {
+      sidecarOf(options)
+      const asked = []
+      const result = await runCli(world, ['uninstall'], { deps: console_(asked) })
+      assert.equal(result.code, 0, result.err)
+      assert.equal(asked.length, 1)
+      assert.doesNotMatch(result.out, /выключите его в Antigravity/)
+    })
+  }
 
   it('программа выгрузки ещё держит архив: ждём остановки и только потом удаляем', async () => {
     const held = await holdArchiveLock(world.root)
@@ -1017,6 +1073,7 @@ describe('Файлы запуска .cmd', () => {
   const dir = path.join(CLIENT_DIR, 'windows')
   const expected = {
     'Установить.cmd': 'install', 'Состояние.cmd': 'status', 'Сменить ключ.cmd': 'set-key', 'Проверка.cmd': 'check',
+    'ИИ-анализ.cmd': 'analysis-setup', 'ИИ-анализ — проверка.cmd': 'analysis-check',
   }
 
   it('состав, ASCII-содержимое, CRLF, кодовая страница 65001, запуск node.exe рядом с app, pause', () => {
@@ -1119,7 +1176,7 @@ describe('Остановка программы: канал замка и зап
     assert.equal(holders[0].stops, 1, 'команда stop получена ровно один раз')
     assert.match(result.out, /посылаю ей команду остановки/)
     assert.deepEqual(world.system.state.killed, [])
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Create', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Create', 'Run'])
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v2')
   })
 
@@ -1154,7 +1211,7 @@ describe('Остановка программы: канал замка и зап
     assert.match(result.out, /Процесс 4242 не похож на программу выгрузки/)
     assert.match(result.err, /Программа не остановилась/)
     assert.deepEqual(world.system.state.killed, [])
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     assert.equal(fs.readFileSync(path.join(world.installDir, 'app', 'lib', 'mark.txt'), 'utf8'), 'v1')
   })
 
@@ -1185,7 +1242,7 @@ describe('Остановка программы: канал замка и зап
     assert.match(result.err, /Новый ключ уже сохранён, но программу перезапустить не удалось/)
     assert.match(result.err, /Прежний ключ на портале пока не отзывайте/)
     assert.notDeepEqual(fs.readFileSync(world.keyFile), before, 'ключ действительно сохранён')
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
   })
 
   it('set-key через канал: задача отключена, остановлена по stop, включена и запущена', async () => {
@@ -1193,7 +1250,7 @@ describe('Остановка программы: канал замка и зап
     const result = await runCli(world, ['set-key', '--key-stdin'], { stdinText: `${NEW_KEY}\n`, deps: { sleep: realSleep } })
     assert.equal(result.code, 0, result.err)
     assert.equal(holders[0].stops, 1)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
   })
 
   it('uninstall через канал: программа остановлена командой stop до удаления задачи и файлов', async () => {
@@ -1201,7 +1258,7 @@ describe('Остановка программы: канал замка и зап
     const result = await runCli(world, ['uninstall', '--yes'], { deps: { sleep: realSleep } })
     assert.equal(result.code, 0, result.err)
     assert.equal(holders[0].stops, 1)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Delete'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Delete'])
     assert.ok(!fs.existsSync(world.installDir))
   })
 
@@ -1211,7 +1268,7 @@ describe('Остановка программы: канал замка и зап
     assert.equal(result.code, 0, result.err)
     assert.match(result.out, /Задача перезапущена: настройки \(в том числе proxy\) прочитаны заново/)
     assert.equal(holders[0].stops, 1)
-    assert.deepEqual(world.system.state.verbs, ['Query', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
+    assert.deepEqual(world.system.state.verbs, ['Query', 'QueryXml', 'Change/DISABLE', 'End', 'Change/ENABLE', 'Run'])
     world.system.state.exists = false
     const none = await runCli(world, ['restart'], { deps: { sleep: realSleep } })
     assert.equal(none.code, 1)

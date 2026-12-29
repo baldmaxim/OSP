@@ -9,7 +9,8 @@
 // check(call) — проверка маршрута (lib/access.js): true — можно в обработчик; false — отказ уже отправлен. Один раз на запрос: маршрут
 // записи журнала вызывает ту же проверку в onRequest (до чтения тела), и повторный вызов из config.access берёт прежний итог — предел
 // запросов ключа второй раз не тратится, ключ второй раз не ищется. Порядок:
-//   1. выгрузка выключена (config.docReview.enabled, OSP_DOC_REVIEW) → 503 OSP_UNAVAILABLE + Retry-After: ключ не читается;
+//   1. выгрузка выключена (config.docReview.enabled, OSP_DOC_REVIEW) → 503 OSP_UNAVAILABLE + Retry-After: ключ не читается; так же у
+//      вызовов analysis_*, когда выключен «ИИ-анализ» (config.docCheckAi.enabled, OSP_DOC_CHECK_AI);
 //   2. ключа нет в заголовке X-API-Key → 401 OSP_API_KEY_MISSING. Ключ в параметре адреса (?key=) НЕ принимается: адреса
 //      попадают в журналы nginx и прокси. Параметры адреса не читаются вовсе, ни ключ, ни адрес в журнал службы не пишутся;
 //   3. адрес исчерпал предел неверных ключей (limiters.authFail, как у API расценок) → 429 OSP_RATE_LIMIT + Retry-After;
@@ -30,9 +31,9 @@ import { REFUSALS, DOC_REVIEW_SCOPE } from './apiKeys.js'
 
 // processing_put, processing_get, processing_list — запись и чтение журнала обработки ИИ (lib/docReviewProcessing.js).
 // message_put и file_put — сообщение в обсуждение карточки заявки и черновик его вложения (lib/docReviewMessages.js); md_put —
-// «.md» к PDF заявки (lib/docCheckMd.js).
+// «.md» к PDF заявки (lib/docCheckMd.js); analysis_* — «ИИ-анализ» (routes/docReviewAnalysis.js), у них есть ещё свой выключатель.
 export const DOC_REVIEW_CALLS = Object.freeze(['me', 'index', 'request', 'contract', 'file', 'processing_put', 'processing_get', 'processing_list',
-  'message_put', 'file_put', 'md_put'])
+  'message_put', 'file_put', 'md_put', 'analysis_queue', 'analysis_claim', 'analysis_file', 'analysis_result', 'analysis_failure'])
 export const callResource = (call) => `doc_review:${call}`
 // Сколько секунд просить подождать при отказе «слишком часто» и «недоступно»: окно предела — минута.
 export const RETRY_AFTER_SECONDS = 60
@@ -42,6 +43,7 @@ export const DOWNLOAD_RETRY_AFTER_SECONDS = 10
 
 export const TEXT = Object.freeze({
   off: 'Выгрузка заявок выключена на сервере',
+  analysisOff: 'ИИ-анализ выключен на сервере',
   missing: 'Ключ доступа не передан: укажите его в заголовке X-API-Key (параметр адреса ?key= не принимается)',
   invalid: 'Неверный ключ доступа (X-API-Key)',
   scope: `${REFUSALS.forbidden_resource}: для выгрузки заявок на проверку ДП/ДС нужен отдельный ключ с разделом ${DOC_REVIEW_SCOPE}`,
@@ -78,6 +80,10 @@ export function createDocReviewGuard({ config, apiKeys, limiters }) {
   const verify = async (request, reply, state) => {
     if (!enabled()) {
       sendError(reply, 503, DB_UNAVAILABLE, TEXT.off, RETRY_AFTER_SECONDS)
+      return false
+    }
+    if (state.call.startsWith('analysis_') && config.docCheckAi?.enabled !== true) {
+      sendError(reply, 503, DB_UNAVAILABLE, TEXT.analysisOff, RETRY_AFTER_SECONDS)
       return false
     }
     const provided = providedKey(request)

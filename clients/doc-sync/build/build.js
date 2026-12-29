@@ -5,8 +5,9 @@
 //      с nodejs.org и проверяет его SHA-256 по закреплённому значению — не совпал, сборка падает;
 //   2. достаёт из него node.exe (свой разбор zip, zlib.inflateRaw) и сверяет SHA-256 самого файла;
 //   3. собирает dist/doc-sync/osp-doc-sync-<версия>.zip (свой писатель zip, deflateRaw, CRC-32, имена в UTF-8):
-//        node.exe, app/ (bin, lib, package.json, windows/task.xml — без тестов и сборочных файлов), Установить.cmd,
-//        Состояние.cmd, Сменить ключ.cmd, Проверка.cmd, Инструкция.md (копия docs/DOC_SYNC_INSTALL.md);
+//        node.exe, app/ (bin, lib, sidecar, package.json, windows/task.xml — без тестов и сборочных файлов), .cmd из
+//        windows/ (Установить, Состояние, Сменить ключ, Проверка, ИИ-анализ, ИИ-анализ — проверка), Инструкция.md (копия
+//        docs/DOC_SYNC_INSTALL.md);
 //   4. рядом кладёт <архив>.sha256 — контрольная сумма для передачи по отдельному каналу.
 // Версия берётся из clients/doc-sync/package.json. Внешних утилит и библиотек нет.
 //
@@ -43,7 +44,7 @@ export async function loadNodeConfig(file = NODE_CONFIG_FILE) {
   return config
 }
 
-// Файлы программы, которые попадают в app/: bin, lib, package.json и шаблон задачи. Тесты, сборка и .cmd (они лежат в
+// Файлы программы, которые попадают в app/: bin, lib, sidecar (с шаблоном правил анализа), package.json и шаблон задачи. Тесты, сборка и .cmd (они лежат в
 // корне архива) сюда не входят. Возвращает [{ name: 'bin/doc-sync.js', file: абсолютный путь }], по алфавиту.
 export async function collectAppFiles(clientDir = CLIENT_DIR) {
   const out = []
@@ -57,6 +58,7 @@ export async function collectAppFiles(clientDir = CLIENT_DIR) {
   }
   await walk(path.join(clientDir, 'bin'), 'bin/')
   await walk(path.join(clientDir, 'lib'), 'lib/')
+  await walk(path.join(clientDir, 'sidecar'), 'sidecar/')
   out.push({ name: 'package.json', file: path.join(clientDir, 'package.json') })
   out.push({ name: 'windows/task.xml', file: path.join(clientDir, 'windows', 'task.xml') })
   return out.sort((a, b) => (a.name < b.name ? -1 : 1))

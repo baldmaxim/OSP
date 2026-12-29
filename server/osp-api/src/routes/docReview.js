@@ -19,6 +19,7 @@
 //                                              X-File-Name (UTF-8, кодирование процентами), ID файла — UUID клиента;
 //   PUT /files/:id/md                        — приложить или заменить «.md» (распознанный текст) у PDF заявки: тело — байты
 //                                              text/markdown или text/plain, UTF-8, до 5 МиБ (разд. 5.1, lib/docCheckMd.js).
+//   /analysis/*                              — «ИИ-анализ»: очередь, захват, файлы, результат и сбой (routes/docReviewAnalysis.js).
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
 // OSP_BAD_REQUEST. Ошибка базы при сборке → 503 OSP_UNAVAILABLE + Retry-After. Ответы — JSON UTF-8, Cache-Control: no-store.
 // HEAD, CORS и методы кроме GET у адресов, кроме /files/:id, не заведены (exposeHeadRoute: false): клиент — не браузер. Маршруты
@@ -68,6 +69,7 @@ import {
   createDocReviewMessages, MessageError, MESSAGE_MAX_LENGTH, MAX_MESSAGE_FILES, MAX_FILE_BYTES, fileNameOk,
 } from '../lib/docReviewMessages.js'
 import { createDocCheckMd, DocCheckMdError, MD_MAX_BYTES } from '../lib/docCheckMd.js'
+import { registerDocReviewAnalysis } from './docReviewAnalysis.js'
 import { createConcurrency } from '../lib/limits.js'
 import { createDocReviewGuard, sendError, RETRY_AFTER_SECONDS, DOWNLOAD_RETRY_AFTER_SECONDS, TEXT } from '../lib/docReviewGuard.js'
 import { planFile, fileHeaders } from '../lib/docReviewFiles.js'
@@ -707,6 +709,14 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       errorHandler: bodyErrors(MD_TEXT.tooLarge, MD_TEXT.mediaType),
     })
   })
+
+  // ── «ИИ-анализ»: методы ключа /analysis/* (routes/docReviewAnalysis.js) ─────────────────────────────────
+  registerDocReviewAnalysis(app, { config, db, getS3, isReadOnly, options: { dbOptions: options.dbOptions, ...options.ai },
+    kit: { guard, route, admitUpload, badId, badRequest, bodyErrors, send, isJson,
+      jsonOnly: (request, reply) => {
+        guard.note(request, { reason: 'bad_param', rows: null })
+        return sendError(reply, 415, 'OSP_UNSUPPORTED_MEDIA_TYPE', PROCESSING_TEXT.mediaType)
+      } } })
 
   return { guard, data, processing, messages }
 }

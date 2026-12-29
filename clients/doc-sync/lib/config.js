@@ -12,7 +12,8 @@
 //     "proxy": null,
 //     "registry": { "allDs": false },
 //     "markOfTheWeb": true,
-//     "ai": { "command": null, "args": [], "statuses": ["new", "in_progress"], "triggers": ["files", "messages"], "timeoutMin": 30 }
+//     "ai": { "command": null, "args": [], "statuses": ["new", "in_progress"], "triggers": ["files", "messages"], "timeoutMin": 30 },
+//     "analysis": { "enabled": false, "dir": null, "timeoutMin": 60 }
 //   }
 //
 // markOfTheWeb — ставить ли файлам с портала метку «получено из интернета» (Zone.Identifier, только в Windows; по умолчанию да).
@@ -20,11 +21,17 @@
 // включены по умолчанию; card (изменились поля карточки) и history (новые записи истории) — по желанию (ТЗ, п. 5.7:
 // «изменения только карточки или истории ИИ не запускают (настраивается)»). ai.command — полный путь к исполняемому файлу;
 // в ai.args допустимы только {requestId} и {requestNumber} (подробности — ai.js). Незнакомые поля не мешают и попадают в `warnings`.
+//
+// Блок `analysis` — «ИИ-анализ» заявки по запросу юриста (analysis.js, docs/DOC_CHECK_AI.md). Пока он включён, прежний
+// автозапуск по новым файлам и сообщениям выключен: ai.triggers считается пустым, а заданная ai.command — ошибка настроек.
+// analysis.dir — рабочая папка анализа (по умолчанию %LOCALAPPDATA%\osp-ai-analysis); агент пишет в неё, поэтому она не может
+// пересекаться ни с архивом, ни с папкой данных, где лежит ключ.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ARG_PLACEHOLDERS } from './ai.js'
 import { CorruptFileError, UUID_RE, isPlainObject, readJsonFile } from './util.js'
+import { defaultAnalysisDir } from './workdir.js'
 
 export const DEFAULT_API_BASE = 'https://tender.su10.ru/api/doc-review/v1'
 export const DEFAULT_ROOT = 'D:\\!Все объекты\\8. Проверка документов'
@@ -43,6 +50,7 @@ export const defaultConfig = () => ({
   registry: { allDs: false },
   markOfTheWeb: true,
   ai: { command: null, args: [], statuses: ['new', 'in_progress'], triggers: ['files', 'messages'], timeoutMin: 30 },
+  analysis: { enabled: false, dir: null, timeoutMin: 60 },
 })
 
 export class ConfigError extends Error {
@@ -235,7 +243,42 @@ function checkAi(value, problems, platform) {
   return out
 }
 
-const KNOWN_FIELDS = new Set(['apiBase', 'root', 'objectFolders', 'pollMinutes', 'downloads', 'proxy', 'registry', 'markOfTheWeb', 'ai'])
+// Одна папка внутри другой или та же самая. Пути Windows сравниваются без учёта регистра.
+export function foldersOverlap(a, b) {
+  const windows = [a, b].some((v) => /^(?:[A-Za-z]:|\\\\)/.test(v))
+  const p = windows ? path.win32 : path.posix
+  const norm = (v) => {
+    const full = p.resolve(v).replace(/[\\/]+$/, '')
+    return windows ? full.toLowerCase() : full
+  }
+  const x = norm(a)
+  const y = norm(b)
+  return x === y || x.startsWith(`${y}${p.sep}`) || y.startsWith(`${x}${p.sep}`)
+}
+
+function checkAnalysis(value, problems) {
+  const base = defaultConfig().analysis
+  if (!isPlainObject(value)) {
+    problems.push('analysis: нужен объект настроек')
+    return base
+  }
+  const out = { ...base }
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== 'boolean') problems.push('analysis.enabled: true или false')
+    else out.enabled = value.enabled
+  }
+  if (value.dir !== undefined && value.dir !== null) {
+    const dir = typeof value.dir === 'string' ? value.dir.trim() : ''
+    if (!dir || dir.includes('\0') || (!path.win32.isAbsolute(dir) && !path.posix.isAbsolute(dir))) problems.push('analysis.dir: нужен полный путь к папке или null')
+    else out.dir = dir
+  }
+  if (value.timeoutMin !== undefined) out.timeoutMin = checkIntegerRange(value.timeoutMin, 'analysis.timeoutMin', 5, 720, problems, base.timeoutMin)
+  return out
+}
+
+const dirOverlapText = (what) => `analysis.dir: рабочая папка анализа не должна пересекаться с ${what} — в неё пишет агент ИИ`
+
+const KNOWN_FIELDS = new Set(['apiBase', 'root', 'objectFolders', 'pollMinutes', 'downloads', 'proxy', 'registry', 'markOfTheWeb', 'ai', 'analysis'])
 
 // Проверка и приведение к рабочему виду. Недостающие поля берутся из значений по умолчанию. Возвращает все
 // замечания разом, а не первое: пользователь правит файл руками.
@@ -267,6 +310,12 @@ export function validateConfig(raw, { platform = process.platform } = {}) {
     else config.markOfTheWeb = raw.markOfTheWeb
   }
   if (raw.ai !== undefined) config.ai = checkAi(raw.ai, problems, platform)
+  if (raw.analysis !== undefined) config.analysis = checkAnalysis(raw.analysis, problems)
+  if (config.analysis.enabled) {
+    if (config.ai.command) problems.push('ai.command: не задаётся вместе с analysis.enabled — анализ заявки запускает только человек на портале. Уберите команду (null) или выключите analysis')
+    config.ai = { ...config.ai, triggers: [] }
+    if (config.analysis.dir && foldersOverlap(config.analysis.dir, config.root)) problems.push(dirOverlapText('корнем архива'))
+  }
   return { config: problems.length ? null : config, problems, warnings }
 }
 
@@ -283,5 +332,10 @@ export async function loadConfig({ dataDir, env, platform, homedir, fsp = fs.pro
   if (raw === null) throw new ConfigError(['файла настроек нет — выполните установку (install)'], paths.configFile)
   const { config, problems, warnings } = validateConfig(raw, { platform })
   if (problems.length) throw new ConfigError(problems, paths.configFile)
+  config.analysis = { ...config.analysis, dir: config.analysis.dir ?? defaultAnalysisDir({ env, platform, homedir }) }
+  if (config.analysis.enabled) {
+    const clash = [[config.root, 'корнем архива'], [paths.dataDir, 'папкой данных программы (в ней ключ)']].find(([other]) => foldersOverlap(config.analysis.dir, other))
+    if (clash) throw new ConfigError([dirOverlapText(clash[1])], paths.configFile)
+  }
   return { config, paths, warnings }
 }

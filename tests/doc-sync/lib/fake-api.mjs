@@ -22,6 +22,14 @@
 //                                       индекса — { id, number, hash, corpusHash }. Хеш пересчитывается при каждой отдаче, как на сервере:
 //                                       новый файл записи цепочки меняет `corpusHash` и `hash` заявки. По умолчанию выключено (сервер до выкладки)
 //   api.revokeKey() / api.setWeakEtag(true) / api.close()
+// Методы «ИИ-анализа» (docs/DOC_CHECK_AI.md, разд. 3) — состояние в памяти по тем же правилам, что у портала:
+//   api.addJob(requestId, { comment }) -> jobId      заявка на анализ ждёт (очередь отдаёт её с нынешним corpusHash)
+//   api.job(jobId)                                   { state, attempt, comment, leaseUntil, claimedHash, files, result, failure }
+//   api.withdrawJob(jobId) / api.forgetJob(jobId)    отозвана: дальше 409 OSP_ANALYSIS_GONE / 404 OSP_NOT_FOUND
+//   api.expireLease(jobId)                           аренда истекла: задание снова ждёт
+//   api.takeJob(jobId)                               задание взял другой ключ
+//   api.corpusHashOf(requestId)                      corpusHash по правилу сервера
+//   api.analysisCalls()                              запросы к /analysis/
 import http from 'node:http'
 import { createHash } from 'node:crypto'
 import { stateHash, etagOf } from '../../../server/osp-api/src/lib/docReviewHash.js'
@@ -80,8 +88,9 @@ const matches = (match, req) => {
 }
 
 export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
-  const state = { activeFiles: 0, maxActiveFiles: 0, requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [], fileStatus: new Map(), corpusHash: false }
+  const state = { activeFiles: 0, maxActiveFiles: 0, requests: new Map(), contracts: new Map(), files: new Map(), frozen: null, weakEtag: false, revoked: new Set(), faults: [], fileStatus: new Map(), corpusHash: false, jobs: new Map(), jobSeq: 0 }
   const calls = []
+  const currentCorpusHash = (requestId) => corpusHashOf(corpusFromPackages(state.requests.get(requestId), (id) => state.contracts.get(id)))
 
   // Тело как его отдаёт сервер без `hash`: у заявки при включённом corpusHash — верхнее поле `corpusHash` (в хеш оно входит).
   const served = (body) => (state.corpusHash && body.request
@@ -123,7 +132,8 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     if (state.revoked.has(key)) return sendError(res, 401, 'OSP_API_KEY_REVOKED', 'Ключ API отозван')
     if (!keys.includes(key)) return sendError(res, 401, 'OSP_API_KEY_INVALID', 'Ключ API неверен')
     entry.keyOk = true
-    if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, 405, 'OSP_METHOD', 'Только чтение')
+    const writesAnalysis = req.method === 'PUT' && url.pathname.startsWith(`${API_PREFIX}/analysis/`)
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !writesAnalysis) return sendError(res, 405, 'OSP_METHOD', 'Только чтение')
     if (!url.pathname.startsWith(`${API_PREFIX}/`)) return sendError(res, 404, 'OSP_NOT_FOUND', 'Не найдено')
     const route = url.pathname.slice(API_PREFIX.length)
 
@@ -132,6 +142,11 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     if (fault) {
       fault.used++
       if (fault.drop) { req.socket.destroy(); return }
+      // loseReply: запрос выполнен, а ответ до клиента не дошёл.
+      if (fault.loseReply) {
+        res.writeHead = () => res
+        res.end = () => { req.socket.destroy(); return res }
+      }
       if (fault.hang) return
       if (fault.truncate) {
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': 100000 })
@@ -148,6 +163,8 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
         }
         if (fault.noCode) return sendJson(res, fault.status, { error: fault.error ?? 'Ошибка' }, headers)
         if (fault.plainJson) return sendJson(res, fault.status, { message: fault.error ?? 'Ошибка' }, headers)
+        // body: дополнительные поля отказа (documentIds у OSP_FILE_UNAVAILABLE).
+        if (fault.body) return sendJson(res, fault.status, { error: fault.error ?? 'Ошибка', code: fault.code ?? 'OSP_ERROR', ...fault.body }, headers)
         return sendError(res, fault.status, fault.code ?? 'OSP_ERROR', fault.error ?? 'Ошибка', headers)
       }
       if (fault.redirect) {
@@ -170,6 +187,13 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
         }
       }
       if (fault.badIndexEtag) fault.applied = true
+    }
+
+    if (route.startsWith('/analysis/')) {
+      const chunks = []
+      req.on('data', (chunk) => chunks.push(chunk))
+      req.on('end', () => analysis(req, res, route, Buffer.concat(chunks), entry))
+      return
     }
 
     const file = /^\/files\/([^/]+)$/.exec(route)
@@ -258,6 +282,79 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     }
     return sendError(res, 404, 'OSP_NOT_FOUND', 'Не найдено')
   })
+  // Методы ключа «ИИ-анализа». Отказы и их коды — из таблицы разд. 3 договора.
+  function analysis(req, res, route, body, entry) {
+    const refuse = (status, code) => { entry.code = code; return sendError(res, status, code, `Отказ ${code}`) }
+    if (route === '/analysis/queue') {
+      const items = [...state.jobs.values()]
+        .filter((j) => (j.state === 'waiting' || (j.state === 'processing' && !j.taken)) && state.requests.has(j.requestId) && !state.requests.get(j.requestId).request.deletedAt)
+        .map((j) => ({ jobId: j.jobId, requestId: j.requestId, number: state.requests.get(j.requestId).request.number, state: j.state, requestedAt: j.requestedAt, leaseUntil: j.leaseUntil, corpusHash: currentCorpusHash(j.requestId) }))
+      return sendJson(res, 200, { schema: 1, items })
+    }
+    const match = /^\/analysis\/jobs\/([^/]+)\/(claim|result|failure|files\/([^/]+))$/.exec(route)
+    if (!match || req.method !== 'PUT') return refuse(404, 'OSP_NOT_FOUND')
+    const [, jobId, action, fileId] = match
+    const job = state.jobs.get(jobId)
+    if (!job) return refuse(404, 'OSP_NOT_FOUND')
+    if (job.state === 'gone') return refuse(409, 'OSP_ANALYSIS_GONE')
+    if (job.taken) return refuse(409, 'OSP_ANALYSIS_TAKEN')
+    const json = () => JSON.parse(body.toString('utf8'))
+    const leased = job.state === 'processing' && Date.parse(job.leaseUntil) > Date.now()
+    const lease = () => new Date(Date.now() + 30 * 60_000).toISOString()
+
+    if (action === 'claim') {
+      const { corpusHash } = json()
+      if (job.state === 'done' || job.state === 'failed') return refuse(409, 'OSP_ANALYSIS_CONFLICT')
+      const expected = job.state === 'processing' ? job.claimedHash : currentCorpusHash(job.requestId)
+      if (corpusHash !== expected) { entry.code = 'OSP_ANALYSIS_CORPUS_CHANGED'; return sendJson(res, 409, { error: 'Документы изменились', code: 'OSP_ANALYSIS_CORPUS_CHANGED', corpusHash: expected }) }
+      if (job.state === 'waiting') { job.state = 'processing'; job.attempt += 1; job.claimedHash = corpusHash }
+      job.leaseUntil = lease()
+      job.claims += 1
+      return sendJson(res, 200, { schema: 1, jobId, requestId: job.requestId, state: job.state, attempt: job.attempt, leaseUntil: job.leaseUntil, comment: job.comment ? { text: job.comment, at: iso(1) } : null })
+    }
+    if (action.startsWith('files/')) {
+      if (!leased) return refuse(409, 'OSP_ANALYSIS_LEASE')
+      const name = decodeURIComponent(String(req.headers['x-file-name'] ?? ''))
+      const same = job.files.get(fileId)
+      if (same) {
+        if (same.name !== name || !same.bytes.equals(body)) return refuse(409, 'OSP_FILE_CONFLICT')
+        return sendJson(res, 200, { schema: 1, created: false, file: { id: fileId, name, size: body.length, sha256: sha256(body) } })
+      }
+      if (!/\.(pdf|docx|xlsx|md|txt|png|jpe?g)$/i.test(name)) return refuse(415, 'OSP_UNSUPPORTED_MEDIA_TYPE')
+      if (job.files.size >= 60) return refuse(409, 'OSP_ANALYSIS_FILE_LIMIT')
+      job.files.set(fileId, { name, bytes: body, mime: req.headers['content-type'] ?? null })
+      return sendJson(res, 201, { schema: 1, created: true, file: { id: fileId, name, size: body.length, sha256: sha256(body) } })
+    }
+    if (action === 'result') {
+      const data = json()
+      const payload = JSON.stringify(data)
+      if (job.state === 'done') return job.resultPayload === payload ? sendJson(res, 200, { schema: 1, created: false, jobId, verdictAt: job.verdictAt }) : refuse(409, 'OSP_ANALYSIS_CONFLICT')
+      if (job.state === 'failed') return refuse(409, 'OSP_ANALYSIS_CONFLICT')
+      if (!leased) return refuse(409, 'OSP_ANALYSIS_LEASE')
+      if (typeof data.verdict !== 'string' || !data.verdict || data.verdict !== data.verdict.trim() || [...data.verdict].length > 20000 || data.fileIds.length + data.documentIds.length > 20) return refuse(400, 'OSP_BAD_REQUEST')
+      // Отказ называет документы, которых у заявки нет (docs/DOC_CHECK_AI.md, разд. 3).
+      const unavailable = (documentIds) => {
+        entry.code = 'OSP_FILE_UNAVAILABLE'
+        return sendJson(res, 409, { error: 'Файл недоступен', code: 'OSP_FILE_UNAVAILABLE', documentIds })
+      }
+      const corpus = corpusFromPackages(state.requests.get(job.requestId), (id) => state.contracts.get(id))
+      const missing = data.documentIds.filter((id) => !corpus.files.some((f) => f.id === id))
+      if (missing.length || data.fileIds.some((id) => !job.files.has(id))) return unavailable(missing)
+      job.state = 'done'
+      job.result = data
+      job.resultPayload = payload
+      job.verdictAt = new Date().toISOString()
+      return sendJson(res, 201, { schema: 1, created: true, jobId, verdictAt: job.verdictAt })
+    }
+    const { code } = json()
+    if (job.state === 'failed') return job.failure === code ? sendJson(res, 200, { schema: 1, changed: false, jobId }) : refuse(409, 'OSP_ANALYSIS_CONFLICT')
+    if (job.state === 'done') return refuse(409, 'OSP_ANALYSIS_CONFLICT')
+    if (!leased) return refuse(409, 'OSP_ANALYSIS_LEASE')
+    job.state = 'failed'
+    job.failure = code
+    job.files.clear()
+    return sendJson(res, 200, { schema: 1, changed: true, jobId })
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
 
@@ -288,6 +385,17 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     maxActiveFiles() { return state.maxActiveFiles },
     downloads(id) { return calls.filter((c) => c.method === 'GET' && c.path === `${API_PREFIX}/files/${id}` && (c.status === 200 || c.status === 206)).length },
     removeRequest(id) { state.requests.delete(id) },
+    addJob(requestId, { comment = null, jobId = uuid(0x7000 + ++state.jobSeq) } = {}) {
+      state.jobs.set(jobId, { jobId, requestId, state: 'waiting', requestedAt: iso(state.jobSeq), comment, attempt: 0, claims: 0, leaseUntil: null, claimedHash: null, files: new Map(), result: null, failure: null, taken: false })
+      return jobId
+    },
+    job(jobId) { return state.jobs.get(jobId) },
+    withdrawJob(jobId) { state.jobs.get(jobId).state = 'gone' },
+    forgetJob(jobId) { state.jobs.delete(jobId) },
+    expireLease(jobId) { Object.assign(state.jobs.get(jobId), { state: 'waiting', leaseUntil: null }) },
+    takeJob(jobId) { state.jobs.get(jobId).taken = true },
+    corpusHashOf: currentCorpusHash,
+    analysisCalls() { return calls.filter((c) => c.path.startsWith(`${API_PREFIX}/analysis/`)) },
     removeContract(id) { state.contracts.delete(id) },
     packageOf(kind, id) { return bodyWithHash((kind === 'request' ? state.requests : state.contracts).get(id)) },
     index() { return currentIndex() },
@@ -297,7 +405,7 @@ export async function startFakeApi({ keys = [TEST_KEY] } = {}) {
     revokeKey(key = TEST_KEY) { state.revoked.add(key) },
     // match — префикс пути, RegExp или функция({path, method}); skip — сколько подходящих запросов пропустить;
     // times — сколько раз сработать. Действие: status (+ retryAfter, html, code, error, noCode — JSON { error } без code, plainJson — JSON без
-    // строки error), drop, truncate, redirect,
+    // строки error), drop, loseReply, truncate, redirect,
     // invalidJson, corrupt (hash не совпадёт), badIndexEtag, hang (не отвечать).
     fault(spec) {
       const fault = { match: null, skip: 0, times: 1, ...spec, seen: 0, used: 0 }

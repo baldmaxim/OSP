@@ -316,6 +316,54 @@ describe('Команда status', () => {
     assert.deepEqual(readAllFiles(dirs.base).map((f) => [f.file, f.text.length]).sort(), filesBefore)
   })
 
+  describe('«ИИ-анализ»', () => {
+    const workDir = () => path.join(dirs.base, 'work')
+    const markAlive = (patch = {}) => {
+      fs.mkdirSync(workDir(), { recursive: true })
+      fs.writeFileSync(path.join(workDir(), 'alive.json'), JSON.stringify({ format: 1, at: new Date().toISOString(), pid: 1, agentapi: true, ...patch }))
+    }
+    const analysis = { enabled: true, sidecar: { ready: true, at: new Date().toISOString() }, current: null, lastFailure: null, lastDone: null, problem: null }
+
+    it('выключен — одна строка, проверка ИИ по новым файлам показывается как раньше', async () => {
+      const { text } = await show()
+      assert.match(text, /^ИИ-анализ: выключен\.$/m)
+      assert.match(text, /^Проверка ИИ: команда не задана/m)
+    })
+
+    it('включён: сайдкар по отметке на диске — работает, не отвечает, без agentapi', async () => {
+      writeConfig({ analysis: { enabled: true, dir: workDir() } })
+      assert.match((await show()).text, /Сайдкар: не отвечает — откройте приложение Antigravity/)
+      markAlive()
+      const { text } = await show()
+      assert.match(text, /^ИИ-анализ: включён\.$/m)
+      assert.match(text, /^  Сайдкар: работает \(отметка \d\d\.\d\d/m)
+      assert.match(text, /^  Сейчас: заявок в работе нет\.$/m)
+      assert.match(text, /выключена, пока включён ИИ-анализ/)
+      assert.ok(!text.includes('Проверка ИИ: команда не задана'))
+      markAlive({ agentapi: false })
+      assert.match((await show()).text, /передать задание ИИ не может/)
+      markAlive({ at: new Date(Date.now() - 3 * 60_000).toISOString() })
+      assert.match((await show()).text, /Сайдкар: не отвечает/)
+    })
+
+    it('текущая заявка и последний сбой; без работающей программы — «прервано»', () => {
+      const status = {
+        pid: 1, state: 'idle', startedAt: '2026-12-15T07:00:00.000Z', errors: [],
+        analysis: { ...analysis, current: { number: 12, stage: 'wait', deadlineAt: '2026-12-15T08:00:00.000Z' }, lastFailure: { at: '2026-12-15T07:30:00.000Z', number: 11, text: 'истекло время ожидания ответа' } },
+      }
+      const config = { analysis: { enabled: true }, ai: { command: null } }
+      const running = formatStatus({ status, config, paths: { logDir: 'L', dataDir: 'D' }, alive: true })
+      assert.match(running, /Сейчас: заявка ID 12 — ждёт ответа ИИ \(срок до 15\.12\.2026 11:00\)\./)
+      assert.match(running, /Последний сбой: заявка ID 11 — истекло время ожидания ответа, 15\.12\.2026 10:30\./)
+      assert.match(formatStatus({ status, config, paths: { logDir: 'L', dataDir: 'D' }, alive: false }), /Прервано: заявка ID 12/)
+    })
+
+    it('в status.json пишется состояние службы, а с выключенным анализом — только «выключен»', async () => {
+      await runOnce(base)
+      assert.deepEqual(JSON.parse(fs.readFileSync(statusFile, 'utf8')).analysis, { enabled: false })
+    })
+  })
+
   it('через main(): status выводит отчёт в stdout; код 0, код 3 при остановке; аргументы не принимаются', async () => {
     api.addRequest({ n: 1051 })
     await runOnce(base)

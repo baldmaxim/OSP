@@ -135,17 +135,18 @@ describe('Сборка архива программы', () => {
     const files = await readZip(bytes)
     assert.deepEqual(files.get('node.exe'), FAKE_EXE, 'node.exe побайтно')
     assert.deepEqual(files.get('Инструкция.md'), fs.readFileSync(MANUAL_FILE))
-    for (const name of ['Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd']) {
+    for (const name of ['Установить.cmd', 'Состояние.cmd', 'Сменить ключ.cmd', 'Проверка.cmd', 'ИИ-анализ.cmd', 'ИИ-анализ — проверка.cmd']) {
       assert.deepEqual(files.get(name), fs.readFileSync(path.join(CLIENT_DIR, 'windows', name)), name)
     }
     // Состав app\: программа без тестов, сборки и лишнего.
     const appNames = [...files.keys()].filter((n) => n.startsWith('app/')).map((n) => n.slice(4))
     const expectedApp = (await collectAppFiles(CLIENT_DIR)).map((item) => item.name)
     assert.deepEqual(appNames, expectedApp)
-    for (const required of ['bin/doc-sync.js', 'package.json', 'windows/task.xml', 'lib/cli.js', 'lib/install.js', 'lib/windows.js', 'lib/task.js', 'lib/secret.js', 'lib/config.js']) assert.ok(appNames.includes(required), required)
+    for (const required of ['bin/doc-sync.js', 'package.json', 'windows/task.xml', 'lib/cli.js', 'lib/install.js', 'lib/windows.js', 'lib/task.js', 'lib/secret.js', 'lib/config.js', 'lib/analysis.js', 'lib/analysis-setup.js', 'lib/selfcheck.js', 'lib/unzip.js',
+      'sidecar/main.js', 'sidecar/service.js', 'sidecar/agentapi.js', 'sidecar/prompt.js', 'sidecar/Правила анализа.md']) assert.ok(appNames.includes(required), required)
     assert.ok(!appNames.some((n) => /^build\/|\.test\.|node_modules|\.cmd$/.test(n)), `лишнее в app: ${appNames.join(', ')}`)
     for (const name of appNames) assert.deepEqual(files.get(`app/${name}`), fs.readFileSync(path.join(CLIENT_DIR, ...name.split('/'))), name)
-    assert.deepEqual([...files.keys()].filter((n) => !n.startsWith('app/')), ['node.exe', 'Проверка.cmd', 'Сменить ключ.cmd', 'Состояние.cmd', 'Установить.cmd', 'Инструкция.md'])
+    assert.deepEqual([...files.keys()].filter((n) => !n.startsWith('app/')), ['node.exe', 'ИИ-анализ — проверка.cmd', 'ИИ-анализ.cmd', 'Проверка.cmd', 'Сменить ключ.cmd', 'Состояние.cmd', 'Установить.cmd', 'Инструкция.md'])
     assert.deepEqual(result.entries, [...files.keys()])
     // Содержимое архива: ни ключей, ни сведений о машине сборки.
     assert.ok(![...files.values()].some((data, i) => i > 0 && /osp_[A-Za-z0-9_-]{16,}/.test(data.toString('latin1'))), 'в архиве нет значений, похожих на ключ')

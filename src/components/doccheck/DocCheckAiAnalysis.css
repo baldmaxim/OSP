@@ -1,0 +1,54 @@
+/* «ИИ-анализ» заявки ДП/ДС (DocCheckAiAnalysis.jsx): кнопка в строке вкладок карточки — вкладки слева, кнопка у правого края. */
+.dc-detail-tabs.has-ai { align-items: center; justify-content: space-between; gap: 0.75rem; }
+.dc-detail-tabs .dc-detail-tablist { display: flex; align-self: flex-end; gap: 0.25rem; min-width: 0; }
+/* Высоту, поля и шрифт кнопке даёт рабочий слой (workUi.css); на телефоне она выше — под палец. */
+.dc-ai-open.dc-ai-open {
+  display: inline-flex; align-items: center; gap: 0.5rem; flex: 0 0 auto;
+  margin-bottom: 0.375rem; white-space: nowrap;
+}
+.dc-ai-badge { padding: 0 0.375rem; border-radius: 999px; background: var(--bg-tertiary); color: var(--text-secondary); font-size: var(--ui-hint); line-height: 1.125rem; }
+.dc-ai-badge.is-ok { background: color-mix(in srgb, #16a34a 14%, var(--bg-secondary)); color: #166534; }
+.dc-ai-badge.is-warn { background: color-mix(in srgb, #d97706 14%, var(--bg-secondary)); color: #92400e; }
+.dc-ai-badge.is-bad { background: var(--danger-light); color: color-mix(in srgb, var(--danger-color) 85%, var(--text-primary)); }
+[data-theme='dark'] .dc-ai-badge.is-ok { color: #86efac; }
+[data-theme='dark'] .dc-ai-badge.is-warn { color: #fbbf24; }
+
+.sh-dialog.dc-ai, .sh-dialog.dc-ai button { font-family: var(--ui-font); }
+.dc-ai .dc-box { flex-shrink: 0; }
+/* Кнопки окна вне .ui-work: вид — как у кнопок карточки. */
+.dc-ai :is(.btn-primary, .btn-secondary) {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 2.125rem; padding: 0 0.75rem; border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-secondary); color: var(--text-primary); font-size: var(--ui-text); line-height: var(--ui-text-lh); font-weight: var(--ui-medium); cursor: pointer;
+}
+.dc-ai .btn-secondary:hover { background: var(--bg-tertiary); }
+.dc-ai .btn-primary { border-color: #0e7490; background: #0e7490; color: #fff; }
+.dc-ai .btn-primary:hover:not(:disabled) { background: #0b6177; }
+.dc-ai :is(.btn-primary, .btn-secondary):disabled { opacity: 0.5; cursor: default; }
+.dc-ai :is(.btn-primary, .btn-secondary):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+.dc-ai-sub { margin: -0.5rem 0 0; color: var(--text-secondary); font-size: var(--ui-th); line-height: var(--ui-th-lh); }
+.dc-ai-body { display: flex; flex-direction: column; gap: 0.75rem; margin: 0; padding: 0.75rem; }
+.dc-ai-verdict { margin: 0; color: var(--text-primary); font-size: var(--ui-text); line-height: 1.375rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dc-ai-empty { margin: 0; color: var(--text-secondary); }
+.dc-ai-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; }
+.dc-ai-actions:empty { display: none; }
+.dc-ai-hint { flex: 1 1 12rem; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.dc-files-list.dc-ai-files { margin: 0; padding: 0.25rem 0.75rem; }
+.dc-ai-comment {
+  width: 100%; min-height: 5.25rem; max-height: 16rem; box-sizing: border-box; padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border-color); border-radius: var(--ui-radius); background: var(--bg-secondary); color: var(--text-primary);
+  font-family: inherit; font-size: var(--ui-text); line-height: var(--ui-text-lh); resize: none;
+}
+.dc-ai-comment:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; border-color: transparent; }
+/* Просмотр файла и ход скачивания — поверх окна (оно на 1300). */
+.dc-ai-preview.dc-ai-preview > .s3-doc-modal-overlay { z-index: 1400; }
+body:has(.dc-ai) .fdl-stack { z-index: 1450; }
+@media (max-width: 640px) {
+  .ui-work.ui-work .dc-ai-open.dc-ai-open { height: 2.5rem; margin-bottom: 0.25rem; padding: 0 0.625rem; }
+  .dc-ai-comment { font-size: 16px; }
+  .dc-ai-actions .btn-primary, .dc-ai-actions .btn-secondary { flex: 1 1 100%; min-height: 2.5rem; }
+}
+/* Узкий телефон: состояние — точкой, текст остаётся диктору. */
+@media (max-width: 360px) {
+  .dc-ai-open .dc-ai-badge { width: 0.5rem; height: 0.5rem; padding: 0; background: currentColor; }
+  .dc-ai-open .dc-ai-badge > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

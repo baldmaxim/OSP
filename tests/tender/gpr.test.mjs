@@ -323,7 +323,7 @@ describe('вкладка «ГПР»: границы кода', () => {
 
   it('предпросмотр: необязательный page → #page=N только у PDF; прежние вызовы не меняются', () => {
     const preview = read('src/components/S3DocumentPreview.jsx')
-    assert.match(preview, /export default function S3DocumentPreview\(\{ doc, onClose, onRenamed, page = null \}\)/)
+    assert.match(preview, /export default function S3DocumentPreview\(\{ doc, onClose, onRenamed, page = null, source = null \}\)/)
     assert.match(preview, /url && pdf && Number\.isInteger\(page\) && page > 0 \? `\$\{url\}#page=\$\{page\}` : url/)
     assert.match(preview, /<iframe src=\{frameSrc\}/)
   })

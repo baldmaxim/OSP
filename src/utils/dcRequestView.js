@@ -7,11 +7,11 @@ export const DC_SCROLL_KEY = 'dcRequests:scroll:v1'
 // subResps — фильтр «Ответственный за статус ОКС» (id сотрудников, NO_SUBMISSION_RESP — не назначен); subChecks — фильтр по
 // самому статусу ОКС (значения submission_check; в записи вида до 24.11.2026 его нет — пустой).
 // notesOpen — заявки с раскрытым примечанием.
-const LISTS = ['statuses', 'objects', 'counterparties', 'responsibles', 'divisions', 'subResps', 'subChecks', 'expanded', 'notesOpen']
+const LISTS = ['statuses', 'objects', 'counterparties', 'responsibles', 'divisions', 'subResps', 'subChecks', 'expanded', 'notesOpen', 'deadlines']
 
 export const EMPTY_DC_VIEW = Object.freeze({
   tab: 'all', search: '', statuses: [], objects: [], counterparties: [], responsibles: [], divisions: [], subResps: [],
-  subChecks: [], expanded: [], notesOpen: [],
+  subChecks: [], expanded: [], notesOpen: [], deadlines: [],
 })
 
 export function sessionStore() {

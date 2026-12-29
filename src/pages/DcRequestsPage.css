@@ -2411,7 +2411,12 @@
 }
 
 /* Окно результата */
-.dcr-verdict-modal { max-width: 640px; width: 100%; }
+/* Прокручивается только тело окна: чужой сохранённый результат и кнопки всегда на виду. */
+.dcr-verdict-modal { max-width: 640px; width: 100%; display: flex; flex-direction: column; }
+.dcr-verdict-modal > * { flex: none; }
+.dcr-verdict-modal > .dcr-verdict-body { flex: 0 1 auto; min-height: 0; }
+.dcr-verdict-modal > .dcr-verdict-current { max-height: 30vh; overflow-y: auto; margin: 0 1.25rem; }
+.dcr-verdict-modal > .dcr-verdict-current + .modal-footer { margin-top: 0.75rem; }
 .dcr-verdict-body {
   padding: 1rem 1.25rem;
   display: flex;

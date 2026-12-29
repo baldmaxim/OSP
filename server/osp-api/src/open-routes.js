@@ -16,6 +16,11 @@ import {
   DOC_REVIEW_MESSAGE_PUT_REASON, DOC_REVIEW_MESSAGE_FILE_URL, DOC_REVIEW_MESSAGE_FILE_REASON, DOC_REVIEW_MD_URL, DOC_REVIEW_MD_PUT_REASON,
 } from './routes/docReview.js'
 import {
+  DOC_REVIEW_ANALYSIS_QUEUE_URL, DOC_REVIEW_ANALYSIS_CLAIM_URL, DOC_REVIEW_ANALYSIS_FILE_URL, DOC_REVIEW_ANALYSIS_RESULT_URL,
+  DOC_REVIEW_ANALYSIS_FAILURE_URL, DOC_REVIEW_ANALYSIS_QUEUE_REASON, DOC_REVIEW_ANALYSIS_CLAIM_REASON,
+  DOC_REVIEW_ANALYSIS_FILE_REASON, DOC_REVIEW_ANALYSIS_RESULT_REASON, DOC_REVIEW_ANALYSIS_FAILURE_REASON,
+} from './routes/docReviewAnalysis.js'
+import {
   COUNTERPARTIES_LIST_URL, COUNTERPARTIES_ME_URL, COUNTERPARTIES_CARD_URL, COUNTERPARTIES_FOCUS_URL,
   COUNTERPARTIES_LIST_REASON, COUNTERPARTIES_ME_REASON, COUNTERPARTIES_CARD_REASON, COUNTERPARTIES_FOCUS_REASON,
 } from './routes/counterparties.js'
@@ -50,6 +55,12 @@ export const OPEN_ROUTES = [
   { method: 'PUT', url: DOC_REVIEW_MESSAGE_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_MESSAGE_FILE_REASON },
   // «.md» (распознанный текст) к PDF заявки, не больше одного на файл: сами файлы, поля заявки и реестр не меняются.
   { method: 'PUT', url: DOC_REVIEW_MD_URL, kind: 'apiKey', reason: DOC_REVIEW_MD_PUT_REASON },
+  // «ИИ-анализ» заявок ДП/ДС (docs/DOC_CHECK_AI.md, разд. 3): тот же ключ выгрузки; записи — только в задание на анализ.
+  { method: 'GET', url: DOC_REVIEW_ANALYSIS_QUEUE_URL, kind: 'apiKey', reason: DOC_REVIEW_ANALYSIS_QUEUE_REASON },
+  { method: 'PUT', url: DOC_REVIEW_ANALYSIS_CLAIM_URL, kind: 'apiKey', reason: DOC_REVIEW_ANALYSIS_CLAIM_REASON },
+  { method: 'PUT', url: DOC_REVIEW_ANALYSIS_FILE_URL, kind: 'apiKey', reason: DOC_REVIEW_ANALYSIS_FILE_REASON },
+  { method: 'PUT', url: DOC_REVIEW_ANALYSIS_RESULT_URL, kind: 'apiKey', reason: DOC_REVIEW_ANALYSIS_RESULT_REASON },
+  { method: 'PUT', url: DOC_REVIEW_ANALYSIS_FAILURE_URL, kind: 'apiKey', reason: DOC_REVIEW_ANALYSIS_FAILURE_REASON },
   // Внешний API «Контрагенты» (этап 2 «Контур.Фокус»): ключ API портала семейства counterparties только в заголовке X-API-Key;
   // чтение (четыре GET) и загрузка выгрузки (POST /imports, GET /imports/:jobId — ниже); данные — своя база нового портала, поэтому на старом портале (Supabase) адресов нет.
   { method: 'GET', url: COUNTERPARTIES_LIST_URL, kind: 'apiKey', reason: COUNTERPARTIES_LIST_REASON, newPortalOnly: true },

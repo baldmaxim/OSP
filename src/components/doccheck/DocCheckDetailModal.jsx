@@ -6,6 +6,7 @@ import FilterDropdown from '../FilterDropdown'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
 import DocCheckLarix from './DocCheckLarix'
+import DocCheckAiAnalysis from './DocCheckAiAnalysis'
 import { IconCheck, IconLink } from '../icons/ActionIcons'
 import { IconUser } from '../icons/ToolbarIcons'
 import { employeeName } from '../../services/employees'
@@ -152,7 +153,9 @@ export default function DocCheckDetailModal({
   refreshKey, onStatusChange, onAssign, onPsdcAssign, onEdit, onDelete, onClose, onCardCounts,
   talkReadMark = Number.POSITIVE_INFINITY, onTalkSeen,
 }) {
-  const { canView } = useRole()
+  const { canView, role, isAdmin, isSuperAdmin } = useRole()
+  // «ИИ-анализ» — юристу и администратору; сам доступ проверяет сервер.
+  const canAi = isAdmin || isSuperAdmin || role === 'lawyer'
   const [tab, setTab] = useState('general')
   // Граница «прочитано» на момент открытия окна (окно у каждой заявки своё — key в DocCheckRequestsPage): сообщения коллег
   // позже неё подсвечены, пока окно открыто, хотя заявка уже отмечена прочитанной. Ответил сам — всё до ответа прочитано.
@@ -324,19 +327,29 @@ export default function DocCheckDetailModal({
           <button className="modal-close" onClick={close} aria-label="Закрыть">×</button>
         </div>
 
-        <div className="dc-detail-tabs" role="tablist">
-          {tabs.map(t => (
-            <button
-              key={t.key}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.key}
-              className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`}
-              onClick={() => setTab(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className={`dc-detail-tabs${canAi ? ' has-ai' : ''}`}>
+          <div className="dc-detail-tablist" role="tablist">
+            {tabs.map(t => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.key}
+                className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {canAi && (
+            <DocCheckAiAnalysis
+              requestId={request.id}
+              title={[requestIdLabel(request), cardTitle(request)].filter(Boolean).join(' · ')}
+              readOnly={isDeleted}
+              refreshKey={refreshKey}
+            />
+          )}
         </div>
 
         <div className={`dc-detail-body${tab === 'general' ? ` dc-general${hasCardFields ? ' has-talk' : ''}` : ''}`}>

@@ -4,7 +4,8 @@
 //
 // Что показывает: процесс (работает, не запущен, «уже запущена другая копия»), состояние («опрос остановлен: <текст>» при 401 и 403,
 // ход цикла), последний цикл (начало, конец, итог, счётчики), последний успешный, время следующего цикла, последние ошибки с HTTP и
-// `code`, очередь ИИ (длина, текущая заявка, последний запуск, «не удалось»), путь к журналу.
+// `code`, «ИИ-анализ» (включён ли, отвечает ли сайдкар, текущая заявка, последний сбой), очередь ИИ (длина, текущая заявка,
+// последний запуск, «не удалось»), путь к журналу.
 // Код выхода: 0 — сведения показаны (в том числе «программа ещё не запускалась»); 3 — опрос остановлен (ключ не принят).
 // Даты — по московскому календарю, как в карточках (util.js).
 import fs from 'node:fs'
@@ -15,6 +16,7 @@ import { isProcessAlive } from './lock.js'
 import { stopAdvice } from './notify.js'
 import { CorruptFileError, formatDateTime, isPlainObject, readJsonFile } from './util.js'
 import { VERSION } from './version.js'
+import { sidecarState, workPaths } from './workdir.js'
 
 export const STATUS_EXIT = { OK: 0, STOPPED: 3 }
 const SHOWN_ERRORS = 5
@@ -80,8 +82,34 @@ function aiLines(status, queue, config, nowMs, running) {
   return lines
 }
 
-// Строки отчёта. status — содержимое status.json или null; queue — { items, failed } или null; config — настройки или null.
-export function formatStatus({ status, queue = null, config = null, paths, configProblem = null, alive = false, now = () => new Date() }) {
+const STAGE_LABELS = {
+  claim: 'берётся в работу', prepare: 'готовится задание', wait: 'ждёт ответа ИИ', send: 'результат отправляется на портал', fail: 'сбой сообщается порталу',
+}
+
+// «ИИ-анализ»: включён ли (настройки, а без них — status.json), отвечает ли сайдкар (его отметка на диске), что в работе и
+// последний сбой (status.json).
+function analysisLines(status, config, sidecar, running) {
+  const saved = isPlainObject(status?.analysis) ? status.analysis : null
+  const enabled = config ? config.analysis?.enabled === true : saved?.enabled === true
+  if (!enabled) return ['ИИ-анализ: выключен.']
+  const lines = ['ИИ-анализ: включён.']
+  const state = sidecar ?? saved?.sidecar ?? null
+  if (state?.ready) lines.push(`  Сайдкар: работает (отметка ${when(state.at)}).`)
+  else if (state?.alive) lines.push('  Сайдкар: работает, но передать задание ИИ не может — перезапустите Antigravity. Заявки ждут в очереди.')
+  else lines.push('  Сайдкар: не отвечает — откройте приложение Antigravity и проверьте, что сайдкар «ОСП — ИИ-анализ» включён. Заявки ждут в очереди.')
+  const current = saved?.current
+  if (!current) lines.push('  Сейчас: заявок в работе нет.')
+  else if (running) lines.push(`  Сейчас: заявка ID ${current.number} — ${STAGE_LABELS[current.stage] ?? current.stage}${current.deadlineAt && current.stage === 'wait' ? ` (срок до ${when(current.deadlineAt)})` : ''}.`)
+  else lines.push(`  Прервано: заявка ID ${current.number} — программа не работает, продолжит после запуска.`)
+  if (saved?.problem) lines.push(`  Портал: ${saved.problem}.`)
+  if (saved?.lastFailure) lines.push(`  Последний сбой: заявка ID ${saved.lastFailure.number} — ${saved.lastFailure.text}, ${when(saved.lastFailure.at)}.`)
+  if (saved?.lastDone) lines.push(`  Последний результат отправлен: заявка ID ${saved.lastDone.number}, ${when(saved.lastDone.at)}.`)
+  return lines
+}
+
+// Строки отчёта. status — содержимое status.json или null; queue — { items, failed } или null; config — настройки или null;
+// sidecar — состояние сайдкара по alive.json или null.
+export function formatStatus({ status, queue = null, config = null, paths, configProblem = null, alive = false, sidecar = null, now = () => new Date() }) {
   const lines = [`ОСП — выгрузка заявок ДП/ДС, версия ${VERSION}`]
   const running = Boolean(Number.isInteger(status?.pid) && alive)
   const stopped = Boolean(status?.stopped) || status?.state === 'stopped'
@@ -145,7 +173,9 @@ export function formatStatus({ status, queue = null, config = null, paths, confi
     }
   }
   if (configProblem) lines.push(`Настройки не прочитаны: ${configProblem}`)
-  lines.push(...aiLines(status, queue, config, now().getTime(), running))
+  lines.push(...analysisLines(status, config, sidecar, running))
+  if (config?.analysis?.enabled) lines.push('Проверка ИИ по новым файлам и сообщениям: выключена, пока включён ИИ-анализ.')
+  else lines.push(...aiLines(status, queue, config, now().getTime(), running))
   lines.push(`Журнал: ${paths.logDir}`)
   lines.push(`Папка данных: ${paths.dataDir}`)
   return `${lines.join('\n')}\n`
@@ -187,7 +217,13 @@ export async function runStatus({ env = process.env, stdout = process.stdout, lo
     }
   }
 
+  let sidecar = null
+  if (config?.analysis?.enabled) {
+    const mark = await readJsonFile(workPaths(config.analysis.dir).aliveFile).catch(() => null)
+    sidecar = sidecarState(mark, now().getTime())
+  }
+
   const pid = Number.isInteger(status?.pid) ? status.pid : null
-  stdout.write(formatStatus({ status, queue, config, paths, configProblem, alive: pid ? isAlive(pid) : false, now }))
+  stdout.write(formatStatus({ status, queue, config, paths, configProblem, alive: pid ? isAlive(pid) : false, sidecar, now }))
   return Boolean(status?.stopped) || status?.state === 'stopped' ? STATUS_EXIT.STOPPED : STATUS_EXIT.OK
 }

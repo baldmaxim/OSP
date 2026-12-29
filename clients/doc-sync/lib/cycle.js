@@ -152,6 +152,9 @@ export async function runCycle({
   signal,
   storedIndex = undefined,
   onProgress = () => {},
+  // Обёртка вокруг всего, что раскладывает файлы (шаг 0, приём одной сущности): служба анализа собирает пути только между
+  // такими участками (analysis.js, createMutex).
+  exclusive = (fn) => fn(),
   maxPackageAttempts = MAX_PACKAGE_ATTEMPTS,
 } = {}) {
   const startedAt = now()
@@ -189,7 +192,7 @@ export async function runCycle({
 
   // Шаг 0.
   try {
-    await reconcile({ ...baseCtx, reason: 'reconcile' })
+    await exclusive(() => reconcile({ ...baseCtx, reason: 'reconcile' }))
   } catch (err) {
     if (err instanceof AbortedError || err instanceof ApiAuthError) throw err
     fail({ event: 'reconcile_failed', ...errorInfo(err) })
@@ -352,12 +355,30 @@ export async function runCycle({
     return true
   }
 
+  async function markMissing(item) {
+    const prev = await buffer.readEntity(item.kind, item.id)
+    if (!prev) return
+    const missingSince = now().toISOString()
+    const ctx = await entityCtx(item.kind, item.id, prev, prev.hash, {
+      reason: 'missing', initial: false, indexHash: null, newerThanIndex: false, missingSince,
+    })
+    const out = await apply({ kind: item.kind, id: item.id, prev, next: { hash: prev.hash, package: prev.package }, ctx })
+    await buffer.writeEntity({
+      kind: item.kind, id: item.id, hash: prev.hash, package: prev.package, acceptedAt: prev.acceptedAt,
+      layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
+      marks: { ...(prev.marks ?? {}), ...(out?.marks ?? {}), missingSince },
+      expectRev: prev.layoutRev ?? 0,
+    })
+    await buffer.clearCheckpoint(item.kind, item.id)
+    log.info('entity_missing_marked', { kind: item.kind, id: item.id, missingSince })
+  }
+
   let complete = true
   let stopCycle = false
   for (const item of queue) {
     throwIfAborted(signal)
     try {
-      if (!(await accept(item))) complete = false
+      if (!(await exclusive(() => accept(item)))) complete = false
     } catch (err) {
       if (err instanceof AbortedError || err instanceof ApiAuthError) throw err
       complete = false
@@ -378,21 +399,7 @@ export async function runCycle({
     for (const item of missing) {
       throwIfAborted(signal)
       try {
-        const prev = await buffer.readEntity(item.kind, item.id)
-        if (!prev) continue
-        const missingSince = now().toISOString()
-        const ctx = await entityCtx(item.kind, item.id, prev, prev.hash, {
-          reason: 'missing', initial: false, indexHash: null, newerThanIndex: false, missingSince,
-        })
-        const out = await apply({ kind: item.kind, id: item.id, prev, next: { hash: prev.hash, package: prev.package }, ctx })
-        await buffer.writeEntity({
-          kind: item.kind, id: item.id, hash: prev.hash, package: prev.package, acceptedAt: prev.acceptedAt,
-          layout: out?.layout ?? await buffer.freshestLayout(item.kind, item.id, prev),
-          marks: { ...(prev.marks ?? {}), ...(out?.marks ?? {}), missingSince },
-          expectRev: prev.layoutRev ?? 0,
-        })
-        await buffer.clearCheckpoint(item.kind, item.id)
-        log.info('entity_missing_marked', { kind: item.kind, id: item.id, missingSince })
+        await exclusive(() => markMissing(item))
       } catch (err) {
         if (err instanceof AbortedError || err instanceof ApiAuthError) throw err
         complete = false

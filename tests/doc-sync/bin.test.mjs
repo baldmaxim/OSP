@@ -73,6 +73,18 @@ describe('Командная строка: отдельный процесс', (
     }
   })
 
+  it('команды «ИИ-анализа» есть в справке, неизвестный параметр — код 2, вне Windows — код 1 без изменений', () => {
+    const help = run(['help']).stdout
+    for (const command of ['analysis-setup', 'analysis-check']) {
+      assert.match(help, new RegExp(`^\\s+${command}\\s`, 'm'))
+      assert.equal(run([command, '--лишнее']).status, 2)
+      if (process.platform === 'win32') continue
+      const result = run([command])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /работает только в Windows/)
+    }
+  })
+
   it('once без настроек — код 1 и понятный текст с путём к config.json', () => {
     const dirs = makeDirs()
     try {

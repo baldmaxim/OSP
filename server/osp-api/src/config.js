@@ -508,6 +508,14 @@ export function parseDocReview(env) {
   return { enabled: raw === '1', maxIndexItems: max ? Number(max) : DOC_REVIEW_MAX_ITEMS }
 }
 
+// «ИИ-анализ» заявки ДП/ДС (src/routes/docCheckAi.js и методы ключа выгрузки /analysis/*, docs/DOC_CHECK_AI.md). По умолчанию выключен:
+// все его методы отвечают 503.
+export function parseDocCheckAi(env) {
+  const raw = String(env.OSP_DOC_CHECK_AI ?? '').trim()
+  if (raw && raw !== '0' && raw !== '1') throw new Error('OSP_DOC_CHECK_AI: допустимы 0 или 1')
+  return { enabled: raw === '1' }
+}
+
 // Импорт выгрузок «Контур.Фокус» (этап 2): очередь заданий и воркер внутри службы (src/lib/focusImportWorker.js). По умолчанию выключен.
 // Приём и воркер работают, только если и флаг включён, и граница выпуска закрепляет защиту колонок (файл required-capabilities рядом с
 // OSP_DB_READONLY_FILE, src/lib/focusImportGate.js). OSP_FOCUS_CAPABILITIES_FILE — путь к этому файлу, когда OSP_DB_READONLY_FILE не задан
@@ -593,6 +601,8 @@ export function loadConfig(env = process.env, { strictSignal = false, strictEsti
     estimat: parseEstimat(env, { strict: strictEstimat }),
     // Выгрузка заявок ДП/ДС для программы на ПК (src/routes/docReview.js): включается OSP_DOC_REVIEW=1.
     docReview: parseDocReview(env),
+    // «ИИ-анализ» заявки ДП/ДС: включается OSP_DOC_CHECK_AI=1; методам ключа нужна ещё и включённая выгрузка.
+    docCheckAi: parseDocCheckAi(env),
     // Импорт выгрузок «Контур.Фокус»: очередь и воркер (src/lib/focusImportWorker.js); выключен, пока нет OSP_FOCUS_IMPORT=1 и закреплённой границы.
     focusImport: parseFocusImport(env),
     // Вход: supabase — как раньше; both — пилот своего входа; own — только свой вход (src/lib/auth/); keycloak — единый вход СУ-10.

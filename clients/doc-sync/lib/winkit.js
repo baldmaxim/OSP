@@ -1,4 +1,4 @@
-// Общее для команд Windows (install, set-key, check, uninstall): разбор параметров, окружение с подменой для тестов,
+// Общее для команд Windows (install, set-key, check, uninstall, analysis-setup, analysis-check): разбор параметров, окружение с подменой для тестов,
 // проверка ключа вызовом GET /me, ожидание завершения программы по замку, проверка записи в корень архива, повторный
 // запуск с флагами сети. Правила команд — в install.js и check.js.
 //
@@ -41,6 +41,8 @@ const SPEC = {
   restart: { values: ['dir'], flags: [] },
   check: { values: [], flags: [] },
   uninstall: { values: ['dir'], flags: ['yes'] },
+  'analysis-setup': { values: ['dir'], flags: [] },
+  'analysis-check': { values: [], flags: [] },
 }
 
 // Параметры вида --имя значение, --имя=значение и --флаг. Позиционных аргументов нет: всё, что похоже на ключ, отвергается.

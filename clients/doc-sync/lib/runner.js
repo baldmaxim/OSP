@@ -5,7 +5,7 @@
 //   runLoop(opts) -> { exitCode }                               цикл каждые pollMinutes до сигнала остановки
 //
 // opts: { config, paths, secret, signal, fetchImpl, sleep, now, apply, reconcile, makeApply, makeReconcile, env, pollMs,
-//         apiOptions, platform, aiDeps, notifyDeps, onReady, onStopRequest, lockAddress }
+//         apiOptions, platform, aiDeps, notifyDeps, analysisDeps, onReady, onStopRequest, lockAddress }
 //   onStopRequest — вызывается, когда установщик шлёт в канал замка команду stop (lock.js): cli останавливает run так же,
 //   как по сигналу. lockAddress — адрес замка вместо именованного канала (тесты).
 //   apply и reconcile — готовые функции (cycle.js); makeApply и makeReconcile — фабрики, которым передаётся
@@ -24,12 +24,16 @@
 // `run`, в этом же процессе, не дожидаясь циклов опроса (цикл лишь «толкает» исполнителя); `once` очередь пополняет, команду не
 // запускает. aiDeps — подмены исполнителя (spawn, terminate, setTimer, timeoutMs, retryMs, env…), notifyDeps — подмены уведомления
 // (platform, spawn, env). Остановка (сигнал, выход): команда ИИ завершается раньше, чем снимается замок.
+// «ИИ-анализ» (analysis.js, настройка analysis.enabled): служба работает только в `run`, своими таймерами, рядом с циклом.
+// Общее у них — клиент API и взаимное исключение: пока цикл раскладывает файлы, служба не собирает пути. analysisDeps —
+// подмены службы (timings, now…).
 // Уведомление (notify.js): при остановке опроса из-за ключа, один раз на остановку; только `run` (в `once` человек видит код 3 и
 // текст в консоли).
 //
 // Коды выхода: 0 — цикл завершён (или остановка по сигналу), 1 — ошибка или неполный цикл, 3 — опрос остановлен
 // (ключ не принят), 4 — уже запущена другая копия.
 import { ApiAuthError, createApiClient } from './api.js'
+import { createAnalysisService } from './analysis.js'
 import { makeApply as defaultMakeApply } from './apply.js'
 import { makeReconcile as defaultMakeReconcile } from './reconcile.js'
 import { createAiService } from './ai.js'
@@ -39,7 +43,7 @@ import { runCycle } from './cycle.js'
 import { acquireLock, LockHeldError } from './lock.js'
 import { createLogger, createStatus, patchStatusFile } from './log.js'
 import { createNotifier, stopNotice } from './notify.js'
-import { AbortedError, sleep as defaultSleep } from './util.js'
+import { AbortedError, createMutex, sleep as defaultSleep } from './util.js'
 import { VERSION } from './version.js'
 
 export const EXIT = { OK: 0, ERROR: 1, USAGE: 2, STOPPED: 3, LOCKED: 4 }
@@ -48,7 +52,7 @@ async function openRuntime(opts) {
   const {
     config, paths, secret, fetchImpl = globalThis.fetch, sleep = defaultSleep, now = () => new Date(),
     makeApply, makeReconcile, env = process.env, apiOptions = {}, platform = process.platform, signal,
-    aiDeps = {}, notifyDeps = {}, background = false,
+    aiDeps = {}, notifyDeps = {}, analysisDeps = {}, background = false,
   } = opts
   let { apply, reconcile } = opts
   let currentKey = await secret.load().catch((err) => ({ error: err }))
@@ -127,6 +131,14 @@ async function openRuntime(opts) {
 
   apply = ai.wrapApply(apply)
 
+  const analysisOn = config.analysis?.enabled === true
+  const exclusive = createMutex()
+  let stopped = null
+  const analysis = background && analysisOn ? createAnalysisService({
+    api, buffer: buffer.facade(), config, log, syncDir: buffer.dir, now, getKey: () => currentKey, isStopped: () => stopped !== null,
+    exclusive, onStatus: (snapshot) => { void status.update((s) => { s.analysis = snapshot }) }, ...analysisDeps,
+  }) : null
+
   log.info('start', { version: VERSION, pid: process.pid, apiBase: config.apiBase, root: config.root, pollMinutes: config.pollMinutes, ...counts })
   if (config.proxy && !proxyActive({ env })) {
     log.warn('proxy_not_active', { message: 'Прокси задан в настройках, но программа запущена без --use-env-proxy: запросы идут напрямую' })
@@ -136,9 +148,9 @@ async function openRuntime(opts) {
     s.pid = process.pid
     s.startedAt = now().toISOString()
     s.state = 'idle'
+    if (!analysisOn) s.analysis = { enabled: false }
   })
 
-  let stopped = null
   const stop = async (reason, message, extra = {}) => {
     stopped = { reason, failedKey: currentKey, message }
     log.error('polling_stopped', { reason, message, ...extra })
@@ -176,7 +188,7 @@ async function openRuntime(opts) {
   }
 
   return {
-    log, status, buffer, api, lock, ai,
+    log, status, buffer, api, lock, ai, analysis,
     get stopped() { return stopped },
 
     // Один цикл. Сбой авторизации останавливает опрос; остановка по сигналу пробрасывается.
@@ -189,7 +201,7 @@ async function openRuntime(opts) {
       let lastProgress = 0
       try {
         const result = await runCycle({
-          api, buffer, log, settings: config, apply, reconcile, now, signal,
+          api, buffer, log, settings: config, apply, reconcile, now, signal, exclusive,
           onProgress: ({ done, total }) => {
             if (done - lastProgress >= 25 || done === total) {
               lastProgress = done
@@ -234,7 +246,9 @@ async function openRuntime(opts) {
     },
 
     async close(reason = 'exit') {
-      // Команда ИИ завершается до снятия замка: после выхода не должно остаться процессов, о которых замок не знает.
+      // Служба анализа и команда ИИ завершаются до снятия замка: после выхода не должно остаться работы, о которой замок
+      // не знает.
+      await analysis?.stop()
       await ai.stop().catch((err) => log.warn('ai_stop_failed', { message: err?.message ?? String(err) }))
       await Promise.allSettled([...notices])
       log.info('stop', { reason })
@@ -287,6 +301,7 @@ export function runLoop(opts) {
       // продолжается сразу, не дожидаясь первого цикла.
       await rt.ai.recover().catch((err) => rt.log.warn('ai_recover_failed', { message: err?.message ?? String(err) }))
       rt.ai.kick()
+      rt.analysis?.start()
       while (!signal?.aborted) {
         if (rt.stopped) await rt.tryResume()
         const result = rt.stopped ? null : await rt.cycle()

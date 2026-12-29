@@ -68,6 +68,11 @@ export const CALL_RESOURCES = {
   'doc_review:message_put': 'выгрузка: сообщение в обсуждение',
   'doc_review:file_put': 'выгрузка: вложение для сообщения',
   'doc_review:md_put': 'выгрузка: текст .md к файлу',
+  'doc_review:analysis_queue': 'ИИ-анализ: очередь заданий',
+  'doc_review:analysis_claim': 'ИИ-анализ: захват задания',
+  'doc_review:analysis_file': 'ИИ-анализ: файл результата',
+  'doc_review:analysis_result': 'ИИ-анализ: результат',
+  'doc_review:analysis_failure': 'ИИ-анализ: сбой',
 }
 
 export const NAME_MAX = 200

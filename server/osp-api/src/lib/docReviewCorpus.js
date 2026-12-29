@@ -67,6 +67,12 @@ export function corpusOf({ requestFiles = [], records = [] } = {}) {
 
 export const corpusHashOf = (corpus) => stateHash(corpus)
 
+// Отпечаток состава документов для пометки «Документы изменились после анализа» (docs/DOC_CHECK_AI.md, разд. 1): тройки (раздел, ID
+// записи реестра, ID файла) без раздела обсуждения. Имена, размеры и sha256 не входят: досчитанный sha256 и вложения обсуждения
+// пометку не дают. Порядок — тот же, что у корпуса.
+export const docsHashOf = (corpus) => stateHash({ schema: CORPUS_SCHEMA,
+  files: corpus.files.filter((f) => f.section !== 'chat').map((f) => [f.section, f.recordId, f.id]) })
+
 // Расчёт «как на ПК»: пакет заявки и пакеты записей реестра (contractPackageOf(id) → пакет или null/undefined, как GET /contracts/{id}).
 // Цепочка — по contract.parentId принятых пакетов, от request.contractId.
 export function corpusFromPackages(requestPackage, contractPackageOf) {

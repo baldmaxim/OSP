@@ -40,13 +40,16 @@ export async function makeSource(base, { name = 'src', nodeBytes = Buffer.from('
 }
 
 // Поддельная система: schtasks.exe (состояние задачи), powershell.exe (DPAPI переворотом байтов), cmd.exe (помощник удаления).
-export function fakeSystem({ taskExists = false, failCreate = false, failRun = false, onEnd = null, processes = {}, onKill = null, killFails = false } = {}) {
+// Действие задачи, которую ставит установщик, — для задачи, «уже бывшей» в системе. taskXml: null — описание не читается.
+export const OUR_TASK_XML = `<Task><Actions Context="Author"><Exec><Command>C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe</Command><Arguments>-Command "& 'C:\\p\\node.exe' --use-system-ca 'C:\\p\\app\\bin\\doc-sync.js' run; exit $LASTEXITCODE"</Arguments></Exec></Actions></Task>`
+
+export function fakeSystem({ taskExists = false, taskXml = OUR_TASK_XML, failCreate = false, failRun = false, onEnd = null, processes = {}, onKill = null, killFails = false } = {}) {
   // processes: номер процесса → путь к его файлу (ответ сценария «путь по номеру»); onKill(pid) — «процесс умер».
-  const state = { exists: taskExists, enabled: true, running: false, xmlRaw: null, xml: null, verbs: [], calls: [], powershell: [], killed: [], imageQueries: [], processes }
+  const state = { exists: taskExists, taskXml, enabled: true, running: false, xmlRaw: null, xml: null, verbs: [], calls: [], powershell: [], killed: [], imageQueries: [], processes }
 
   const schtasks = (call) => {
     const verb = call.args[0]
-    state.verbs.push(verb === '/Change' ? `Change${call.args[3]}` : verb.slice(1))
+    state.verbs.push(verb === '/Change' ? `Change${call.args[3]}` : call.args.includes('/XML') && verb === '/Query' ? 'QueryXml' : verb.slice(1))
     if (verb === '/Change') {
       if (!state.exists) return { code: 1, stderr: 'ERROR: The system cannot find the file specified.' }
       state.enabled = call.args[3] === '/ENABLE'
@@ -57,6 +60,7 @@ export function fakeSystem({ taskExists = false, failCreate = false, failRun = f
       const file = call.args[call.args.indexOf('/XML') + 1]
       state.xmlRaw = fs.readFileSync(file)
       state.xml = state.xmlRaw.subarray(2).toString('utf16le')
+      state.taskXml = state.xml
       state.exists = true
       state.enabled = true // Enabled=true в XML: создание заново включает задачу
       state.running = false
@@ -80,6 +84,7 @@ export function fakeSystem({ taskExists = false, failCreate = false, failRun = f
       state.running = false
       return { code: 0 }
     }
+    if (verb === '/Query' && call.args.includes('/XML')) return state.exists && state.taskXml !== null ? { code: 0, stdout: state.taskXml } : { code: 1, stderr: 'ERROR: Access is denied.' }
     if (verb === '/Query') return { code: state.exists ? 0 : 1, stdout: state.exists ? `${TASK}\n` : '', stderr: state.exists ? '' : 'ERROR: The system cannot find the file specified.' }
     return { code: 1, stderr: `неизвестная команда ${verb}` }
   }
@@ -164,6 +169,7 @@ export async function makeWorld({ system = {}, source = {} } = {}) {
     USERDOMAIN: 'PC-305',
     SystemRoot: 'C:\\Windows',
     TEMP: base,
+    USERPROFILE: path.join(base, 'profile'), // настройки Antigravity: ~/.gemini — только во временной папке
   }
   const world = {
     base, env, local,

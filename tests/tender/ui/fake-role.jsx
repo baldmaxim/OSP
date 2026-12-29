@@ -7,6 +7,7 @@ import { ROLE_LABELS } from '../../../src/contexts/roleConstants.js'
 // ?asUser=<id> — его id (по умолчанию user-1).
 // ?noView=contracts,dc_requests — разделы без права просмотра.
 // ?noEdit=dp_requests,admin — разделы без права правки (остальные — с правом).
+// ?superAdmin=1 — суперадминистратор (роль — из ?asRole).
 // ?asName=<ФИО> — ФИО вошедшего, ?scope=<id,id> — его объекты (пусто — все).
 // window.__fakeRole — своя роль стенда (кабинет подрядчика, tests/tender/ui/cabinet-seed.js).
 const PARAMS = new URLSearchParams(window.location.search)
@@ -17,7 +18,7 @@ const NO_EDIT = new Set((PARAMS.get('noEdit') || '').split(',').filter(Boolean))
 const ROLE = window.__fakeRole || {
   role: AS_ROLE || (READ_ONLY ? 'engineer' : 'admin'),
   isAdmin: !AS_ROLE && !READ_ONLY,
-  isSuperAdmin: false,
+  isSuperAdmin: PARAMS.get('superAdmin') === '1',
   isEmployee: AS_ROLE !== 'contractor',
   isContractor: AS_ROLE === 'contractor',
   isLoggedIn: true,

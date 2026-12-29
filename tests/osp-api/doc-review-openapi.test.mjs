@@ -2,17 +2,19 @@
 // «API выгрузки заявок ДП/ДС» (п. 4.1–4.11, 8). Без базы и без Docker. Проверяем обещанное:
 //   • методы OpenAPI — ровно зарегистрированные маршруты выгрузки (GET me, index, requests/{id}, contracts/{id}, files/{id}, HEAD files/{id} и
 //     журнал обработки ИИ: PUT requests/{id}/processing/{corpusHash}, GET requests/{id}/processing, GET processing; сообщение в
-//     обсуждение: PUT requests/{id}/messages/{messageId} и черновик вложения PUT requests/{id}/files/{fileId});
+//     обсуждение: PUT requests/{id}/messages/{messageId} и черновик вложения PUT requests/{id}/files/{fileId}; «.md»: PUT files/{id}/md;
+//     «ИИ-анализ»: GET analysis/queue и PUT analysis/jobs/{jobId}/claim, …/files/{fileId}, …/result, …/failure);
 //   • схемы ответов описывают ровно поля из перечня тестов пакетов (tests/osp-api/lib/doc-review-shapes.mjs — один источник): те же имена,
 //     типы, форматы и допустимые null; все поля обязательны (каждое поле присутствует всегда, ТЗ, раздел 4);
 //   • словари значений (тип и этап заявки, вид и статус записи реестра, категории файлов, события и поля истории, роли, приоритет, статусы
 //     журнала обработки) совпадают с тем, что записано в миграциях и коде портала; коды ошибок — перечень ТЗ, п. 4.8; набор кодов ответа
-//     каждого метода — по ТЗ;
+//     каждого метода — по ТЗ; у методов «ИИ-анализа» коды отказов, тексты и словарь сбоев — как в сервере;
 //   • примеры в документе проходят проверку по своим схемам, hash примеров пакетов — настоящий хеш состояния, hash в индексе и ETag индекса
 //     совпадают с примерами пакетов и индекса, corpusHash заявки — хеш корпуса по примерам пакетов её записей (цепочка не оборвана), примеры
 //     журнала обработки согласованы со статусами и датами, текстовые ошибки примеров — те же, что отдаёт сервер;
 //   • в документе и инструкции нет настоящих ключей; инструкция называет каждый метод, каждый код ошибки, настройки сервера и OpenAPI.
-// Проверка настоящих пакетов на настоящей базе по этим схемам — tests/osp-api/doc-review-data.test.mjs.
+// Проверка настоящих пакетов на настоящей базе по этим схемам — tests/osp-api/doc-review-data.test.mjs, настоящих ответов «ИИ-анализа» —
+// tests/osp-api/doc-check-ai-key.test.mjs.
 import { describe, it, before } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -165,7 +167,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
 
   it('документ — OpenAPI 3.1: сервер, ключ только в заголовке X-API-Key, все ссылки разрешаются, operationId уникальны', () => {
     assert.match(doc.openapi, /^3\.1\.\d+$/)
-    assert.equal(doc.info.version, '1.4.0')
+    assert.equal(doc.info.version, '1.5.0')
     assert.deepEqual(doc.servers.map((s) => s.url), ['https://tender.su10.ru/api/doc-review/v1'])
     assert.deepEqual(doc.security, [{ ApiKey: [] }])
     assert.deepEqual(doc.components.securitySchemes.ApiKey, { ...doc.components.securitySchemes.ApiKey, type: 'apiKey', in: 'header', name: 'X-API-Key' })
@@ -195,27 +197,31 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       Object.values(value).forEach(walk)
     }
     walk(doc)
-    assert.equal(ids.length, 12)
+    assert.equal(ids.length, 17)
     assert.equal(new Set(ids).size, ids.length)
   })
 
-  it('методы OpenAPI — ровно зарегистрированные маршруты выгрузки: двенадцать строк, из них записывают четыре PUT — журнал обработки, сообщение в обсуждение, черновик вложения и «.md» к PDF', () => {
+  it('методы OpenAPI — ровно зарегистрированные маршруты выгрузки: семнадцать строк, из них записывают восемь PUT — журнал обработки, сообщение в обсуждение, черновик вложения, «.md» к PDF и четыре метода задания «ИИ-анализа»', () => {
     const declared = Object.entries(doc.paths).flatMap(([url, ops]) => Object.keys(ops).map((method) => `${method.toUpperCase()} ${url}`))
     assert.deepEqual(sorted(declared), sorted(routes))
     assert.deepEqual(sorted(routes), sorted([
       'GET /me', 'GET /index', 'GET /requests/{id}', 'GET /contracts/{id}', 'GET /files/{id}', 'HEAD /files/{id}',
       'PUT /requests/{id}/processing/{corpusHash}', 'GET /requests/{id}/processing', 'GET /processing', 'PUT /requests/{id}/messages/{messageId}',
-      'PUT /requests/{id}/files/{fileId}', 'PUT /files/{id}/md',
+      'PUT /requests/{id}/files/{fileId}', 'PUT /files/{id}/md', 'GET /analysis/queue', 'PUT /analysis/jobs/{jobId}/claim',
+      'PUT /analysis/jobs/{jobId}/files/{fileId}', 'PUT /analysis/jobs/{jobId}/result', 'PUT /analysis/jobs/{jobId}/failure',
     ]))
     for (const [url, ops] of Object.entries(doc.paths)) {
       for (const method of Object.keys(ops)) {
-        const write = method === 'put' && ['/requests/{id}/processing/{corpusHash}', '/requests/{id}/messages/{messageId}', '/requests/{id}/files/{fileId}', '/files/{id}/md'].includes(url)
-        assert.ok(write || ['get', 'head'].includes(method), `${method} ${url}: кроме записи журнала и сообщения — только чтение`)
+        const write = method === 'put' && ['/requests/{id}/processing/{corpusHash}', '/requests/{id}/messages/{messageId}', '/requests/{id}/files/{fileId}', '/files/{id}/md',
+          '/analysis/jobs/{jobId}/claim', '/analysis/jobs/{jobId}/files/{fileId}', '/analysis/jobs/{jobId}/result', '/analysis/jobs/{jobId}/failure'].includes(url)
+        assert.ok(write || ['get', 'head'].includes(method), `${method} ${url}: кроме перечисленных записей — только чтение`)
       }
     }
-    // Права записи не шире обещанных: журнал обработки, сообщения в обсуждение и «.md» к PDF; карточка, файлы и реестр — только чтение.
-    assert.match(doc.info.description, /Изменить через этот доступ можно три вещи: журнал обработки ИИ/)
+    // Права записи не шире обещанных: журнал обработки, сообщения в обсуждение, «.md» к PDF и задания «ИИ-анализа»; карточка, файлы и
+    // реестр — только чтение.
+    assert.match(doc.info.description, /Изменить через этот доступ можно четыре вещи: журнал обработки ИИ/)
     assert.match(doc.info.description, /сообщения в обсуждение карточки заявки/)
+    assert.match(doc.info.description, /задания «ИИ-анализа»/)
     assert.ok(!/Только чтение \(/.test(doc.info.description), 'прежняя фраза «Только чтение (GET, HEAD)» убрана')
     assert.ok(!/не хранит состояние клиента/.test(doc.info.description), 'прежняя фраза «не хранит состояние клиента» убрана: журнал обработки сервер хранит')
   })
@@ -350,6 +356,86 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     }
   })
 
+  it('«ИИ-анализ»: тела строгие, поля ответов, примеры, коды и тексты отказов, словарь сбоев и пределы — как в сервере', async () => {
+    const { ANALYSIS_TEXT, ANALYSIS_REFUSALS, RESULT_BODY_LIMIT } = await import(path.join(SERVER, 'src', 'routes', 'docReviewAnalysis.js'))
+    const { FAILURE_TEXT, KEY_FAILURE_CODES, MAX_RESULT_ITEMS, MAX_JOB_FILES, VERDICT_MAX_LENGTH } = await import(path.join(SERVER, 'src', 'lib', 'docCheckAi.js'))
+    const { TEXT } = await import(path.join(SERVER, 'src', 'lib', 'docReviewGuard.js'))
+    const { READONLY_TEXT } = await import(path.join(SERVER, 'src', 'lib', 'writeBarrier.js'))
+    const fields = (schema) => { assert.deepEqual(sorted(schema.required), sorted(Object.keys(schema.properties)), 'все поля обязательны'); return schema.required }
+    const S = components.schemas
+    assert.deepEqual(fields(S.AnalysisQueue), ['schema', 'items'])
+    assert.deepEqual(fields(S.AnalysisQueue.properties.items.items), ['jobId', 'requestId', 'number', 'state', 'requestedAt', 'leaseUntil', 'corpusHash'])
+    assert.deepEqual(fields(S.AnalysisClaimResult), ['schema', 'jobId', 'requestId', 'state', 'attempt', 'leaseUntil', 'comment'])
+    assert.deepEqual(fields(S.AnalysisClaimResult.properties.comment), ['text', 'at'])
+    assert.deepEqual(fields(S.AnalysisFilePutResult), ['schema', 'created', 'file'])
+    assert.deepEqual(fields(S.AnalysisFilePutResult.properties.file), ['id', 'name', 'size', 'sha256'])
+    assert.deepEqual(fields(S.AnalysisResultPutResult), ['schema', 'created', 'jobId', 'verdictAt'])
+    assert.deepEqual(fields(S.AnalysisFailureResult), ['schema', 'changed', 'jobId'])
+    for (const [name, keys] of [['AnalysisClaim', ['corpusHash']], ['AnalysisResult', ['verdict', 'fileIds', 'documentIds']], ['AnalysisFailure', ['code']]]) {
+      assert.deepEqual([S[name].additionalProperties, fields(S[name])], [false, keys], name)
+    }
+    // Примеры тел и ответов — по своим схемам; методы ссылаются на эти схемы.
+    const ops = [
+      ['/analysis/queue', 'get', null, 'AnalysisQueue', ['200']],
+      ['/analysis/jobs/{jobId}/claim', 'put', 'AnalysisClaim', 'AnalysisClaimResult', ['200']],
+      ['/analysis/jobs/{jobId}/files/{fileId}', 'put', null, 'AnalysisFilePutResult', ['201', '200']],
+      ['/analysis/jobs/{jobId}/result', 'put', 'AnalysisResult', 'AnalysisResultPutResult', ['201', '200']],
+      ['/analysis/jobs/{jobId}/failure', 'put', 'AnalysisFailure', 'AnalysisFailureResult', ['200']],
+    ]
+    for (const [url, method, bodyName, resultName, statuses] of ops) {
+      const op = doc.paths[url][method]
+      assert.deepEqual(op.tags, ['ИИ-анализ'], url)
+      if (bodyName) {
+        const content = op.requestBody.content['application/json']
+        assert.deepEqual(content.schema, { $ref: `#/components/schemas/${bodyName}` })
+        for (const sample of Object.values(content.examples)) assert.deepEqual(checkSchema(content.schema, sample.value, components), [], bodyName)
+      }
+      for (const status of statuses) {
+        const content = op.responses[status].content['application/json']
+        assert.deepEqual(content.schema, { $ref: `#/components/schemas/${resultName}` })
+        for (const sample of Object.values(content.examples)) assert.deepEqual(checkSchema(content.schema, sample.value, components), [], `${resultName} ${status}`)
+      }
+    }
+    // Словарь сбоев: коды ключа и подписи, которые видит юрист.
+    assert.deepEqual(S.AnalysisFailureCode.enum, KEY_FAILURE_CODES)
+    assert.deepEqual(dictionary('AnalysisFailureCode'), KEY_FAILURE_CODES)
+    assert.deepEqual(S.AnalysisFailureCode['x-dictionary'].map((e) => e.title), KEY_FAILURE_CODES.map((code) => FAILURE_TEXT[code]))
+    // Примеры отказов — пары «код — текст», которые отдаёт сервер.
+    const values = (name) => Object.values(components.responses[name].content['application/json'].examples).map((e) => e.value)
+    const refusal = (kind) => ({ error: ANALYSIS_REFUSALS[kind][2], code: ANALYSIS_REFUSALS[kind][1] })
+    const corpusChanged = values('AnalysisClaimConflict')[0]
+    assert.deepEqual({ error: corpusChanged.error, code: corpusChanged.code }, refusal('corpus_changed'))
+    assert.match(corpusChanged.corpusHash, /^[0-9a-f]{64}$/)
+    assert.deepEqual(values('AnalysisClaimConflict').slice(1), ['gone', 'taken', 'conflict'].map(refusal))
+    assert.deepEqual(values('AnalysisFileConflict'), ['gone', 'taken', 'lease', 'conflict', 'file_conflict', 'file_limit'].map(refusal))
+    const resultConflicts = values('AnalysisResultConflict')
+    assert.deepEqual(resultConflicts.slice(0, -1), ['gone', 'taken', 'lease', 'conflict'].map(refusal))
+    const { documentIds, ...unavailable } = resultConflicts.at(-1)
+    assert.deepEqual(unavailable, refusal('file_unavailable'))
+    assert.deepEqual(checkSchema(components.schemas.Error.properties.documentIds, documentIds, components), [], 'documentIds примера')
+    assert.equal(documentIds.length, 1)
+    assert.match(doc.paths['/analysis/jobs/{jobId}/result'].put.description, /OSP_FILE_UNAVAILABLE[^]*documentIds/)
+    assert.equal(MAX_JOB_FILES, 60)
+    assert.equal(ANALYSIS_REFUSALS.file_limit[2], 'В задание уже загружено 60 файлов')
+    assert.ok(components.schemas.ErrorCode['x-dictionary'].some((e) => e.value === 'OSP_ANALYSIS_FILE_LIMIT' && /60 файлов/.test(e.title)))
+    assert.deepEqual(values('AnalysisFailureConflict'), ['gone', 'taken', 'lease', 'conflict'].map(refusal))
+    assert.deepEqual(values('AnalysisNotFound'), [refusal('not_found')])
+    assert.deepEqual(values('AnalysisFileType'), [refusal('media_type')])
+    assert.deepEqual(values('AnalysisBadRequest').map((v) => v.error),
+      [ANALYSIS_TEXT.badClaim, ANALYSIS_TEXT.badResult, ANALYSIS_TEXT.badFailure, ANALYSIS_TEXT.badName, ANALYSIS_TEXT.empty])
+    assert.deepEqual(values('AnalysisTooLarge').map((v) => v.error), [ANALYSIS_TEXT.tooLarge, ANALYSIS_TEXT.fileTooLarge])
+    assert.deepEqual(values('AnalysisUnavailable').map((v) => v.error),
+      [TEXT.analysisOff, components.responses.Unavailable.content['application/json'].examples.unavailable.value.error, ANALYSIS_TEXT.storage, READONLY_TEXT])
+    for (const name of Object.keys(components.responses).filter((n) => n.startsWith('Analysis'))) {
+      for (const value of values(name)) assert.deepEqual(checkSchema(components.schemas.Error, value, components), [], name)
+    }
+    // Пределы, названные в описаниях.
+    assert.deepEqual([RESULT_BODY_LIMIT, MAX_RESULT_ITEMS, VERDICT_MAX_LENGTH], [256 * 1024, 20, 20_000])
+    assert.match(components.responses.AnalysisTooLarge.description, /256 КиБ у результата/)
+    assert.match(doc.paths['/analysis/jobs/{jobId}/result'].put.description, /1–20 000 знаков[^]*не больше 20/)
+    assert.match(doc.paths['/analysis/jobs/{jobId}/files/{fileId}'].put.description, /не больше 60 файлов/)
+  })
+
   it('сама проверка ловит расхождение: лишнее и недостающее поле, потерянный null, чужой тип', () => {
     const copy = () => JSON.parse(JSON.stringify(components.schemas.Index))
     const extra = copy(); extra.properties.extra = { type: 'string' }
@@ -437,10 +523,13 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       // вложения сообщения (п. 4.11)
       'OSP_FILE_CONFLICT', 'OSP_FILE_UNAVAILABLE',
       // «.md» к PDF заявки (DOC_REVIEW_API.md, разд. 5.1)
-      'OSP_MD_SOURCE']
+      'OSP_MD_SOURCE',
+      // задания «ИИ-анализа» (DOC_CHECK_AI.md, разд. 3)
+      'OSP_ANALYSIS_GONE', 'OSP_ANALYSIS_TAKEN', 'OSP_ANALYSIS_CORPUS_CHANGED', 'OSP_ANALYSIS_LEASE', 'OSP_ANALYSIS_CONFLICT',
+      'OSP_ANALYSIS_FILE_LIMIT']
     assert.deepEqual(components.schemas.ErrorCode.enum, tz)
     assert.deepEqual(dictionary('ErrorCode'), tz)
-    const source = ['routes/docReview.js', 'lib/docReviewGuard.js', 'lib/db.js', 'lib/writeBarrier.js'].map((f) => fs.readFileSync(path.join(SERVER, 'src', f), 'utf8')).join('\n')
+    const source = ['routes/docReview.js', 'routes/docReviewAnalysis.js', 'lib/docReviewGuard.js', 'lib/db.js', 'lib/writeBarrier.js'].map((f) => fs.readFileSync(path.join(SERVER, 'src', f), 'utf8')).join('\n')
     const guard = fs.readFileSync(path.join(SERVER, 'src', 'lib', 'docReviewGuard.js'), 'utf8')
     assert.ok(/OSP_API_KEY_\$\{found\.reason\.toUpperCase\(\)\}/.test(guard), 'коды отказа ключа собираются из причины хранилища')
     const reasons = ['revoked', 'expired', 'removed']
@@ -450,7 +539,7 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     }
     // Коды, которые маршруты и проверка ключа отдают клиенту. OSP_DOC_REVIEW_TOO_LARGE — внутренний код ошибки сборки индекса: клиенту он
     // уходит как OSP_UNAVAILABLE (503), в перечень ответов не входит.
-    const own = ['routes/docReview.js', 'lib/docReviewGuard.js'].map((f) => fs.readFileSync(path.join(SERVER, 'src', f), 'utf8')).join('\n')
+    const own = ['routes/docReview.js', 'routes/docReviewAnalysis.js', 'lib/docReviewGuard.js'].map((f) => fs.readFileSync(path.join(SERVER, 'src', f), 'utf8')).join('\n')
     const used = new Set([...own.matchAll(/'(OSP_[A-Z_]+)'/g)].map((m) => m[1]))
     for (const code of used) assert.ok(tz.includes(code) || code === 'OSP_DOC_REVIEW_TOO_LARGE', `сервер отдаёт код ${code}, которого нет в перечне`)
     // Коды ответа методов.
@@ -467,6 +556,11 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
       'put /requests/{id}/messages/{messageId}': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
       'put /requests/{id}/files/{fileId}': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
       'put /files/{id}/md': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
+      'get /analysis/queue': ['200', '401', '403', '429', '503'],
+      'put /analysis/jobs/{jobId}/claim': ['200', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
+      'put /analysis/jobs/{jobId}/files/{fileId}': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
+      'put /analysis/jobs/{jobId}/result': ['200', '201', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
+      'put /analysis/jobs/{jobId}/failure': ['200', '400', '401', '403', '404', '409', '413', '415', '429', '503'],
     }
     for (const [key, statuses] of Object.entries(expected)) {
       const [method, url] = key.split(' ')
@@ -669,19 +763,24 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     }
     assert.match(guide, /только HTTPS/i)
     assert.match(guide, /20 000/)
-    // Фраза о «нельзя ничего изменить» заменена: изменить можно только журнал обработки.
+    // Фраза о «нельзя ничего изменить» заменена: записи перечислены поимённо.
     assert.ok(!/нельзя ничего изменить/.test(guide), 'прежняя фраза «нельзя ничего изменить» заменена')
-    assert.match(guide, /Изменить через этот доступ можно только журнал обработки \(разд\. 7\), сообщения в обсуждение заявки \(разд\. 8\) и\s+«\.md» к PDF заявки \(разд\. 5\.1\)/)
+    assert.match(guide, /записать можно четыре вещи/)
+    assert.match(guide, /Изменить через этот доступ можно только журнал обработки \(разд\. 7\), сообщения в обсуждение заявки \(разд\. 8\),\s+«\.md» к PDF заявки \(разд\. 5\.1\) и задания «ИИ-анализа» \(разд\. 9\)/)
     assert.ok(!/Сервер не хранит состояние клиента/.test(guide), 'прежняя фраза «Сервер не хранит состояние клиента» заменена')
     // Перечень статусов и таблица переходов названы: каждый статус и каждое из четырёх новых кодов.
     for (const status of PROCESSING_STATUS_VALUES) assert.ok(guide.includes(`\`${status}\``), `инструкция не называет статус ${status}`)
-    // Ссылки «разд. N» на документ из других мест существуют: разделов в инструкции 12 (прежние 8–11 стали 9–12).
+    // Ссылки «разд. N» на документ из других мест существуют: разделов в инструкции 13.
     const headings = [...guide.matchAll(/^## (\d+)\. /gm)].map((m) => Number(m[1]))
-    assert.deepEqual(headings, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'разделы инструкции: 1–12 подряд')
+    assert.deepEqual(headings, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], 'разделы инструкции: 1–13 подряд')
     assert.match(guide, /^## 7\. Журнал обработки ИИ/m)
     assert.match(guide, /^## 8\. Сообщения в обсуждение заявки/m)
-    assert.match(guide, /^## 10\. Ошибки/m)
-    assert.match(guide, /^## 11\. Для администратора/m)
+    assert.match(guide, /^## 9\. ИИ-анализ/m)
+    assert.match(guide, /^## 11\. Ошибки/m)
+    assert.match(guide, /^## 12\. Для администратора/m)
+    for (const need of ['DOC_CHECK_AI.md', 'OSP_DOC_CHECK_AI', '20270422_doc_check_ai_analysis', 'doc_review:analysis_queue', 'lease_expired']) {
+      assert.ok(guide.includes(need), `инструкция не упоминает «${need}»`)
+    }
     for (const need of ['messages/{messageId}', 'doc_review:message_put', 'message_conflict', 'request_deleted', 'uuidgen',
       'files/{fileId}', 'doc_review:file_put', 'file_conflict', 'file_unavailable', 'upload_limit', 'storage_unavailable', 'X-File-Name', '--data-binary', 'fileIds', '26m']) {
       assert.ok(guide.includes(need), `инструкция не упоминает «${need}»`)
