@@ -3,7 +3,6 @@ import DiscussionCounter from '../../../components/discussion/DiscussionCounter'
 import PaperclipIcon from '../../../components/icons/PaperclipIcon'
 import { IconCalendar, IconMore } from '../../../components/icons/ActionIcons'
 import { avatarTone, createdShort, dueShort, fmtDocDate, initials } from '../../../utils/docCheckHelpers'
-import { CHECK_STATUS_CLASS, CHECK_STATUS_LABEL, CHECK_STATUS_SHORT, hasVerdict } from '../../../utils/dcRequestOptions'
 import { amountDelta } from '../../../utils/dcRequestAmounts'
 import { formatAmount } from '../../../utils/money'
 import { BOARD_SETS, columnOf, dueStateOf } from '../model/board'
@@ -37,7 +36,7 @@ function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, messag
   const due = dueStateOf(req)
   const created = createdShort(req.created_at)
   const done = setKey === 'stage' && req.status === 'completed'
-  const verdictBad = hasVerdict(req) && req.check_status !== 'matches'
+  const otherSets = tracks.filter(key => key !== setKey)
   const classes = ['dc-card', 'dcb-card', canMove && 'is-movable', done && 'is-done', due === 'overdue' && 'is-overdue'].filter(Boolean).join(' ')
   return (
     <article className={classes} data-id={req.id} data-movable={canMove ? 'true' : undefined} onClick={() => onOpen(req.id)}>
@@ -74,21 +73,18 @@ function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, messag
         )}
       </div>
       <Sum req={req} />
-      <div className="dcb-tracks">
-        {verdictBad && (
-          <span className={`dcb-verdict ${CHECK_STATUS_CLASS[req.check_status]}`} title={`Итог проверки: ${CHECK_STATUS_LABEL[req.check_status]}`}>
-            {CHECK_STATUS_SHORT[req.check_status]}
-          </span>
-        )}
-        {tracks.filter(key => key !== setKey).map(key => {
-          const col = columnOf(BOARD_SETS[key], req)
-          return (
-            <span key={key} className="dcb-track" title={`${BOARD_SETS[key].label}: ${col.label}`}>
-              <i style={{ background: col.color }} aria-hidden="true" /><span>{BOARD_SETS[key].track}:</span> <b>{col.short}</b>
-            </span>
-          )
-        })}
-      </div>
+      {otherSets.length > 0 && (
+        <div className="dcb-tracks">
+          {otherSets.map(key => {
+            const col = columnOf(BOARD_SETS[key], req)
+            return (
+              <span key={key} className="dcb-track" title={`${BOARD_SETS[key].label}: ${col.label}`}>
+                <i style={{ background: col.color }} aria-hidden="true" /><span>{BOARD_SETS[key].track}:</span> <b>{col.short}</b>
+              </span>
+            )
+          })}
+        </div>
+      )}
     </article>
   )
 }

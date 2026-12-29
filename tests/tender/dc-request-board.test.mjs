@@ -264,7 +264,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
         ['eq', 'status', 'contract_check'], ['is', 'deleted_at', null]])
       assert.equal(list[0].select, 'id, board_order_stage')
       noEqNull(list)
-      assert.equal(await card(page, 'd1').locator('.dcb-verdict').count(), 1)
+      assert.equal((await row(page, 'd1')).check_status, 'matches_with_remarks')
     })
   })
 
@@ -627,7 +627,12 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
         if (late === 'applied') {
           await page.waitForFunction(() => window.__fakeDb.dc_request_audit_log.filter(e => e.dc_request_id === 'd1' && e.id !== 'al-1').length === 3)
         } else if (late === 'deleted') await card(page, 'd1').waitFor({ state: 'detached' })
-        else await card(page, 'd1').locator('.dcb-verdict').waitFor()
+        else {
+          // На карточке итога нет: перечитанное видно в окне заявки.
+          await openWindow(page, 'd1')
+          await win(page).locator('.dcr-verdict-badge', { hasText: 'Не соответствует' }).waitFor()
+          await closeWindow(page)
+        }
         await page.waitForTimeout(200)
         assert.deepEqual(dialogs, [SILENT], late)
         assert.equal(await page.locator('.dcr-verdict-modal').count(), 0)
@@ -758,7 +763,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   })
 
-  it('медленное перечитывание после срока не затирает перенос', async () => {
+  it('медленное перечитывание после правки в форме не затирает перенос', async () => {
     await run(`${FULL}&dcMany=2`, {}, async ({ page }) => {
       await openWindow(page, 'm2')
       await page.evaluate(() => {
@@ -770,9 +775,10 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       })
       const reads = () => page.evaluate(() => window.__supabaseStats.requests.filter(r => r.table === 'dc_requests' && r.op === 'select').length)
       const before = await reads()
-      await win(page).locator('.dcr-meta-deadline-link').click()
-      await page.locator('.dcr-deadline-popover input').fill('2027-02-10')
-      await page.locator('.dcr-deadline-popover').getByRole('button', { name: 'Сохранить' }).click()
+      await win(page).getByRole('button', { name: 'Изменить' }).click()
+      const description = page.locator('.modal .form-group').filter({ hasText: 'Описание ДС' }).locator('textarea')
+      await description.fill('Правка из формы')
+      await page.locator('.modal button[type="submit"]').click()
       await page.waitForFunction(() => window.__held)
       await closeWindow(page)
       await drag(page, 'm1', card(page, 'd2'))
@@ -781,7 +787,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
         before, { timeout: 15000 })
       await page.waitForTimeout(400)
       assert.deepEqual(await ids(page, 'check_result'), ['m1', 'd2'])
-      assert.equal(await card(page, 'm2').locator('.dc-due').count(), 1, 'срок на месте')
+      assert.match(await card(page, 'm2').locator('.dc-card-title').innerText(), /Правка из формы/, 'правка на месте')
     })
   })
 
@@ -838,6 +844,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       assert.doesNotMatch(write.select, /board_order_stage|board_order_sto/)
       assert.deepEqual(await ids(page, 'accepted'), ['m1'])
       await openWindow(page, 'm1')
+      await win(page).getByRole('tab', { name: 'ОКС' }).click()
       assert.match(await win(page).innerText(), /Анисимова/)
       assert.equal(await win(page).locator('select[aria-label="Этап"]').count(), 0)
       assert.equal(await win(page).getByRole('button', { name: 'Изменить', exact: true }).count(), 0)
@@ -925,6 +932,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
   it('запоздавший ответ ОКС не стирает комментарий, сохранённый после смены статуса', async () => {
     await run(`${FULL}&asRole=udorojanie&asUser=ud-2&dcSubResp=1`, {}, async ({ page }) => {
       await openWindow(page, 'd3')
+      await win(page).getByRole('tab', { name: 'ОКС' }).click()
       await page.evaluate(() => {
         const gate = new Promise((resolve) => { window.__release = resolve })
         window.__fakeHold = ({ table, op, patch }) => (table === 'dc_requests' && op === 'update' && patch.submission_check ? { wait: gate } : {})
@@ -1261,6 +1269,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     await run(`${FULL}&dcMany=2&dcSubResp=1&asRole=udorojanie&asUser=ud-2`, {}, async ({ page }) => {
       await openWindow(page, 'm2')
       for (const [label, first, second] of [['Этап', 'completed', 'in_work'], ['Статус СТО', 'in_progress', 'completed'], ['Статус ОКС', 'incomplete', 'accepted']]) {
+        await win(page).getByRole('tab', { name: label === 'Статус ОКС' ? 'ОКС' : 'Общая' }).click()
         const select = win(page).locator(`select[aria-label="${label}"]`)
         await page.evaluate(() => {
           const audit = new Promise((resolve) => { window.__audit = resolve })
@@ -1386,32 +1395,21 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   })
 
-  it('«История» поверх окна заявки: фокус и клавиши — у неё, после закрытия фокус возвращается', async () => {
+  it('«История» из меню карточки: окно заявки на своей вкладке, клавиши и фокус — в нём, отдельного окна нет', async () => {
     await run(FULL, {}, async ({ page }) => {
-      const where = () => page.evaluate(() => (document.activeElement.closest('.dcr-history-modal') ? 'history'
-        : document.activeElement.closest('.dcb-window') ? 'window' : document.activeElement.tagName))
-      await openWindow(page, 'd3')
-      const button = win(page).getByRole('button', { name: 'История' })
-      await button.focus()
-      await page.keyboard.press('Enter')
-      await page.locator('.dcr-history-modal').waitFor()
+      await keyMove(page, 'd3', 'История')
+      await win(page).waitFor()
+      assert.equal(await win(page).getByRole('tab', { name: 'История' }).getAttribute('aria-selected'), 'true')
+      assert.equal(await page.locator('.dcr-history-modal').count(), 0)
       await page.waitForTimeout(100)
-      assert.equal(await where(), 'history')
-      // Первым — Shift+Tab: фокус ещё на самом окне «Истории», а не на его кнопке.
-      for (const key of ['Shift+Tab', 'Shift+Tab', 'Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+      assert.equal(await inWindow(page), true)
+      for (const key of ['Shift+Tab', 'Shift+Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab', 'Tab']) {
         await page.keyboard.press(key)
-        assert.equal(await where(), 'history', key)
+        assert.equal(await inWindow(page), true, key)
       }
       await page.keyboard.press('Escape')
-      await page.waitForTimeout(100)
-      assert.deepEqual([await win(page).count(), await page.locator('.dcr-history-modal').count()], [1, 1])
-      await page.keyboard.press('Tab')
-      await page.keyboard.press('Enter')
-      await page.locator('.dcr-history-modal').waitFor({ state: 'detached' })
-      assert.equal(await win(page).count(), 1, 'окно заявки на месте')
-      assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), 'История')
-      await page.keyboard.press('Escape')
       await win(page).waitFor({ state: 'detached' })
+      assert.equal(await focusedCard(page), 'd3')
     })
   })
 

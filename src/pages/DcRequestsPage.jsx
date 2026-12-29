@@ -65,7 +65,7 @@ import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResiz
 import { openFolder } from '../components/FolderOpen'
 import { DEADLINE_FILTERS, matchesDeadline } from '../utils/docCheckHelpers'
 import {
-  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys,
+  BOARD_SETS, DcBoard, DcBoardHeader, DcHistory, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys,
   canMoveIn, canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, useDcRequestTalk, wherePrevious, writeStored, writeWithin,
   WRITE_TIMEOUT_MS,
 } from './dc-requests-board'
@@ -171,19 +171,6 @@ const TABS = [
   { key: 'completed', label: 'Завершено' },
   { key: 'deleted', label: 'Удаленные' },
 ]
-
-// ── История изменений заявки (dc_request_audit_log) ─────────────────────────
-const EVENT_LABEL = {
-  created: 'Создание',
-  status_changed: 'Смена статуса',
-  field_updated: 'Изменение поля',
-  soft_deleted: 'В «Удаленные»',
-  restored: 'Восстановление',
-  file_attached: 'Файл прикреплён',
-  file_replaced: 'Файл заменён',
-  file_removed: 'Файл откреплён',
-  file_moved: 'Файл перенесён',
-}
 
 // Поля заявки, изменения которых пишем в историю (порядок = порядок в модалке).
 // Иконки строки «путь к папке» — outline-стиль бокового меню, не эмодзи.
@@ -890,10 +877,12 @@ function DcRequestsPage() {
   const [filterObjectIds, setFilterObjectIds] = useState(savedView.objects)
   const [filterCounterpartyIds, setFilterCounterpartyIds] = useState(savedView.counterparties)
   const [filterResponsibleIds, setFilterResponsibleIds] = useState(savedView.responsibles)
-  // История изменений: заявка, чья история открыта (или null) + её записи.
+  // История изменений: заявка, чья история открыта отдельным окном (или null).
   const [historyFor, setHistoryFor] = useState(null)
-  const [historyRows, setHistoryRows] = useState([])
-  const [historyLoading, setHistoryLoading] = useState(false)
+  // Растёт после каждой записи в историю: открытый список (DcHistory) перечитывается.
+  const [historyRev, setHistoryRev] = useState(0)
+  // Заявка, окно которой открыто пунктом меню «История», — сразу на этой вкладке.
+  const [historyTabId, setHistoryTabId] = useState(null)
   // Фильтр по подразделению (коды подразделений ВОР, NO_VOR_DIVISION — «Не указано»).
   const [filterDivisions, setFilterDivisions] = useState(savedView.divisions)
   // Фильтр «Ответственный за статус ОКС» (id сотрудников, NO_SUBMISSION_RESP — не назначен) — в заголовке столбца.
@@ -1423,6 +1412,7 @@ function DcRequestsPage() {
         changed_by_role: localStorage.getItem('userRole') || null,
         changed_by_name: userProfile?.full_name || null,
       }])
+      setHistoryRev(n => n + 1)
     } catch (err) {
       console.error('Ошибка записи истории заявки:', err.message)
     }
@@ -1469,25 +1459,8 @@ function DcRequestsPage() {
     }
   }, [objects, counterparties, contacts, contractsById])
 
-  // Открыть историю заявки (модалка, только чтение).
-  const openHistory = async (req) => {
-    setHistoryFor(req)
-    setHistoryLoading(true)
-    setHistoryRows([])
-    try {
-      const { data, error } = await db
-        .from('dc_request_audit_log')
-        .select('*')
-        .eq('dc_request_id', req.id)
-        .order('changed_at', { ascending: false })
-      if (error) throw error
-      setHistoryRows(data || [])
-    } catch (err) {
-      console.error('Ошибка загрузки истории заявки:', err.message)
-    } finally {
-      setHistoryLoading(false)
-    }
-  }
+  // Открыть историю заявки отдельным окном (реестр и карточка телефона).
+  const openHistory = (req) => setHistoryFor(req)
 
   // Одна запись «Поле: было → стало».
   const logFieldChange = (id, field, oldValue, newValue) => logDcEvent(id, 'field_updated', {
@@ -3509,7 +3482,7 @@ function DcRequestsPage() {
     onAction: (req, type, value) => {
       if (type === 'open') setDetailId(req.id)
       else if (type === 'move') moveOnBoard(req, value, undefined, req[boardSet.field] ?? null)
-      else if (type === 'history') openHistory(req)
+      else if (type === 'history') { setHistoryTabId(req.id); setDetailId(req.id) }
       else if (type === 'edit') handleEdit(req)
       else if (type === 'delete') handleDelete(req.id)
     },
@@ -3654,23 +3627,18 @@ function DcRequestsPage() {
         cardId={req.id}
         title={titleOf(req)}
         sub={[`№ ${req.requestNo}`, req.objects?.name || 'объект не указан', `создана ${formatShortDate(req.created_at)}${req.created_by_name ? `, ${req.created_by_name}` : ''}`].join(' · ')}
-        layer={[showModal && 'form', verdictShown && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview', mdPreview && 'md'].filter(Boolean).join()}
-        popover={!!deadlinePopover}
+        layer={[showModal && 'form', verdictShown && 'verdict', docUpload && 'upload', previewDoc && 'preview', mdPreview && 'md'].filter(Boolean).join()}
         onEdit={canEditDc ? () => handleEdit(req) : null}
-        onHistory={() => openHistory(req)}
-        onClose={() => setDetailId(null)}
+        onClose={() => { setDetailId(null); setHistoryTabId(null) }}
+        initialTab={historyTabId === req.id ? 'history' : 'general'}
+        history={<DcHistory requestId={req.id} revision={historyRev} />}
         talk={talk.ready ? {
           currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
-          onOpenFile: setPreviewDoc, onFilesSent: fetchAllDocs,
+          onOpenFile: setPreviewDoc, onFilesSent: () => { fetchAllDocs(); setHistoryRev(n => n + 1) },
         } : null}
         left={({ chatFiles, talkReady }) => (
           <>
             <WinBox title="Описание ДС"><p className={`dc-box-text${req.works_description ? '' : ' dc-box-empty'}`}>{req.works_description || 'Описания нет'}</p></WinBox>
-            <WinBox title="Суммы, руб. с НДС 22%">
-              <div className="dcb-pad dcb-amounts">
-                <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
-              </div>
-            </WinBox>
             <WinBox title="Документы" aside={docs.length + chatFiles.filter(f => !docs.some(d => d.id === f.id)).length}>
               <div className="dcb-pad">
                 {renderFolderPath(req)}
@@ -3687,30 +3655,12 @@ function DcRequestsPage() {
                   {statusField('stage', canStage, v => handleStatusChange(req.id, v))}
                   {canEditDc && !canStage && <div className="dcb-hint">Дальше переводит юрист ОСП или администратор</div>}
                 </WinRow>
-                <WinRow label="Итог проверки">
-                  {hasVerdict(req) ? (
-                    <button type="button" className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`} onClick={() => openVerdictModal(req)} title="Заключение и файлы отчёта">
-                      <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
-                      {req.checked_at && <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>}
-                    </button>
-                  ) : canStage ? <button type="button" className="dcr-verdict-add" onClick={() => openVerdictModal(req)}>+ Итог проверки</button> : <span className="muted-dash">—</span>}
-                </WinRow>
                 <WinRow label="Ответственный">
                   <DcResponsiblePicker
                     name={responsibleOf(req).name}
                     value={respUserEnabled ? responsibleValue(req) : (contactRepById[req.responsible_contact_id] || req.responsible_contact_id || '')}
                     options={respUserEnabled ? respOptionsFor(req) : responsibleOptions} canEdit={canEditDc} onChange={v => handleSaveResponsible(req.id, v)}
                   />
-                </WinRow>
-                <WinRow label="Срок согласования">
-                  {canEditDc ? (
-                    <button type="button" className={req.expected_approval_date ? 'dcr-meta-deadline-value' : 'dcr-meta-deadline-link'} onClick={e => openDeadlinePopover(req.id, e)}>
-                      {req.expected_approval_date ? formatShortDate(req.expected_approval_date) : 'Указать срок'}
-                    </button>
-                  ) : req.expected_approval_date ? formatShortDate(req.expected_approval_date) : <span className="muted-dash">—</span>}
-                  {deadlinePopover?.id === req.id && (
-                    <DeadlinePopover initial={req.expected_approval_date || ''} anchorRect={deadlinePopover.rect} onClose={() => setDeadlinePopover(null)} onSave={d => handleQuickSaveDeadline(req.id, d)} />
-                  )}
                 </WinRow>
                 {linkEnabled && (
                   <>
@@ -3724,50 +3674,60 @@ function DcRequestsPage() {
                 {req.ds_type && <WinRow label="Тип ДС">{DS_TYPE_LABEL[req.ds_type] || req.ds_type}</WinRow>}
               </dl>
             </WinBox>
-            {stoEnabled && (
-              <WinBox title="СТО">
-                <dl className="dc-kv">
-                  <WinRow label="Статус">{statusField('sto', canSto, v => handleSaveStoStatus(req.id, v))}</WinRow>
-                  <WinRow label="Ответственный"><StoRespPicker req={req} staff={stoList} canEdit={canSto} loadError={stoError} onChange={v => handleSaveStoUser(req.id, v)} /></WinRow>
-                </dl>
-              </WinBox>
-            )}
-            {submissionEnabled && (
-              <WinBox title="ОКС">
-                <dl className="dc-kv">
-                  <WinRow label="Статус">
-                    {statusField('oks', isCostIncreaseUser, v => handleSaveSubmission(req.id, 'submission_check', v))}
-                    {req.submission_at && <div className="dcb-meta">{[req.submission_by_name, formatShortDate(req.submission_at)].filter(Boolean).join(' · ')}</div>}
-                  </WinRow>
-                  {subRespEnabled && (
-                    <WinRow label="Ответственный">
-                      {isCostIncreaseUser || req.submission_resp_name ? (
-                        <SubRespPicker
-                          req={req} staff={costIncreaseStaff} canEdit={isCostIncreaseUser} loadError={subStaffError} loading={subCandidates.loading}
-                          fromSettings={!subCandidates.missing} onChange={v => handleSaveSubmissionResp(req.id, v)}
-                        />
-                      ) : <span className="muted-dash">Не назначен</span>}
-                    </WinRow>
-                  )}
-                  <WinRow label="Комментарий">
-                    {isCostIncreaseUser ? (
-                      <SubmissionCommentInput
-                        value={req.submission_comment} hint={SUBMISSION_HINT[submissionOf(req)]} missing={submissionNeedsComment(req)}
-                        onSave={v => handleSaveSubmission(req.id, 'submission_comment', v)}
-                      />
-                    ) : req.submission_comment || <span className="muted-dash">—</span>}
-                  </WinRow>
-                </dl>
-              </WinBox>
-            )}
-            {noteAvailable(req) && (
-              <DcRequestNoteBlock
-                value={req.notes} canEdit={canEditDc || isCostIncreaseUser} onSave={(text, base) => handleSaveNote(req.id, text, base)}
-                draft={noteDraftOf(req.id)} onDraft={draft => setNoteDraft(req.id, draft)}
-              />
-            )}
+            <WinBox title="Расчётная часть" aside="руб. с НДС 22%">
+              <div className="dcb-pad dcb-amounts">
+                <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
+              </div>
+              <dl className="dc-kv dcb-calc-rows">
+                {stoEnabled && (
+                  <>
+                    <WinRow label="Статус СТО">{statusField('sto', canSto, v => handleSaveStoStatus(req.id, v))}</WinRow>
+                    <WinRow label="Ответственный СТО"><StoRespPicker req={req} staff={stoList} canEdit={canSto} loadError={stoError} onChange={v => handleSaveStoUser(req.id, v)} /></WinRow>
+                  </>
+                )}
+                <WinRow label="Итог проверки">
+                  {hasVerdict(req) ? (
+                    <button type="button" className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`} onClick={() => openVerdictModal(req)} title="Заключение и файлы отчёта">
+                      <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
+                      {req.checked_at && <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>}
+                    </button>
+                  ) : canStage ? <button type="button" className="dcr-verdict-add" onClick={() => openVerdictModal(req)}>+ Итог проверки</button> : <span className="muted-dash">—</span>}
+                </WinRow>
+              </dl>
+              {hasVerdict(req) && req.check_result_notes && (
+                <p className="dcb-conclusion" onClick={() => openVerdictModal(req)} title="Открыть заключение и файлы отчёта">{req.check_result_notes}</p>
+              )}
+            </WinBox>
           </>
         )}
+        oks={submissionEnabled ? (
+          <section className="dc-box dcb-oks">
+            <dl className="dc-kv">
+              <WinRow label="Статус">
+                {statusField('oks', isCostIncreaseUser, v => handleSaveSubmission(req.id, 'submission_check', v))}
+                {req.submission_at && <div className="dcb-meta">{[req.submission_by_name, formatShortDate(req.submission_at)].filter(Boolean).join(' · ')}</div>}
+              </WinRow>
+              {subRespEnabled && (
+                <WinRow label="Ответственный">
+                  {isCostIncreaseUser || req.submission_resp_name ? (
+                    <SubRespPicker
+                      req={req} staff={costIncreaseStaff} canEdit={isCostIncreaseUser} loadError={subStaffError} loading={subCandidates.loading}
+                      fromSettings={!subCandidates.missing} onChange={v => handleSaveSubmissionResp(req.id, v)}
+                    />
+                  ) : <span className="muted-dash">Не назначен</span>}
+                </WinRow>
+              )}
+              <WinRow label="Комментарий">
+                {isCostIncreaseUser ? (
+                  <SubmissionCommentInput
+                    value={req.submission_comment} hint={SUBMISSION_HINT[submissionOf(req)]} missing={submissionNeedsComment(req)}
+                    onSave={v => handleSaveSubmission(req.id, 'submission_comment', v)}
+                  />
+                ) : req.submission_comment || <span className="muted-dash">—</span>}
+              </WinRow>
+            </dl>
+          </section>
+        ) : null}
       />
     )
   }
@@ -4711,33 +4671,7 @@ function DcRequestsPage() {
               <button className="modal-close" onClick={() => setHistoryFor(null)} aria-label="Закрыть">×</button>
             </div>
             <div className="dcr-history-body">
-              {historyLoading ? (
-                <div className="loading">Загрузка...</div>
-              ) : historyRows.length === 0 ? (
-                <div className="dcr-history-empty">
-                  <p>Записей нет.</p>
-                  <p className="dcr-history-hint">
-                    История ведётся с момента подключения этой функции — более ранние изменения
-                    не фиксировались.
-                  </p>
-                </div>
-              ) : (
-                <ul className="audit-list">
-                  {historyRows.map(ev => (
-                    <li key={ev.id} className="audit-item">
-                      <div className="audit-meta">
-                        <span className="audit-type">{EVENT_LABEL[ev.event_type] || ev.event_type}</span>
-                        <span className="audit-date">{formatDateTime(ev.changed_at)}</span>
-                      </div>
-                      <div className="audit-desc">{ev.description || '—'}</div>
-                      <div className="audit-who">
-                        {ev.changed_by_name || 'без имени'}
-                        {ev.changed_by_role ? ` (${ev.changed_by_role})` : ''}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <DcHistory key={historyFor.id} requestId={historyFor.id} revision={historyRev} />
             </div>
             <div className="modal-footer">
               <button type="button" className="btn-secondary" onClick={() => setHistoryFor(null)}>Закрыть</button>
