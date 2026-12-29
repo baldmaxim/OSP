@@ -398,7 +398,8 @@ describe('чужая форма', () => {
     const unclear = ['сводка', [['Наименование работ', 'Количество', ''], ['', 'факт', 'план'], ['Окраска стен', 7, 9]]]
     assert.deepEqual(await pick(unclear, period), ['акт', 'Объём за период', ['сводка'], ['3']])
     assert.deepEqual(await pick(unclear, plain('Раздел 2', 9)), ['Раздел 2', 'Количество', ['сводка'], ['9']])
-    await assert.rejects(readKs2File(bookOf(unclear, plain('пустой', '')), rows()), /^Error: На листе «сводка» не понять, в каком столбце/)
+    const offered = await readKs2File(bookOf(unclear, plain('пустой', '')), rows())
+    assert.deepEqual([offered.sheet, offered.choose.map((o) => o.name)], ['сводка', ['Количество / факт', 'Количество / план']])
   })
 
   // Шапка из строк head (первая ячейка первой строки — наименование) и одна позиция с объёмами values.
@@ -509,13 +510,13 @@ describe('чужая форма', () => {
       [[sheet('КС-2', ['Количество'], [100]), sheet('Приложение', ['Объём за период'], [''])], 'Приложение'],
     ]
     for (const [sheets, name] of refused) await assert.rejects(readKs2File(bookOf(...sheets), rows()), noVolumes(name), name)
-    // Заполненный, но непонятный лист важнее пустого того же вида: отказ говорит о нём.
-    await assert.rejects(readKs2File(bookOf(sheet('КС-2 №2', ['Объём за период'], ['']),
-      sheet('КС-2 №1', ['Объём за период', 'Выполнено за период'], [7, 8])), rows()), /^Error: На листе «КС-2 №1» не понять/)
+    // Заполненный, но непонятный лист важнее пустого того же вида: выбирать дают на нём.
+    assert.equal((await readKs2File(bookOf(sheet('КС-2 №2', ['Объём за период'], ['']),
+      sheet('КС-2 №1', ['Объём за период', 'Выполнено за период'], [7, 8])), rows())).sheet, 'КС-2 №1')
   })
 
-  // Все отказы из-за столбцов: шапка, объёмы, что названо в сообщении (название → номер столбца объёма) и в каком из
-  // названных объём за период (keep).
+  // Все случаи, где по подписям не понять, в каком столбце объём: шапка, объёмы, какие столбцы предлагаются на выбор
+  // (название → номер столбца объёма) и в каком из них объём за период (keep).
   const refusal = ([head, values], named, keep, merges = undefined, extra = []) => ({ head, values, named, keep, merges, extra })
   const pair = (head, values, keep, merges) => refusal([[head], values], { [head[0]]: 0, [head[1]]: 1 }, keep, merges)
   const captioned = (caption, subs, values, keep, merges) => refusal(under(caption, subs, values),
@@ -525,7 +526,7 @@ describe('чужая форма', () => {
   months[0][1] = [46023, 46054, 46082].map((day) => ({ t: 'n', v: day, z: 'mm.yyyy' }))
   const estimateSheet = ['Смета', [['Наименование работ', 'Количество'], ['Окраска стен', 100]]]
 
-  const refusals = [
+  const doubts = [
     captioned('Количество', ['факт', 'план'], [7, 9], 0),
     captioned('Объём за период', ['план', 'факт'], [100, 7], 1, ['A1:A2', 'B1:C1']),
     refusal(under('Выполнено за период', ['январь', 'февраль', 'март'], [7, 2, 3]), {
@@ -570,57 +571,54 @@ describe('чужая форма', () => {
     ...head.map((line, i) => [i ? '' : 'Наименование работ', ...line]), ['Окраска стен', ...values],
   ], merges], ...extra]
 
-  it('непонятный или второй столбец с числами — отказ с названиями и одним советом', async () => {
-    for (const item of refusals) {
-      const names = Object.keys(item.named).map((name) => `«${name}»`).join(', ')
-      await assert.rejects(readKs2File(bookOf(...sheetsOf(item)), rows()), (e) => (
-        e.message.startsWith(`На листе «КС-2» не понять, в каком столбце объём за период: ${names}. `)
-          && e.message.endsWith('Оставьте один столбец с объёмом за период под заголовком «Объём за период», '
-            + 'остальные названные удалите и загрузите файл снова.')
-      ), `${names} ${JSON.stringify(item.head)}`)
+  it('непонятный или второй столбец с числами — на выбор те же столбцы, выбранный читается с объёмом 7', async () => {
+    for (const item of doubts) {
+      const label = JSON.stringify([item.head, item.keep])
+      const file = bookOf(...sheetsOf(item))
+      const offered = await readKs2File(file, rows())
+      assert.deepEqual(Object.keys(offered), ['sheet', 'choose'], label)
+      // Столбец A — наименование, объёмы начинаются с B; в окне столбцы идут как в файле.
+      assert.deepEqual([offered.sheet, offered.choose.map((o) => [o.name, o.column - 1])],
+        ['КС-2', Object.entries(item.named).sort((a, b) => a[1] - b[1])], label)
+      const { column } = offered.choose.find((o) => o.column === item.keep + 1)
+      const { lines, sheet, column: name } = await readKs2File(file, rows(), column)
+      assert.deepEqual([lines[0].value.split(' ')[0], sheet, name], ['7', 'КС-2', offered.choose.find((o) => o.column === column).name], label)
     }
-    await assert.rejects(readKs2File(bookOf(...sheetsOf(pair(['Количество', 'Факт'], [100, 7], 1))), rows()),
-      /Не понят столбец с числами: «Факт»\./)
   })
 
-  // Столбец листа убран так, как это делает Excel: объединение сжимается, его подпись остаётся.
-  function without(aoa, merges, c) {
-    const grid = aoa.map((line) => [...line])
-    const ranges = []
-    for (const { s: from, e: to } of merges) {
-      if (from.c === c && to.c > c) grid[from.r][c + 1] = grid[from.r][c]
-      const range = { s: { r: from.r, c: from.c > c ? from.c - 1 : from.c }, e: { r: to.r, c: to.c >= c ? to.c - 1 : to.c } }
-      if (range.e.c >= range.s.c) ranges.push(range)
-    }
-    return [grid.map((line) => line.filter((_, i) => i !== c)), ranges]
-  }
+  it('выбор столбца: первые значения из строк позиций, чтобы узнать его в своём файле', async () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Наименование работ', 'Количество', 'Выполнено, %', 'Факт', 'Объём за период'],
+      ['Раздел 1'],
+      ['Окраска стен', 100.5, 0.07, 'бригада', ''],
+      ['Очистка помещений от мусора', 0, 0.5, '7 м2', ''],
+      ['Монтаж дверных блоков', 2, '', 3, ''],
+      ['Устройство стяжки пола из цементного раствора', 3, 1, 4, ''],
+      ['Кладка перегородок из кирпича 65 мм', 4, 1, 5, ''],
+      ['Итого', 999, 9, 9, ''],
+    ])
+    sheet.C3.z = '0%'
+    sheet.C4.z = '0%'
+    sheet.B5 = { t: 'z', f: '1+1' }
+    const file = bookOf(['КС-2', sheet])
+    const { choose } = await readKs2File(file, rows())
+    // Пустой «Объём за период» — тоже на выбор: он назван, но значений в нём нет.
+    assert.deepEqual(choose, [{ column: 4, name: 'Объём за период', values: [] }, { column: 3, name: 'Факт', values: ['бригада', '7 м2', '3'] }]
+      .sort((a, b) => a.column - b.column))
+    await assert.rejects(readKs2File(file, rows(), 4),
+      { message: 'В столбце «Объём за период» на листе «КС-2» нет объёмов за период: выберите другой столбец.' })
 
-  it('совет из отказа выполним: убрать остальные названные столбцы — и файл читается с объёмом 7', async () => {
-    for (const item of refusals) {
-      const [[name, aoa, ranges], ...extra] = sheetsOf(item)
-      let grid = aoa
-      let merges = (ranges || []).map((range) => XLSX.utils.decode_range(range))
-      let kept = item.keep + 1
-      // Убирается только то, что назвало само сообщение.
-      const { message } = await readKs2File(bookOf(...sheetsOf(item)), rows()).catch((e) => e)
-      const named = [...message.slice(message.indexOf(': «'), message.indexOf('». ') + 1).matchAll(/«([^»]*)»/g)].map((m) => m[1])
-      assert.ok(named.length, message)
-      const drop = named.map((n) => item.named[n]).filter((i) => i !== item.keep).map((i) => i + 1)
-      for (const c of drop.sort((a, b) => b - a)) {
-        [grid, merges] = without(grid, merges, c)
-        if (c < kept) kept -= 1
-      }
-      const load = () => readLines(bookOf([name, grid, merges.map((range) => XLSX.utils.encode_range(range))], ...extra), rows())
-        .then((lines) => lines[0]?.value.split(' ')[0], () => null)
-      const label = JSON.stringify([item.head, item.keep])
-      // Одно удаление неверного объёма не даёт: либо 7, либо снова отказ. С соседним листом это не так: без заголовка
-      // таблицы на листе «КС-2» читается он.
-      if (!extra.length) assert.ok([null, '7'].includes(await load()), label)
-      // С заголовком, названным в совете, читается всегда.
-      grid = grid.map((line, r) => (r < item.head.length ? line.map((v, c) => (c === kept ? (r ? '' : 'Объём за период') : v)) : line))
-      merges = merges.filter(({ s: from, e: to }) => !(from.c <= kept && kept <= to.c))
-      assert.equal(await load(), '7', label)
-    }
+    delete sheet.E1
+    sheet.F1 = { t: 's', v: 'Дата' }
+    sheet.F3 = { t: 'n', v: 46054, z: 'dd\\.mm\\.yyyy' }
+    sheet['!ref'] = 'A1:F8'
+    const plain = await readKs2File(bookOf(['КС-2', sheet]), rows())
+    assert.deepEqual(plain.choose.map((o) => [o.name, o.values]), [
+      ['Количество', ['100,5', 'формула без значения', '3']], ['Выполнено, %', ['7%', '50%', '1']], ['Факт', ['бригада', '7 м2', '3']],
+      ['Дата', ['01.02.2026']],
+    ])
+    // Номер столбца, которого нет среди предложенных, ничего не выбирает.
+    assert.deepEqual(Object.keys(await readKs2File(bookOf(['КС-2', sheet]), rows(), 0)), ['sheet', 'choose'])
   })
 
   it('таблица не нашлась — названо, что нужно', async () => {

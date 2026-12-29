@@ -526,6 +526,126 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  // Столбец объёма по подписям не понять: его выбирает человек.
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    it(`загрузка КС-2, ${width} px: спорные столбцы на выбор, смена столбца, другой файл и перенос`, async () => {
+      const { page, done } = await open('c-twins', { extra: TWINS, viewport: { width, height }, touch: width < 768 })
+      await newAct(page, 1)
+      const head2 = ['Наименование', 'Ед. изм.', 'Количество', 'Факт']
+      const disputed = upload('Две колонки.xlsx', workbook([head2, ['Монтаж перегородок', 'м2', 5, 2.5], ['Окраска стен водоэмульсионная', 'м2', 9, 4]]))
+      const radios = () => dialog(page).getByRole('radio')
+      const radio = (name) => dialog(page).getByRole('radio', { name, exact: true })
+      const checked = () => radios().evaluateAll((list) => list.map((el) => el.checked))
+      const next = () => button(dialog(page), 'Сопоставить строки')
+      const step = () => dialog(page).locator('.kp-steps li[data-step="file"]')
+      const source = () => dialog(page).locator('.ccn-import-source')
+      const volumes = () => dialog(page).locator('.ccn-match-qty b').allInnerTexts().then((list) => list.map(plain))
+      const focused = () => page.evaluate(() => {
+        const el = document.activeElement
+        return el.type === 'radio' ? `radio:${document.getElementById(el.getAttribute('aria-labelledby')).textContent}` : el.className
+      })
+      // Окно и его содержимое не шире экрана.
+      const fits = async () => assert.deepEqual(
+        await dialog(page).evaluate((el) => [el, el.querySelector('.sh-dialog__body')].map((box) => box.scrollWidth - box.clientWidth)), [0, 0])
+
+      await openImport(page, disputed)
+      await radios().first().waitFor({ timeout: WAIT })
+      await has(dialog(page), 'Лист «КС-2»')
+      await has(dialog(page).getByRole('group'), 'По заголовкам не понять, в каком столбце объём за период, — выберите его.')
+      assert.equal(await radios().count(), 2)
+      assert.deepEqual(await checked(), [false, false])
+      const described = await radio('Факт').getAttribute('aria-describedby')
+      assert.equal(plain(await page.locator(`[id="${described}"]`).innerText()), 'первые значения: 2,5; 4')
+      assert.equal(await next().isDisabled(), true)
+      assert.equal(await transfer(page).count(), 0)
+      assert.equal(await dialog(page).locator('.ccn-match').count(), 0)
+      assert.match(await step().getAttribute('class'), /is-warn/)
+      await has(step(), 'выберите столбец')
+      await fits()
+
+      // Клавиатура: фокус на первом столбце, стрелки отмечают, Enter без отметки ничего не делает, с отметкой — читает.
+      assert.equal(await focused(), 'radio:Количество')
+      await page.keyboard.press('Enter')
+      assert.equal(await dialog(page).locator('.ccn-match').count(), 0)
+      await page.keyboard.press('ArrowDown')
+      assert.deepEqual(await checked(), [false, true])
+      await page.keyboard.press('Enter')
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+      assert.equal(plain(await source().innerText()), 'Лист «КС-2», столбец «Факт» — выбран вами')
+      assert.match(await focused(), /ccn-import-source/)
+      assert.deepEqual(await volumes(), ['2,5 м2', '4 м2'])
+      await has(step(), 'строк: 2')
+      assert.doesNotMatch(await step().getAttribute('class'), /is-warn/)
+      await fits()
+
+      // Назад к выбору без файла: отмечен прежний столбец; он же — строки и решения по ним на месте.
+      await picker(page, 3).click()
+      await option(page, 3, 'skip').click()
+      await button(dialog(page), 'Другой столбец').click()
+      assert.deepEqual(await checked(), [false, true])
+      assert.equal(await focused(), 'radio:Факт')
+      assert.equal(await transfer(page).count(), 0)
+      await next().click()
+      assert.equal(await picker(page, 3).inputValue(), 'Не переносить')
+      // Другой столбец строит строки заново.
+      await button(dialog(page), 'Другой столбец').click()
+      await radio('Количество').check()
+      await next().click()
+      await source().filter({ hasText: '«Количество»' }).waitFor({ timeout: WAIT })
+      assert.deepEqual(await volumes(), ['5 м2', '9 м2'])
+      assert.notEqual(await picker(page, 3).inputValue(), 'Не переносить')
+
+      // Другой файл: понятный — без выбора, спорный — снова без отметки. Длинные названия переносятся.
+      const another = (file) => dialog(page).getByLabel('Файл КС-2').setInputFiles(file)
+      await another(upload('Понятный.xlsx', workbook([['Наименование', 'Количество'], ['Монтаж перегородок', 1]])))
+      await dialog(page).locator('.ccn-import-file b', { hasText: 'Понятный.xlsx' }).waitFor({ timeout: WAIT })
+      assert.equal(plain(await source().innerText()), 'Лист «КС-2», столбец «Количество»')
+      assert.equal(await button(dialog(page), 'Другой столбец').count(), 0)
+      const long = `Факт_${'оченьдлинноеназваниестолбца'.repeat(4)}`
+      // «Объём за период» пуст, рядом непонятный столбец с числами.
+      await another(upload('Пустой период.xlsx', workbook([['Наименование', 'Объём за период', long], ['Монтаж перегородок', '', 7]])))
+      await radios().first().waitFor({ timeout: WAIT })
+      assert.deepEqual(await checked(), [false, false])
+      assert.equal(await next().isDisabled(), true)
+      await fits()
+      // Выбранный столбец без объёмов: сказано об этом, выбор остаётся открыт.
+      await radio('Объём за период').check()
+      await next().click()
+      await has(dialog(page).getByRole('alert'), 'В столбце «Объём за период» на листе «КС-2» нет объёмов за период')
+      assert.equal(await radios().count(), 2)
+      await radio(long).check()
+      assert.equal(await dialog(page).getByRole('alert').count(), 0)
+      await next().click()
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+      assert.deepEqual(await volumes(), ['7'])
+      await fits()
+
+      // Escape и крестик закрывают окно; открытое заново — пустое, черновик не тронут.
+      await button(dialog(page), 'Другой столбец').click()
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached', timeout: WAIT })
+      await button(page, 'Загрузить КС-2').click()
+      await button(dialog(page), 'Выбрать файл').waitFor({ timeout: WAIT })
+      assert.equal(await radios().count(), 0)
+      await another(disputed)
+      await radios().first().waitFor({ timeout: WAIT })
+      await dialog(page).getByRole('button', { name: 'Закрыть' }).click()
+      await dialog(page).waitFor({ state: 'detached', timeout: WAIT })
+
+      await openImport(page, disputed)
+      await radio('Факт').check()
+      await next().click()
+      await transfer(page).click()
+      // На телефоне позиции — карточки, на компьютере — строки ведомости.
+      for (const [id, name, value] of [['t-3', 'Монтаж перегородок', '2,5'], ['t-2', 'Окраска стен водоэмульсионная', '4']]) {
+        const input = width < 768 ? page.locator('.ccn-card', { hasText: name }).locator('input.ccn-qty') : field(page, id)
+        assert.equal(await input.inputValue(), value, id)
+      }
+      assert.ok(await sideways(page) <= 0)
+      await done()
+    })
+  }
+
   it('загрузка КС-2: другая единица, формула без значения, прочитанные лист и столбец, объёмы на других листах', async () => {
     const { page, done } = await open('c-twins', { extra: TWINS })
     await newAct(page, 1)
