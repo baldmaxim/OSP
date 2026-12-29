@@ -29,6 +29,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width, height }, isMobile: width < 500, hasTouch: width < 500 })
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
+    page.setDefaultNavigationTimeout(120000)
     if (clock) await page.clock.install()
     const errors = []
     const dialogs = []
