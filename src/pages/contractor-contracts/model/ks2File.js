@@ -35,27 +35,28 @@ const stemsOf = (name) => [...new Set(name.split(' ').filter((w) => w.length > 2
 
 const COLUMNS = {
   id: /^id( строки)?$/, code: /позици.*пдц|^(номер )?позици/, name: /наименование/, unit: /ед.*изм|^ед( |$)|^единица/,
-  own: /за (отчетный )?период/, qty: /количество|^объем|выполнено/,
+  own: /за (отчетный |текущий )?(период|месяц)( |$)/, qty: /количество|(^| )кол( во)?( |$)|^объем|выполнено/,
 }
-// Не объём за период: деньги и накопленные количества, а у «количества» — ещё и договорные.
-const MONEY = /[₽$€¥]|руб|стоимост|сумм|цена/
-const CUMULATIVE = /ранее|с начала|нарастающ|остат/
-const NOT_QTY = /по пдц|по смете|по договору|по проекту|всего/
+// Не объём за период: деньги и накопленные количества, а у «количества» — ещё и договорные. Только целыми словами:
+// иначе «рубероид» и «трубопровод» — деньги, а «оценка» — цена.
+const CURRENCY_SIGN = /[₽$€¥]/
+const MONEY = /(^| )(руб|рубл[а-я]*|(себе)?стоимост[а-я]*|сумм(а|ы|е|у|ой)?|цен(а|ы|е|у|ой|ах)?)( |$)/
+const CUMULATIVE = /(^| )(ранее|с начала|нарастающ|остат)/
+const NOT_QTY = /(^| )(по пдц|по смете|по договору|по проекту|всего)( |$)/
 
 // У формулы без сохранённого значения (t: 'z') в v лежит ноль — это не текст.
 const cellText = (cell) => (cell?.t === 'z' ? '' : String(cell?.w ?? cell?.v ?? '').trim())
-const labelOf = (text) => text.toLowerCase().replace(/ё/g, 'е')
+const isMoney = (label) => CURRENCY_SIGN.test(label) || MONEY.test(norm(label))
 
 // Строка заголовков → номера колонок; нет наименования или количества — это не заголовок.
 function headerOf(cells) {
   const at = {}
   cells.forEach((cell, i) => {
     if (cell.t !== 's') return
-    const raw = labelOf(cell.v).replace(/\s+/g, ' ')
-    const text = norm(raw)
+    const text = norm(cell.v)
     for (const [key, re] of Object.entries(COLUMNS)) {
       if (at[key] != null || !re.test(text)) continue
-      if ((key === 'own' || key === 'qty') && (MONEY.test(raw) || CUMULATIVE.test(raw))) continue
+      if ((key === 'own' || key === 'qty') && (isMoney(cell.v) || CUMULATIVE.test(text))) continue
       if (key === 'qty' && NOT_QTY.test(text)) continue
       at[key] = i
     }
@@ -64,10 +65,13 @@ function headerOf(cells) {
 }
 
 // Строка под заголовком, продолжающая шапку: идёт вплотную, наименования в ней нет, чисел тоже — только подписи.
-function isSubHead([r, cells], previous, name) {
-  const filled = Object.values(cells).filter((cell) => cell.t === 'z' || cellText(cell) !== '')
-  return r === previous + 1 && !cellText(cells[name]) && filled.length > 0
-    && filled.every((cell) => cell.t === 's' && !/^-?[\d\s]+([.,]\d*)?$/.test(cell.v.trim()))
+// Подпись раздела под шапкой — не ярус: объединена от наименования до количества или вся стоит не правее наименования.
+function isSubHead([r, cells], previous, at, merges) {
+  const filled = Object.entries(cells).filter(([, cell]) => cell.t === 'z' || cellText(cell) !== '')
+  const quantities = [at.own, at.qty].filter((c) => c != null)
+  const across = merges.some((m) => m.s.r === r && m.s.c <= at.name && at.name <= m.e.c && quantities.some((c) => m.s.c <= c && c <= m.e.c))
+  return r === previous + 1 && !across && !cellText(cells[at.name]) && filled.some(([c]) => Number(c) > at.name)
+    && filled.every(([, cell]) => cell.t === 's' && !/^-?[\d\s]+([.,]\d*)?$/.test(cell.v.trim()))
 }
 
 // Подпись яруса над колонкой: своя ячейка или объединённая. В файле без объединения — ближайшая слева, если ниже у колонки
@@ -87,14 +91,14 @@ function labelAt([r, cells], column, merges, hasBelow) {
 // Что за колонка по подписям ярусов сверху вниз: 'own' — объём за период, 'qty' — просто количество, null — не объём.
 // Самая нижняя из пометок решает: «в т. ч. за период» под «с начала» — объём за период.
 function kindOf(labels) {
-  const texts = labels.map(labelOf)
-  if (texts.some((text) => MONEY.test(text))) return null
+  if (labels.some(isMoney)) return null
+  const texts = labels.map(norm)
   for (const text of [...texts].reverse()) {
     if (CUMULATIVE.test(text)) return null
-    if (COLUMNS.own.test(norm(text))) return 'own'
-    if (NOT_QTY.test(norm(text))) return null
+    if (COLUMNS.own.test(text)) return 'own'
+    if (NOT_QTY.test(text)) return null
   }
-  return texts.some((text) => COLUMNS.qty.test(norm(text))) ? 'qty' : null
+  return texts.some((text) => COLUMNS.qty.test(text)) ? 'qty' : null
 }
 
 // Колонки объёма в шапке из одного–трёх ярусов: [{ c, kind, labels }].
@@ -102,6 +106,9 @@ function volumeColumns(block, merges) {
   const width = Math.max(...block.map(([, cells]) => cells.length))
   const columns = []
   for (let c = 0; c < width; c += 1) {
+    // Объединённая подпись без своих подколонок — одна колонка, первая из накрытых.
+    const covered = block.some(([r]) => merges.some((m) => m.s.r <= r && r <= m.e.r && m.s.c < c && c <= m.e.c))
+    if (covered && !block.some(([, cells]) => cellText(cells[c]))) continue
     const labels = block.map((row, level) => (
       labelAt(row, c, merges, block.slice(level + 1).some(([, cells]) => cellText(cells[c]))).replace(/\s+/g, ' ')
     )).filter(Boolean)
@@ -169,20 +176,18 @@ function tableOf(grid, merges, known) {
   if (start < 0) return null
   const at = headerOf(grid[start][1])
   const block = [grid[start]]
-  while (block.length < HEAD_DEPTH && grid[start + block.length] && isSubHead(grid[start + block.length], block.at(-1)[0], at.name)) {
+  while (block.length < HEAD_DEPTH && grid[start + block.length] && isSubHead(grid[start + block.length], block.at(-1)[0], at, merges)) {
     block.push(grid[start + block.length])
   }
   const columns = volumeColumns(block, merges)
   if (!columns.length) return null
   const rows = grid.slice(start + block.length)
-  const own = columns.find((column) => column.kind === 'own')
-  // Несколько подколонок количества без «за период» — не угадываем.
-  const split = own ? [] : columns.filter((column) => column.labels.length > 1)
-  if (split.length > 1) {
-    return { lines: split.flatMap((column) => linesOf(rows, at, column.c, known)), error: manyColumns(split.map((column) => column.labels.join(' / '))) }
-  }
-  const chosen = own || columns[0]
-  return { lines: linesOf(rows, at, chosen.c, known), own: !!own, column: chosen.labels.join(' / ') }
+  // «За период» главнее просто количества; из нескольких лучших не выбираем — не угадываем.
+  const own = columns.some((column) => column.kind === 'own')
+  const best = columns.filter((column) => column.kind === (own ? 'own' : 'qty'))
+  const names = best.map((column) => column.labels.join(' / '))
+  const lines = best.flatMap((column) => linesOf(rows, at, column.c, known))
+  return best.length > 1 ? { lines, own, error: manyColumns(names) } : { lines, own, column: names[0] }
 }
 
 // ── Сопоставление ───────────────────────────────────────────────────────────
@@ -265,7 +270,8 @@ export function matchRows(lines, rows) {
 
 /**
  * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: первый с колонкой «за период», без такого — первый
- * с объёмами; sheet и column — что прочитано, skipped — названия остальных листов с объёмами.
+ * с объёмами; скрытый — только когда на видимых объёмов нет. sheet и column — что прочитано, skipped — названия остальных
+ * листов с объёмами.
  * lines: { code, name, unit, value (текст с запятой для setActInput), rounded, sourceRow, pick, how, candidates }.
  * Две строки файла на одну позицию остаются двумя строками: складывать их или нет, решает человек.
  */
@@ -288,13 +294,15 @@ export async function readKs2File(file, rows) {
     throw new Error('Не удалось прочитать книгу Excel: файл повреждён или защищён паролем.')
   }
   const known = new Set(rows.map((row) => row.id))
-  const tables = book.SheetNames.flatMap((sheet) => {
+  const tables = book.SheetNames.flatMap((sheet, i) => {
     const table = tableOf(gridOf(book.Sheets[sheet]), book.Sheets[sheet]['!merges'] || [], known)
-    return table ? [{ sheet, ...table }] : []
+    return table ? [{ sheet, hidden: !!book.Workbook?.Sheets?.[i]?.Hidden, ...table }] : []
   })
   const filled = tables.filter((table) => table.lines.length)
   if (!filled.length) throw new Error(tables.length ? NO_VOLUMES : NO_TABLE)
-  const chosen = filled.find((table) => table.own) || filled[0]
+  const visible = filled.filter((table) => !table.hidden)
+  const pool = visible.length ? visible : filled
+  const chosen = pool.find((table) => table.own) || pool[0]
   if (chosen.error) throw new Error(chosen.error)
   const found = matchRows(chosen.lines, rows)
   return {
