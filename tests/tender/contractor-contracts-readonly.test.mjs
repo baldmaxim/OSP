@@ -2,7 +2,8 @@
 //   • в браузере: все экраны, заявка и акт до отправки и предъявления, выгрузки, файл и архив, «Повторить». После входа в раздел
 //     каждый запрос к базе — select или функция чтения ПСДЦ, а по сети не уходит ничего, кроме GET;
 //   • у функции файлов — только выдача ссылки на скачивание;
-//   • по исходникам: что раздел импортирует (слова в тексте не в счёт) — в том числе через import() и re-export.
+//   • по исходникам: что раздел импортирует (слова в тексте не в счёт) — в том числе через import() и re-export, и что
+//     тянут за собой общие компоненты и утилиты.
 // У каждой проверки есть заведомо плохой образец, на котором она обязана сработать.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -43,6 +44,13 @@ const ALLOWED = {
   'services/s3.js': { names: ['fetchFileBytes'] },
 }
 const ours = (file) => file === SERVICE || file.startsWith(SECTION + path.sep)
+// Общие модули вне src/services и src/api, которые раздел тянет за собой, проверяются так же; исключения — поимённо.
+const OUTSIDE = {
+  // Скачивание без новой вкладки (DocsTab берёт downloadS3File): у функции файлов — только подписанные ссылки на чтение.
+  'components/FileDownload.jsx': { 'services/s3.js': ['requestContractTemplateUrl', 'requestDownloadUrl', 'requestVorFileUrl'] },
+  // Постраничное чтение (сервис берёт fetchAllRows): свой запрос там один и только читает — это проверяется как в сервисе.
+  'utils/fetchAllRows.js': { 'api/index.js': ['db'] },
+}
 
 // overrides — Map путь → текст: подмена файлов для заведомо плохих образцов.
 const exists = (file, overrides) => overrides.has(file) || (fs.existsSync(file) && fs.statSync(file).isFile())
@@ -97,7 +105,7 @@ function misusedDb(ast, local) {
   return bad
 }
 
-// entries и всё, что раздел тянет из них внутри себя → { found: нарушения, seen: прочитанные файлы }.
+// entries и всё, что из них импортируется, кроме самих src/services и src/api → { found: нарушения, seen: прочитанные файлы }.
 async function inspect(entries, overrides = new Map()) {
   const found = []
   const seen = new Set()
@@ -113,15 +121,16 @@ async function inspect(entries, overrides = new Map()) {
       if (source == null) { say('import() с вычисляемым путём'); continue }
       const target = resolve(file, source, overrides)
       if (!target) continue
-      if (ours(target)) { if (/\.jsx?$/.test(target)) queue.push(target); continue }
       const module = at(target)
+      if (ours(target) || !/^(api|services)\//.test(module)) { if (/\.jsx?$/.test(target)) queue.push(target); continue }
       if (module.startsWith('api/')) {
-        if (file !== SERVICE) say('src/api — только в services/contractorContracts.js')
+        if (file !== SERVICE && !OUTSIDE[at(file)]?.[module]) say('src/api — только в services/contractorContracts.js')
         else if (names.some((name) => name !== 'db')) say(`из src/api берётся не только db: ${names.join(', ')}`)
         else for (const bad of misusedDb(ast, locals[0])) say(`${bad}: разрешено только db.from(…).select(…)`)
       }
       if (!module.startsWith('services/')) continue
-      const limit = ALLOWED[module]
+      const excepted = OUTSIDE[at(file)]?.[module]
+      const limit = excepted ? { names: excepted } : ALLOWED[module]
       if (!limit) { say(`${module} разделу не нужен`); continue }
       const extra = names.filter((name) => !limit.names.includes(name))
       if (limit.where && file !== limit.where) say(`${module} — только в ${at(limit.where)}`)
@@ -164,6 +173,20 @@ describe('Раздел «Договоры»: только чтение — по 
       const { found } = await inspect([bad('entry.js')], chain(code))
       assert.equal(found.length, 1, `${code} → ${found.join('; ') || 'не замечено'}`)
       assert.match(found[0], expected)
+    }
+
+    // Общий компонент с загрузкой файлов — сам и через промежуточный модуль.
+    const through = path.join(SRC, 'components', '__bad__', 'Upload.jsx')
+    const outside = [
+      [chain("import S3DocumentList from '../../../components/S3DocumentList'\nexport default S3DocumentList"),
+        /^components\/S3DocumentList\.jsx: из services\/s3\.js взято лишнее: .*uploadFile/],
+      [chain("import X from '../../../components/__bad__/Upload'\nexport default X")
+        .set(through, "import { uploadToS3 } from '../../services/s3'\nexport default uploadToS3"),
+      /^components\/__bad__\/Upload\.jsx: из services\/s3\.js взято лишнее: uploadToS3/],
+    ]
+    for (const [files, expected] of outside) {
+      const { found } = await inspect([bad('entry.js')], files)
+      assert.ok(found.some((message) => expected.test(message)), `${expected} → ${found.join('; ') || 'не замечено'}`)
     }
 
     const service = [
