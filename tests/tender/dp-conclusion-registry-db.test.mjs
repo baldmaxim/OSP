@@ -6,6 +6,8 @@
 // блок — копия прода как база Яндекса: настоящий migrate.sh (проверка прав под одну учётку и .check.sql) и то же под
 // учёткой-владельцем (FORCE RLS). Нужны Docker и psql (второй блок — и проверенная копия прода). Окно в браузере —
 // tests/tender/dp-requests.test.mjs. Люди и объекты вымышленные.
+// «ДП/ДС — без окна» здесь — поведение самой 20270225 (базу доводим только до неё). С 20270426 это отменено намеренно: окно
+// получают исполнители всех трёх видов (tests/tender/doc-check-alert-reasons-db.test.mjs).
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -213,7 +215,7 @@ describe('Договор из «Заключения ДП» и окно испо
       /contracts_doc_check_request_uniq/)
   })
 
-  it('окно исполнителю: назначили другие — уведомление; сам себя — нет; ДП/ДС — нет; читает только своё, пока он исполнитель', () => {
+  it('окно исполнителю: назначили другие — уведомление; сам себя — нет; ДП/ДС — нет (до 20270426); читает только своё, пока он исполнитель', () => {
     const id = as(U.author, createSql()).split('\n')[0]
     assign(U.lawyer, id, [U.lawyer, U.lawyer2])
     assert.equal(sql(alertOf(id, U.lawyer2)), 'непрочитано')
@@ -241,7 +243,7 @@ describe('Договор из «Заключения ДП» и окно испо
     for (const type of ['dp', 'ds']) {
       const other = as(U.lawyer, createSql({ type })).split('\n')[0]
       assign(U.lawyer, other, [U.lawyer2])
-      assert.equal(sql(alertOf(other, U.lawyer2)), 'нет', type)
+      assert.equal(sql(alertOf(other, U.lawyer2)), 'нет', `${type}: окно ДП/ДС появляется только с 20270426`)
     }
     // Заявку удалили — окно не показывается.
     assign(U.lawyer, id, [U.lawyer, U.lawyer2])

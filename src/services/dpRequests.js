@@ -25,9 +25,9 @@ export async function isDpAlertRecipient(userId) {
 export const fetchDpAlerts = async () => unwrap(await db.rpc('dp_request_my_alerts', {}, { get: true })) || []
 export const ackDpAlerts = async (requestIds) => unwrap(await db.rpc('dp_request_alerts_ack', { p_requests: requestIds }))
 
-// ── Большое окно исполнителю (20270225) ─────────────────────────────────────────────────────────────────
-// Юриста ОСП добавили в исполнители «Заключения ДП» — уведомление заводит база. Функция отдаёт только свои непрочитанные и только
-// пока вошедший остаётся исполнителем; договор реестра — если он уже создан (заявка в работе).
+// ── Обязательное окно по заявкам доски (20270225, 20270426) ─────────────────────────────────────────────
+// Исполнитель, ответственный за согласование ПСДЦ или ответственный инженер тендера — уведомление заводит база. Функция отдаёт
+// только свои непрочитанные, пока повод действует и заявка вошедшему открыта; договор реестра — если он создан.
 export const fetchAssignAlerts = async () => unwrap(await db.rpc('doc_check_assign_my_alerts', {}, { get: true })) || []
 export const ackAssignAlerts = async (requestIds) => unwrap(await db.rpc('doc_check_assign_alerts_ack', { p_requests: requestIds }))
 

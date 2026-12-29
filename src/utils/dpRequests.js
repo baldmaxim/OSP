@@ -2,6 +2,7 @@
 // правила по строкам и триггеры базы (dp_requests_guard, s3_documents_dp_request_guard): меняете здесь — меняйте и там.
 // Подающий заполняет только понятийное соглашение, документы и примечание; объект, договор, сумму и ответственного — тот, кто работает с заявками.
 import { parseAmount } from './money.js'
+import { DP_CONCLUSION } from './docCheckHelpers.js'
 import { CONCEPT_SIGNED_ACCEPT, signedFileProblem } from './tenderConceptAgreement.js'
 
 export const DP_OWNER_TYPE = 'dp_request'
@@ -191,13 +192,59 @@ export function newRequestsLabel(n) {
   return `${n} новых заявок`
 }
 
-// Подпись количества заявок, где вошедший — исполнитель: «1 заявка», «2 заявки», «5 заявок».
+// Подпись количества заявок в окне назначений: «1 заявка», «2 заявки», «5 заявок».
 export function requestsLabel(n) {
   const mod10 = n % 10
   const mod100 = n % 100
   if (mod10 === 1 && mod100 !== 11) return `${n} заявка`
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} заявки`
   return `${n} заявок`
+}
+
+// ── Обязательное окно по заявкам доски (20270225, 20270426) ──────────────────────────────────────────────
+// Порядок — порядок поводов на карточке, если их у человека по заявке несколько.
+export const ASSIGN_REASON_TEXT = {
+  assignee: 'Вас назначили исполнителем',
+  psdc: 'Вас назначили ответственным за согласование ПСДЦ',
+  tender_engineer: 'Заявка на заключение ДП по вашему тендеру',
+}
+const ASSIGN_REASONS = Object.keys(ASSIGN_REASON_TEXT)
+
+// База раньше 20270426 повода и вида не отдаёт: там окно есть только у исполнителя «Заключения ДП».
+export const normalizeAssignAlert = (row) => ({ ...row, reason: row.reason || 'assignee', doc_type: row.doc_type || DP_CONCLUSION })
+
+// Закрытое на этой вкладке помнится по заявке, поводу и времени: назначили снова — время новое, и окно снова.
+export const assignAlertKey = (row) => `${row.request_id}|${row.reason}|${row.alerted_at}`
+
+// Одна заявка — одна карточка окна, сколько бы поводов ни было. «Назначил(а)» — только у назначений: инженера тендера никто не
+// назначает.
+export function groupAssignAlerts(rows) {
+  const cards = new Map()
+  for (const row of rows) {
+    const card = cards.get(row.request_id) || { ...row, reasons: [], assigners: [] }
+    cards.set(row.request_id, card)
+    if (!card.reasons.includes(row.reason)) card.reasons.push(row.reason)
+    if (row.reason !== 'tender_engineer' && row.assigned_by_name && !card.assigners.includes(row.assigned_by_name)) {
+      card.assigners.push(row.assigned_by_name)
+    }
+  }
+  for (const card of cards.values()) card.reasons.sort((a, b) => ASSIGN_REASONS.indexOf(a) - ASSIGN_REASONS.indexOf(b))
+  return [...cards.values()]
+}
+
+// Повод, общий для всех карточек окна; разные поводы — null (заголовок тогда нейтральный, повод — на карточках).
+export function commonAssignReason(cards) {
+  const reasons = new Set(cards.flatMap((c) => c.reasons))
+  return reasons.size === 1 ? [...reasons][0] : null
+}
+
+export function assignTitle(cards) {
+  const reason = commonAssignReason(cards)
+  const n = cards.length
+  if (!reason) return n === 1 ? 'Заявка для вас' : `Для вас ${requestsLabel(n)}`
+  if (n === 1) return ASSIGN_REASON_TEXT[reason]
+  const many = reason === 'tender_engineer' ? 'Заявки на заключение ДП по вашим тендерам' : ASSIGN_REASON_TEXT[reason]
+  return `${many}: ${requestsLabel(n)}`
 }
 
 // Функций окна исполнителю ещё нет (база раньше 20270225): окно назначений молчит до перезагрузки страницы.

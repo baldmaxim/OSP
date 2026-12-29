@@ -381,7 +381,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       assert.equal(await alert.locator('#dpa-title').innerText(), 'Заявки на заключение ДП')
       assert.deepEqual(await alert.locator('h3.dpa-section').allTextContents(), ['Вы — исполнитель', 'Новые заявки'])
       const fresh = alert.locator('.dpa-card[data-kind="assigned"]').nth(1)
-      assert.match(await fresh.innerText(), /появится в «Реестре по договорам», когда заявку возьмут в работу/)
+      assert.match(await fresh.innerText(), /Договор\s*в реестре не создан/)
       assert.equal(await fresh.getByRole('button', { name: 'Открыть договор' }).count(), 0)
       await alert.getByRole('button', { name: 'Понятно' }).click()
       await alert.waitFor({ state: 'detached' })
@@ -415,14 +415,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
     } finally { await close() }
   })
 
-  it('не юрист функцию окна исполнителю не спрашивает; функции ещё нет (до 20270225) — окно молчит, повторно не спрашивает', async () => {
-    const other = await open('/stand/dp-alert', '&dpRecipient=0&dpAssigned=1', { ready: '[data-testid="other-page"]' })
-    try {
-      await other.page.waitForTimeout(400)
-      assert.equal(await other.page.evaluate(() => window.__assignCalls), 0)
-      assert.equal(await other.page.locator('.dpa-dialog').count(), 0)
-      assert.deepEqual(other.errors, [])
-    } finally { await other.close() }
+  it('функции окна назначений ещё нет (до 20270225) — окно молчит, повторно не спрашивает', async () => {
     const missing = await open('/stand/dp-alert', `&dpRecipient=0&dpAssigned=1&dpAssignMissing=1${LAWYER}`, { ready: '[data-testid="other-page"]' })
     try {
       await missing.page.waitForFunction(() => window.__assignCalls === 1)

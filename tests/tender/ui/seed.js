@@ -1961,20 +1961,34 @@ if (params.get('docCheck') === '1') {
     if (params.get('dpFailUpload') === '1') {
       window.__fakeHold = ({ table, op }) => (table === 's3_documents' && op === 'insert' ? { error: { message: 'Хранилище не ответило' } } : {})
     }
-    // Окно исполнителю (20270225). dpAssigned=N — вошедший (asRole=lawyer) назначен исполнителем N заявок «Заключение ДП»: первая —
-    // dcr-dpc-2 «В работе», договор реестра уже создан (ID 4321), вторая — dcr-dpc-1 в «Новых», договора ещё нет.
-    // dpAssignMissing=1 — функций окна ещё нет (база раньше 20270225). Вход «Заключения ДП» в «В работе» «база» отвечает договором
-    // реестра и записью в истории заявки (как триггер doc_check_dp_conclusion_contract).
+    // Обязательное окно по заявкам (20270225, 20270426). dpAssigned=N — вошедший назначен исполнителем N заявок «Заключение ДП»:
+    // первая — dcr-dpc-2 «В работе», договор реестра уже создан (ID 4321), вторая — dcr-dpc-1 в «Новых», договора нет.
+    // dpWhy=повод:заявка[:ID договора],… — уведомления с любым поводом по любым заявкам стенда (после dpAssigned).
+    // dpOldRows=1 — прежние функции (база раньше 20270426): повода и вида заявки в ответе нет. dpAssignMissing=1 — функций окна
+    // ещё нет (база раньше 20270225). window.__addAssigned(заявка, повод, поля) — «база» завела уведомление, пока вкладка открыта.
+    // Вход «Заключения ДП» в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
+    // doc_check_dp_conclusion_contract).
     const assignAlerts = new Map()
     const cpName = (r) => r.counterparties?.name ?? fdb.counterparties?.find((c) => c.id === r.counterparty_id)?.name ?? null
-    const addAssigned = (r, extra) => assignAlerts.set(r.id, {
-      request_id: r.id, request_number: r.request_number ?? null, status: r.status, object_name: r.objects?.name ?? obj(r.object_id)?.name ?? null,
-      counterparty_name: cpName(r), notes: r.notes ?? null, created_by_name: r.created_by_name ?? null, assigned_by_name: 'Начальникова Нина',
-      contract_id: null, contract_display_id: null, alerted_at: '2026-11-23T09:00:00Z', ...extra,
-    })
+    const addAssigned = (r, extra) => {
+      const row = {
+        request_id: r.id, request_number: r.request_number ?? null, status: r.status, object_name: r.objects?.name ?? obj(r.object_id)?.name ?? null,
+        counterparty_name: cpName(r), notes: r.notes ?? null, created_by_name: r.created_by_name ?? null, assigned_by_name: 'Начальникова Нина',
+        contract_id: null, contract_display_id: null, alerted_at: '2026-11-23T09:00:00Z', reason: 'assignee', doc_type: r.doc_type, ...extra,
+      }
+      const key = `${r.id}|${row.reason}`
+      if (params.get('dpOldRows') === '1') { delete row.reason; delete row.doc_type }
+      assignAlerts.set(key, row)
+    }
     const assignedN = Number(params.get('dpAssigned') || 0)
     if (assignedN >= 1) addAssigned(dpc[1], { status: 'in_progress', contract_id: 'ctr-dpc-2', contract_display_id: 4321 })
     if (assignedN >= 2) addAssigned(dpc[0], {})
+    const requestById = (id) => fdb.doc_check_requests.find((r) => r.id === id)
+    for (const item of (params.get('dpWhy') || '').split(',').filter(Boolean)) {
+      const [reason, id, display] = item.split(':')
+      addAssigned(requestById(id), { reason, ...(display ? { contract_id: `ctr-${id}`, contract_display_id: Number(display) } : {}) })
+    }
+    window.__addAssigned = (id, reason, extra) => addAssigned(requestById(id), { reason, ...extra })
     window.__assignAcks = []
     window.__assignCalls = 0
     window.__fakeRpc = { ...window.__fakeRpc,
@@ -1987,7 +2001,7 @@ if (params.get('docCheck') === '1') {
       },
       doc_check_assign_alerts_ack: ({ p_requests: ids }) => {
         window.__assignAcks.push(ids)
-        for (const id of ids) assignAlerts.delete(id)
+        for (const [key, row] of assignAlerts) if (ids.includes(row.request_id)) assignAlerts.delete(key)
         return { data: ids.length, error: null }
       },
     }
