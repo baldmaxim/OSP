@@ -10,7 +10,7 @@ import { totalsOf } from '../model/contracts'
 import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { savePdc } from '../model/xlsx'
-import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, footTotals, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
 import { groupLabel, searchRows, treeRows } from './rows'
 
 const LEVELS = [{ key: 'sections', label: 'Разделы' }, { key: 'works', label: 'Позиции' }, { key: 'materials', label: 'С материалами' }]
@@ -59,17 +59,18 @@ export default function PdcTab({ contract, derived }) {
   const { currency } = contract
   const { mode } = total
   const priceHead = moneyTitle('Цена за единицу', mode, currency)
+  const sizes = widest(parts, derived.pdc.gross)
   const columns = [
     { key: 'num', title: '№ п/п', width: 4, pin: 'left', mobile: 'num' },
     { key: 'name', title: 'Наименование работ и материалов', pin: 'left', offset: 4, align: 'left', minWidth: 16.5, mobile: 'name', className: 'bid-col-name' },
-    { key: 'unit', title: 'Ед. изм.', width: 3.5, mobile: 'hidden' },
-    { key: 'vol', title: 'Объём', width: 5.25, align: 'num', mobile: 'hidden' },
+    { key: 'unit', title: 'Ед. изм.', width: fit(3.5, sizes.unit), mobile: 'hidden' },
+    { key: 'vol', title: 'Объём', width: fit(5.25, Math.max(sizes.volume, sizes.need)), align: 'num', mobile: 'hidden' },
     { key: 'qty', phoneOnly: true, mobile: 'sub' },
-    { key: 'norm', title: 'Норма расхода', width: 4.75, align: 'num' },
-    { key: 'pm', title: 'Материалы', label: `${priceHead}: материалы`, head: priceHead, width: 6.25, align: 'num' },
-    { key: 'pw', title: 'Работы', label: `${priceHead}: работы`, head: priceHead, width: 6, align: 'num' },
-    { key: 'pt', title: 'Итого', label: 'Единичная расценка', head: priceHead, width: 6.5, align: 'num' },
-    { key: 'total', title: moneyTitle('Общая стоимость', mode, currency), width: 7.75, align: 'num', mobile: 'hidden', className: 'bid-col-sum' },
+    { key: 'norm', title: 'Норма расхода', width: fit(4.75, sizes.norm), align: 'num' },
+    { key: 'pm', title: 'Материалы', label: `${priceHead}: материалы`, head: priceHead, width: fit(6.25, Math.max(sizes.matPrice, sizes.matUnitPrice)), align: 'num' },
+    { key: 'pw', title: 'Работы', label: `${priceHead}: работы`, head: priceHead, width: fit(6, sizes.workPrice), align: 'num' },
+    { key: 'pt', title: 'Итого', label: 'Единичная расценка', head: priceHead, width: fit(6.5, sizes.unitPrice), align: 'num' },
+    { key: 'total', title: moneyTitle('Общая стоимость', mode, currency), width: fit(7.75, sizes.sum), align: 'num', mobile: 'hidden', className: 'bid-col-sum' },
     { key: 'done', title: 'Предъ\u00adявлено', label: 'Предъявлено', width: 5.75, align: 'num' },
     { key: 'side', phoneOnly: true, mobile: 'side' },
   ]

@@ -272,3 +272,63 @@ export function useFolds(openByDefault) {
     reset: () => setOwn({}),
   }), [own])
 }
+
+// ── Ширины числовых колонок ─────────────────────────────────────────────────
+
+// Число не переносится (ContractorContracts.css), а ширины колонок таблица получает заранее, поэтому под длинное значение колонка
+// расширяется. Ширины знаков Inter в кегле таблицы, rem: без форматирования тысяч строк, один раз на прочитанную часть ПДЦ.
+const DIGIT = 0.53
+const MARK = 0.22 // пробел, запятая, точка
+const numberRem = (whole, decimals, minus) => {
+  const digits = String(Math.floor(whole)).length
+  return (digits + decimals + (minus ? 1 : 0)) * DIGIT + (Math.floor((digits - 1) / 3) + (decimals ? 1 : 0)) * MARK
+}
+const moneyRem = (kopecks) => numberRem(Math.abs(kopecks) / 100, 2, kopecks < 0)
+// units — стотысячные; min — знаков после запятой не меньше стольких: остаток дробнее объёма, когда вводят дробное.
+function qtyRem(units, min = 0) {
+  let tail = Math.abs(units) % 1e5
+  let decimals = tail ? 5 : 0
+  for (; tail && tail % 10 === 0; tail /= 10) decimals -= 1
+  return numberRem(Math.abs(units) / 1e5, Math.max(decimals, min), units < 0)
+}
+const wordRem = (word) => [...word].reduce((sum, ch) => sum + (ch === '.' || ch === ',' ? MARK : DIGIT), 0)
+
+const measured = new WeakMap() // часть ПДЦ → самые широкие значения и суммы модулей
+function measure(part) {
+  let found = measured.get(part)
+  if (found) return found
+  found = { unit: 0, volume: 0, need: 0, rest: 0, needRest: 0, norm: 0, matPrice: 0, workPrice: 0, unitPrice: 0, matUnitPrice: 0, total: 0, materials: 0 }
+  const widen = (key, rem) => { if (rem > found[key]) found[key] = rem }
+  for (const row of part.rows) {
+    for (const word of row.unit.split(' ')) widen('unit', wordRem(word))
+    widen('volume', qtyRem(row.volumeUnits))
+    widen('need', qtyRem(row.needUnits))
+    widen('rest', qtyRem(row.volumeUnits, 3))
+    widen('needRest', qtyRem(row.needUnits, 3))
+    widen('norm', qtyRem(Math.round(row.norm * 1e5)))
+    for (const key of ['matPrice', 'workPrice', 'unitPrice', 'matUnitPrice']) widen(key, moneyRem(row[key]))
+    found.total += Math.abs(row.total)
+    found.materials += Math.abs(row.matCost)
+  }
+  measured.set(part, found)
+  return found
+}
+
+/**
+ * Самые широкие значения частей, rem: unit … matUnitPrice — по строкам; sum — любая сумма раздела и подвала (сумма модулей строк
+ * или gross, «всего с НДС»). groups — строки свода материалов: их количество больше, чем у одной позиции.
+ */
+export function widest(parts, gross, groups = []) {
+  const list = parts.map(measure)
+  const out = {}
+  for (const key of ['unit', 'volume', 'need', 'rest', 'needRest', 'norm', 'matPrice', 'workPrice', 'unitPrice', 'matUnitPrice']) {
+    out[key] = list.reduce((max, m) => Math.max(max, m[key]), 0)
+  }
+  for (const group of groups) out.need = Math.max(out.need, qtyRem(group.needUnits))
+  const sum = (key) => list.reduce((all, m) => all + m[key], 0)
+  out.sum = moneyRem(Math.max(sum('total'), sum('materials'), Math.abs(gross || 0)))
+  return out
+}
+
+// Колонка держит свою ширину, пока значение входит в неё с левым отступом и линией; иначе растёт до значения с обоими отступами.
+export const fit = (base, rem) => (rem + 0.5625 <= base ? base : Math.ceil((rem + 1.0625) * 4) / 4)

@@ -6,7 +6,7 @@ import VorTable, { VOR_PHONE_QUERY } from '../../../components/vor-table/VorTabl
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { money, parseQty, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
-import { DmMark, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint } from './parts'
+import { DmMark, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint, widest } from './parts'
 import { groupLabel } from './rows'
 
 const KINDS = {
@@ -84,19 +84,21 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
   }
   const unitHint = (r) => (material && r.norm !== 1 ? <span title="Единица указана по позиции ПДЦ">{r.unit}</span> : r.unit)
 
+  const sizes = widest(derived.parts, derived.pdc.gross)
+  const rest = material ? sizes.needRest : sizes.rest
   const columns = [
     { key: 'num', title: '№ п/п', width: 4, pin: 'left', mobile: 'num' },
     { key: 'name', title: material ? 'Материал и позиция ПДЦ' : 'Наименование работ', pin: 'left', offset: 4, align: 'left', minWidth: 15, mobile: 'name', className: 'bid-col-name' },
-    { key: 'unit', title: 'Ед. изм.', width: 3.5, mobile: 'hidden' },
-    { key: 'limit', title: 'По ПДЦ', width: 5.5, align: 'num' },
-    { key: 'before', title: spec.before, width: 6.25, align: 'num' },
-    { key: 'own', title: spec.own, width: 7, align: 'num', className: 'bid-col-own' },
-    { key: 'rest', title: 'Остаток', width: 5.75, align: 'num' },
-    { key: 'price', title: moneyTitle(spec.price, mode, currency), width: 6.5, align: 'num' },
+    { key: 'unit', title: 'Ед. изм.', width: fit(3.5, sizes.unit), mobile: 'hidden' },
+    { key: 'limit', title: 'По ПДЦ', width: fit(5.5, material ? sizes.need : sizes.volume), align: 'num' },
+    { key: 'before', title: spec.before, width: fit(6.25, rest), align: 'num' },
+    { key: 'own', title: spec.own, width: fit(7, editable ? rest + 1.125 : rest), align: 'num', className: 'bid-col-own' }, // в поле ввода — свои отступы
+    { key: 'rest', title: 'Остаток', width: fit(5.75, rest), align: 'num' },
+    { key: 'price', title: moneyTitle(spec.price, mode, currency), width: fit(6.5, material ? sizes.matUnitPrice : sizes.unitPrice), align: 'num' },
     // Две колонки края карточки — VorTable ставит их друг под другом: в одной количество слипалось бы с суммой.
     { key: 'side', phoneOnly: true, mobile: 'side' },
     { key: 'sideSum', phoneOnly: true, mobile: 'side' },
-    { key: 'total', title: moneyTitle(spec.total, mode, currency), width: 7.75, align: 'num', className: 'bid-col-sum', mobile: 'hidden' },
+    { key: 'total', title: moneyTitle(spec.total, mode, currency), width: fit(7.75, sizes.sum), align: 'num', className: 'bid-col-sum', mobile: 'hidden' },
   ]
   const cell = ({ r }, { key }) => {
     const f = facts(r)
@@ -123,7 +125,7 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
   const phoneRow = editable && phone ? ({ r }) => {
     const f = facts(r)
     return (
-      <div className={`bid-card ccn-card${f.state ? ` is-${f.state}` : ''}`}>
+      <div className={`bid-card ccn-card${f.state ? ` is-${f.state}` : ''}`} style={{ '--ccn-money': `${Math.max(rest + 1.125, sizes.sum)}rem` }}>
         <div className="bid-card-main"><span className="bid-card-num">{r.code}</span> <b>{material ? r.material : r.name}</b> {r.dm && material && <DmMark />}
           <span className="bid-card-volume">По ПДЦ: {qty(fromQtyUnits(f.limit))} {r.unit} · остаток {left(f)}</span></div>
         <div className="bid-card-money">{own(r, f)}<span className="bid-card-sum">{sumOf(f)}</span></div>

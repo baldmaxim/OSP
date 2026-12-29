@@ -17,7 +17,7 @@ import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveEstimate } from '../model/xlsx'
 import { contractLink, registryLink, useGo } from './links'
-import { ChangeMark, DmMark, FilterChip, LoadError, Meter, SummaryBand, Tools, contractNo, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { ChangeMark, DmMark, FilterChip, LoadError, Meter, SummaryBand, Tools, contractNo, fit, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
 import { groupLabel, pushSection, searchRows, treeRows } from './rows'
 
 const numbers = (items) => items.map((x) => contractNo(x.contract.number)).join(', ')
@@ -188,15 +188,16 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
   const mode = whole.mode
   const mixed = mode === 'mixed'
   const head = moneyTitle('Стоимость', mode, whole.currency)
+  const sizes = widest(ready.flatMap((x) => x.derived.parts), whole.gross)
   const columns = [
     { key: 'num', title: '№ п/п', width: 4, pin: 'left', mobile: 'num' },
     { key: 'name', title: 'Раздел, позиция', pin: 'left', offset: 4, align: 'left', minWidth: 17, mobile: 'name', className: 'bid-col-name' },
     bySections && { key: 'contract', title: 'Договор', width: 8.25, align: 'left' },
-    { key: 'unit', title: 'Ед. изм.', width: 3.5, mobile: 'hidden' },
-    { key: 'vol', title: 'Объём', width: 4.75, align: 'num' },
-    { key: 'materials', title: 'Материалы', label: `${head}: материалы`, head, width: 7.75, align: 'num' },
-    { key: 'works', title: 'Работы', label: `${head}: работы`, head, width: 7.75, align: 'num' },
-    { key: 'total', title: 'Итого', label: `${head}: итого`, head, width: 7.75, align: 'num', className: 'bid-col-sum', mobile: 'side' },
+    { key: 'unit', title: 'Ед. изм.', width: fit(3.5, sizes.unit), mobile: 'hidden' },
+    { key: 'vol', title: 'Объём', width: fit(4.75, sizes.volume), align: 'num' },
+    { key: 'materials', title: 'Материалы', label: `${head}: материалы`, head, width: fit(7.75, sizes.sum), align: 'num' },
+    { key: 'works', title: 'Работы', label: `${head}: работы`, head, width: fit(7.75, sizes.sum), align: 'num' },
+    { key: 'total', title: 'Итого', label: `${head}: итого`, head, width: fit(7.75, sizes.sum), align: 'num', className: 'bid-col-sum', mobile: 'side' },
     { key: 'done', title: 'Предъ\u00adявлено', label: 'Предъявлено', width: 5.75, align: 'num' },
   ].filter(Boolean)
   const vatOfRow = (x, r) => vatWords(vatMode(x.derived.vatOf(r.partKey)))

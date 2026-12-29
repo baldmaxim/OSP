@@ -3,6 +3,7 @@
 // Доступ к разделу и чтение с памятью — contractor-contracts-access.test.mjs; вкладки материалов, заявок и актов — свои тесты.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import fs from 'node:fs'
 import JSZip from 'jszip'
 import XLSX from 'xlsx'
@@ -49,6 +50,48 @@ function bigExtra(count) {
   return { contracts: [contract('c-big', { contract_number: 'ДП-150', work_name: 'Большая смета', psdc_applied_id: 'p-big' })],
     psdc: { 'p-big': { vat: '22', included: true, rows } } }
 }
+
+// Предельные числа: суммы до 99 999 999 999,99, цены до 99 999 999,99, количества до 9 999 999,99999, «компл.» и номер без пробелов.
+const LONG_NUMBER = 'СУ10-ДП/2026-03/ЛК-МОН-000147-ИЗМ'
+const LONG = {
+  contracts: [contract('c-long', { contract_number: LONG_NUMBER, work_name: 'Предельные числа', object_id: 'co-1', psdc_applied_id: 'p-long' })],
+  psdc: { 'p-long': { vat: '22', included: true, rows: [
+    { kind: 'section', id: 'l-s', number: '1', name: 'Монолит', parent: null },
+    { kind: 'work', id: 'l-1', number: '1.1', name: 'Бетонирование', unit: 'компл.', volume: '9999999.99999', matPrice: 4994.5, workPrice: 4994.5, parent: 'l-s', material: 'Бетон' },
+    { kind: 'work', id: 'l-2', number: '1.2', name: 'Оборудование', unit: 'компл.', volume: '1', matPrice: 99999999.99, workPrice: 0, parent: 'l-s', material: 'Насос' },
+  ] } },
+}
+
+// Числа таблиц, карточек и сводки: каждое в одну строку, внутри своей ячейки или поля, суммы сводки не накладываются.
+const broken = (page) => page.evaluate(() => {
+  const bad = []
+  const box = (node) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    return range
+  }
+  const cells = document.querySelectorAll(['.ccn-table :is(tbody, tfoot) :is(td.is-num, td.bid-col-sum, td.vor-c-unit)', '.ccn-grid td.ccn-num',
+    '.ccn-ks3 td', '.ccn-list td.ui-num', '.vor-row-side span', '.vor-details dd', '.bid-card-sum', '.bid-card-foot span'].join(', '))
+  for (const cell of cells) {
+    const edge = cell.getBoundingClientRect()
+    if (!edge.width) continue
+    const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      if (!/\d|компл/.test(node.textContent) || node.parentElement.closest('.tp-sub-line, .vor-sub')) continue
+      const rects = [...box(node).getClientRects()]
+      if (new Set(rects.map((r) => Math.round(r.top))).size > 1) bad.push(`перенос: ${node.textContent}`)
+      else if (rects.some((r) => r.left < edge.left - 1 || r.right > edge.right + 1)) bad.push(`вылезло: ${node.textContent}`)
+    }
+  }
+  for (const input of document.querySelectorAll('.ccn-qty')) if (input.scrollWidth > input.clientWidth) bad.push(`не вошло в поле: ${input.value}`)
+  for (const line of document.querySelectorAll('.bid-sums')) {
+    const sums = [...line.querySelectorAll('.bid-sum b')].map((b) => box(b).getBoundingClientRect()).filter((r) => r.width)
+    sums.forEach((a, i) => sums.slice(i + 1).forEach((b) => {
+      if (a.right > b.left && b.right > a.left && a.bottom > b.top && b.bottom > a.top) bad.push(`наложение: ${line.innerText}`)
+    }))
+  }
+  return bad.slice(0, 5)
+})
 
 describe('Раздел «Договоры»: экраны', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
   let stand
@@ -547,6 +590,67 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
   })
 
   // ── Телефон и большая ведомость ───────────────────────────────────────────
+
+  it('предельные числа: в одну строку и целиком на 1440, 1280 и 390 px; с обычными колонки прежней ширины', async () => {
+    const widths = (page) => page.locator('.vor-grid col').evaluateAll((list) => list.map((el) => el.style.width).join(' '))
+    const usual = await open('&contract=c-mono')
+    await table(usual.page).waitFor({ timeout: WAIT })
+    assert.equal(await widths(usual.page), '4rem  3.5rem 5.25rem 4.75rem 6.25rem 6rem 6.5rem 7.75rem 5.75rem')
+    await screenTab(usual.page, 'acts').click()
+    await usual.page.getByRole('button', { name: 'Новый акт', exact: true }).click()
+    await table(usual.page).waitFor({ timeout: WAIT })
+    assert.equal(await widths(usual.page), '4rem  3.5rem 5.5rem 6.25rem 7rem 5.75rem 6.5rem 7.75rem')
+    await usual.done()
+
+    for (const width of [1440, 1280, 390]) {
+      const viewport = { width, height: 900 }
+      const check = async (page, what) => assert.deepEqual(await broken(page), [], `${width} px, ${what}`)
+      const registry = await open('', { extra: LONG, viewport })
+      await row(registry.page, 'c-long').waitFor({ timeout: WAIT })
+      await check(registry.page, 'реестр')
+      await registry.done()
+
+      for (const place of ['&object=co-1', '&object=co-1&view=sections']) {
+        const estimate = await open(place, { extra: LONG, viewport })
+        await estimate.page.locator('.vor-table').waitFor({ timeout: WAIT })
+        await check(estimate.page, place)
+        await estimate.done()
+      }
+
+      const { page, done } = await open('&contract=c-long', { extra: LONG, viewport })
+      await page.locator('.vor-table').waitFor({ timeout: WAIT })
+      // Номер договора без пробелов не выходит за шапку.
+      assert.ok(await page.evaluate(() => document.querySelector('.tsc-crumb-cur').getBoundingClientRect().right
+        <= document.querySelector('.tsc-head').getBoundingClientRect().right), `${width} px: номер договора за краем`)
+      await check(page, 'ПДЦ')
+      await page.getByRole('tab', { name: 'С материалами' }).click()
+      await check(page, 'ПДЦ с материалами')
+      await screenTab(page, 'materials').click()
+      await page.locator('.vor-table').waitFor({ timeout: WAIT })
+      await check(page, 'материалы')
+      await page.getByRole('tab', { name: 'Свод по материалам' }).click()
+      await check(page, 'свод материалов')
+      for (const [key, create] of [['requests', 'Новая заявка'], ['acts', 'Новый акт']]) {
+        await screenTab(page, key).click()
+        await page.getByRole('button', { name: create, exact: true }).click()
+        await page.locator('.ccn-qty').first().fill('1234567,12345')
+        await page.locator('.ccn-qty').nth(1).fill('0,12345')
+        await check(page, key)
+      }
+      if (width === 1280) {
+        await page.getByRole('button', { name: 'Сформировать КС-2 и КС-3', exact: true }).click()
+        await page.getByLabel('Подписанные сканы КС-2 и КС-3').first().setInputFiles({ name: 'Скан.pdf', mimeType: 'application/pdf', buffer: Buffer.from('скан') })
+        await page.getByRole('button', { name: 'Предъявить', exact: true }).click()
+        await page.getByRole('dialog').getByRole('button', { name: 'Предъявить', exact: true }).click()
+        await page.locator('.ccn-ks3').waitFor({ timeout: WAIT })
+        await check(page, 'предъявленный акт и КС-3')
+        await page.locator('a.ccn-back').click()
+        await page.locator('.ccn-list tbody tr[data-act]').waitFor({ timeout: WAIT })
+        await check(page, 'список актов')
+      }
+      await done()
+    }
+  })
 
   it('390 px: страница не прокручивается вбок, таблицы — карточками', async () => {
     const viewport = { width: 390, height: 844 }

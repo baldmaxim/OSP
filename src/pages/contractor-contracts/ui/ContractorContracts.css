@@ -100,6 +100,23 @@
 .ccn-table .ccn-qty[aria-invalid] { border-color: var(--danger-color); }
 .ccn-card.is-empty .ccn-qty { border-color: var(--danger-color); background: var(--danger-light); }
 
+/* ── Длинные числа ── */
+/* Число не переносится: разорванное посреди цифр читается другим числом. Колонку под длинное значение расширяет экран (fit в
+   parts.jsx); подпись под числом и названия переносятся по пробелам. */
+.ccn-table.vor-grid :is(tbody, tfoot) :is(td.is-num, td.bid-col-sum, td.bid-col-own),
+.ccn-screen .ccn-list td.ui-num, .ccn-screen .ccn-ks3 td, .ccn-grid td.ccn-num { white-space: nowrap; }
+.ccn-table.vor-grid td .vor-sub, .ccn-grid td.ccn-num .tp-sub-line { overflow-wrap: normal; white-space: normal; }
+.ccn-table.vor-grid td.vor-c-unit { overflow-wrap: normal; }
+/* Карточка акта и заявки на телефоне: правый столбец вмещает число в поле и сумму. */
+.ccn-card.bid-card { grid-template-columns: minmax(0, 1fr) max(clamp(6.5rem, 34%, 8.5rem), var(--ccn-money)); }
+.ccn-card .bid-card-sum { white-space: nowrap; }
+/* Столбец сводки растёт, только когда сумма шире него: иначе соседние суммы накладываются. */
+.ccn-screen .bid-sum { min-width: max-content; }
+/* Номер договора без пробелов не выходит за карточку телефона. */
+.ccn-screen .tsc-title .tsc-crumb-tail { flex-wrap: wrap; min-width: 0; max-width: 100%; white-space: normal; }
+.ccn-screen .tsc-title .tsc-crumb-cur { min-width: 0; overflow-wrap: anywhere; }
+.ccn-grid .rg-object-name, .ccn-screen .ctp-note { overflow-wrap: anywhere; }
+
 /* ── Окна ── */
 .sh-dialog.kp-dialog .ccn-danger { border-color: var(--danger-color); background: var(--danger-color); color: #fff; }
 .sh-dialog.kp-dialog .ccn-danger:hover { color: #fff; filter: brightness(1.05); }

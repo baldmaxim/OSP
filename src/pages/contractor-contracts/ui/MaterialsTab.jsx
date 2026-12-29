@@ -12,7 +12,7 @@ import { useDrafts, useParts } from '../model/data'
 import { money, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
 import { saveMaterials } from '../model/xlsx'
-import { DmMark, FilterChip, Meter, ToolButton, Tools, contractNo, gapShort, moneyTitle, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { DmMark, FilterChip, Meter, ToolButton, Tools, contractNo, fit, gapShort, moneyTitle, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
 import { groupLabel, searchRows, treeRows } from './rows'
 
 const VIEWS = [{ key: 'rows', label: 'По позициям' }, { key: 'summary', label: 'Свод по материалам' }]
@@ -135,18 +135,19 @@ export default function MaterialsTab({ contract, contracts, derived }) {
     return currency ? money(value) : `${money(value)} ${currencySymbol(r.sum.currency)}`
   }
 
+  const sizes = widest(ready.flatMap((x) => x.derived.parts), grand.gross, groups)
   const columns = [
     { key: 'num', title: summary ? '№' : '№ п/п', width: 4, pin: 'left', mobile: 'num' },
     { key: 'name', title: summary ? 'Материал' : 'Материал и позиция ПДЦ', pin: 'left', offset: 4, align: 'left', minWidth: summary ? 16 : 17, mobile: 'name', className: 'bid-col-name' },
     { key: 'maker', title: 'Завод-изготовитель', width: 7.5, align: 'left' },
     summary && { key: 'at', title: 'Позиции ПДЦ', width: wide ? 9.5 : 5.25, align: 'left' },
-    { key: 'unit', title: 'Ед. изм.', width: 3.5, mobile: 'hidden' },
-    { key: 'need', title: 'По ПДЦ', hint: 'Объём работ × норма расхода', width: 6.75, align: 'num' },
-    { key: 'order', title: 'Заказано', hint: 'По отправленным заявкам; штриховка — в черновиках', width: 8.5, align: 'num' },
+    { key: 'unit', title: 'Ед. изм.', width: fit(3.5, sizes.unit), mobile: 'hidden' },
+    { key: 'need', title: 'По ПДЦ', hint: 'Объём работ × норма расхода', width: fit(6.75, sizes.need), align: 'num' },
+    { key: 'order', title: 'Заказано', hint: 'По отправленным заявкам; штриховка — в черновиках', width: fit(8.5, sizes.need + 3.25), align: 'num' },
     { key: 'side', phoneOnly: true, mobile: 'side' },
-    { key: 'price', title: moneyTitle('Цена', grand.mode, currency), hint: 'За единицу материала', width: 6.25, align: 'num' },
+    { key: 'price', title: moneyTitle('Цена', grand.mode, currency), hint: 'За единицу материала', width: fit(6.25, sizes.matUnitPrice), align: 'num' },
     // У позиций разных режимов НДС режим назван у части; свод приводит их стоимость к «без НДС».
-    { key: 'cost', title: moneyTitle('Стоимость', summary && mixed ? 'without' : grand.mode, currency), width: 7.75, align: 'num', className: 'bid-col-sum' },
+    { key: 'cost', title: moneyTitle('Стоимость', summary && mixed ? 'without' : grand.mode, currency), width: fit(7.75, sizes.sum), align: 'num', className: 'bid-col-sum' },
   ].filter(Boolean)
   const cell = ({ r, num }, { key }) => {
     switch (key) {
