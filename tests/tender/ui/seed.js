@@ -1966,6 +1966,7 @@ if (params.get('docCheck') === '1') {
     // dpWhy=повод:заявка[:ID договора],… — уведомления с любым поводом по любым заявкам стенда (после dpAssigned).
     // dpOldRows=1 — прежние функции (база раньше 20270426): повода и вида заявки в ответе нет. dpAssignMissing=1 — функций окна
     // ещё нет (база раньше 20270225). window.__addAssigned(заявка, повод, поля) — «база» завела уведомление, пока вкладка открыта.
+    // dpAssignFail=1 — первый запрос уведомлений обрывается по сети; dpAckFail=1 — первое «прочитано» не записывается.
     // Вход «Заключения ДП» в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
     // doc_check_dp_conclusion_contract).
     const assignAlerts = new Map()
@@ -1997,10 +1998,12 @@ if (params.get('docCheck') === '1') {
         if (params.get('dpAssignMissing') === '1') {
           return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.doc_check_assign_my_alerts without parameters in the schema cache' } }
         }
+        if (params.get('dpAssignFail') === '1' && window.__assignCalls === 1) return { data: null, error: { message: 'Failed to fetch' } }
         return { data: [...assignAlerts.values()], error: null }
       },
       doc_check_assign_alerts_ack: ({ p_requests: ids }) => {
         window.__assignAcks.push(ids)
+        if (params.get('dpAckFail') === '1' && window.__assignAcks.length === 1) return { data: null, error: { message: 'Failed to fetch' } }
         for (const [key, row] of assignAlerts) if (ids.includes(row.request_id)) assignAlerts.delete(key)
         return { data: ids.length, error: null }
       },

@@ -166,6 +166,7 @@ describe('Окно назначений: страницы', { skip: !launch && '
       await page.locator('.dpa-card[data-kind="assigned"]').waitFor()
       assert.equal(await page.locator('#dpa-title').innerText(), 'Заявки для вас', 'среди назначений не только «Заключение ДП»')
       assert.deepEqual(await dialog(page).locator('h3.dpa-section').allTextContents(), ['Ваши заявки', 'Новые заявки'])
+      assert.match(await dialog(page).innerText(), /Есть заявки для вас и новые заявки — всё в «Заявках на проверку ДП\/ДС»\./)
       assert.deepEqual(await capacity(page, 'dcr-2'), ['Вас назначили ответственным за согласование ПСДЦ'])
       await dialog(page).getByRole('button', { name: 'Понятно' }).click()
       await page.waitForFunction(() => window.__assignAcks.length === 1 && window.__dpAcks.length === 1)
@@ -235,6 +236,41 @@ describe('Окно назначений: страницы', { skip: !launch && '
       } finally { await quiet.close() }
     })
   }
+
+  it('редко спрашивающая роль: сбой сети при входе — повтор на следующем такте, потом снова раз в 10 минут', async () => {
+    const { page, errors, close } = await open(`${as('construction_manager')}&dpWhy=tender_engineer:dcr-dpc-2&dpAssignFail=1`, ready)
+    try {
+      await callsReach(page, 1)
+      await page.waitForTimeout(300)
+      assert.equal(await dialog(page).count(), 0)
+      await page.clock.runFor(31_000)
+      await callsReach(page, 2)
+      await dialog(page).waitFor({ timeout: 10000 })
+      await page.clock.runFor(2 * MIN)
+      await wake(page)
+      await page.waitForTimeout(300)
+      assert.equal(await calls(page), 2, 'после удачного ответа — прежняя пауза')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('редко спрашивающая роль: «прочитано» не записалось — окно вернулось на следующем такте', async () => {
+    const { page, errors, close } = await open(`${as('construction_manager')}&dpWhy=tender_engineer:dcr-dpc-2&dpAckFail=1`, { clock: true })
+    try {
+      await dialog(page).getByRole('button', { name: 'Понятно' }).click()
+      await dialog(page).waitFor({ state: 'detached' })
+      await page.waitForFunction(() => window.__assignAcks.length === 1)
+      await page.waitForTimeout(300)
+      await page.clock.runFor(31_000)
+      await dialog(page).waitFor({ timeout: 10000 })
+      await dialog(page).getByRole('button', { name: 'Понятно' }).click()
+      await page.waitForFunction(() => window.__assignAcks.length === 2)
+      await page.clock.runFor(11 * MIN)
+      await page.waitForTimeout(300)
+      assert.equal(await dialog(page).count(), 0, 'записалось — окна больше нет')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 
   it('подрядчик не спрашивает вовсе; при «просмотре от имени роли» окна нет', async () => {
     for (const extra of [as('contractor'), `${as('lawyer')}&rolePreview=1`]) {

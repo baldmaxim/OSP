@@ -94,8 +94,7 @@ describe('Тендер «Заключения ДП»: база', { skip: skipRea
     db = startSnapshot()
     for (const m of appliedAfter()) psqlAt(db.port, null, { file: file('supabase', 'migrations', m) })
     for (const m of candidateMigrations()) {
-      // 20270426 (оповещения) требует тендер заявки из этой миграции — doc-check-alert-reasons-db.test.mjs.
-      if (m.startsWith(NAME) || m.startsWith('20270426_')) continue
+      if (m.startsWith(NAME)) continue
       psqlAt(db.port, null, { file: path.join(ROOT, m.includes('/') ? m : path.join('supabase', 'migrations', m)) })
     }
     sql(ROLES)

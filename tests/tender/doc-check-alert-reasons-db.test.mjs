@@ -33,11 +33,11 @@ const U = {
   noview: uuid(141), scoped: uuid(142), contractor: uuid(143),
   blockedTwin: uuid(151), freshTwin: uuid(152), twinA: uuid(153), twinB: uuid(154),
 }
-const C = { eng: uuid(701), eng2: uuid(702), none: uuid(703), twin: uuid(704), self: uuid(705) }
+const C = { eng: uuid(701), eng2: uuid(702), none: uuid(703), twin: uuid(704), self: uuid(705), noview: uuid(706) }
 const CP = uuid(801)
 // a, a2 — один инженер; b — другой; none — ФИО без учётки; twin — два совпадения; empty — без инженера; self — инженер сам
-// подаёт заявку; gone — удаляют; blockedTwin и freshTwin — тёзки инженеров, которые не в счёт (заблокирован, не подтверждён).
-const T = { a: uuid(501), a2: uuid(502), b: uuid(503), none: uuid(504), twin: uuid(505), empty: uuid(506), self: uuid(507), gone: uuid(508) }
+// подаёт заявку; gone — удаляют; noview — инженеру раздел заявок закрыт; blockedTwin и freshTwin — тёзки инженеров, которые не в счёт (заблокирован, не подтверждён).
+const T = { a: uuid(501), a2: uuid(502), b: uuid(503), none: uuid(504), twin: uuid(505), empty: uuid(506), self: uuid(507), gone: uuid(508), noview: uuid(509) }
 
 const ROLES = `
   insert into public.roles (key, label, is_system) values
@@ -75,10 +75,10 @@ const PEOPLE = `
   insert into public.contacts (id, full_name, position) values
     ('${C.eng}', '  инженеров   ИГОРЬ ', 'Инженер ОСП'), ('${C.eng2}', 'Семенова Алена Петровна', 'Инженер ОСП'),
     ('${C.none}', 'Никтоев Никита', 'Инженер ОСП'), ('${C.twin}', 'Двойников Денис', 'Инженер ОСП'),
-    ('${C.self}', 'Прорабов Павел', 'Инженер ОСП');
+    ('${C.self}', 'Прорабов Павел', 'Инженер ОСП'), ('${C.noview}', 'Безправов Борис', 'Инженер ОСП');
   insert into public.tenders (id, object_id, work_description, public_tender_number, responsible_contact_id) values
     ${[[T.a, 9901, C.eng], [T.a2, 9902, C.eng], [T.b, 9903, C.eng2], [T.none, 9904, C.none], [T.twin, 9905, C.twin],
-    [T.empty, 9906, null], [T.self, 9907, C.self], [T.gone, 9908, C.eng]]
+    [T.empty, 9906, null], [T.self, 9907, C.self], [T.gone, 9908, C.eng], [T.noview, 9909, C.noview]]
     .map(([id, n, c]) => `('${id}', '${O.a}', 'Тест: работы ${n}', ${n}, ${c ? `'${c}'` : 'null'})`).join(', ')};`
 
 const lit = (v) => (v == null ? 'null' : `'${v}'`)
@@ -110,8 +110,7 @@ describe('Поводы обязательного окна: файлы мигр�
     assert.ok(read(YANDEX_CHECK).includes('миграция уведомлений не завела'))
   })
 
-  it('миграция — в списке кандидатов; доступ шлюза прежний: функции окна — любому сотруднику, таблица — никому', () => {
-    assert.match(read(file('tests', 'db', 'baseline', 'candidate-migrations.txt')), new RegExp(`^${NAME}\\.sql$`, 'm'))
+  it('доступ шлюза прежний: функции окна — любому сотруднику, таблица — никому', () => {
     const allow = JSON.parse(read(file('server', 'osp-api', 'src', 'data', 'allow.json')))
     assert.deepEqual(allow.rpc.doc_check_assign_my_alerts, ['authenticated'])
     assert.deepEqual(allow.rpc.doc_check_assign_alerts_ack, ['authenticated'])
@@ -169,9 +168,9 @@ describe('Поводы обязательного окна: база', { skip: s
     const out = psqlAt(db.port, null, { file: CHECK })
     assert.doesNotMatch(out, /^FAIL/m, out)
     assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 11, out)
-    // С инженером: a, a2, b, none, twin, self, gone; без единственной учётки: none, twin.
-    assert.match(out, /с ответственным инженером — 7, из них без единственной учётки по ФИО \(окна не будет\) — 2$/m)
-    assert.doesNotMatch(out, /Инженеров|Семенова|Двойников|Никтоев/)
+    // С инженером: a, a2, b, none, twin, self, gone, noview; без единственной учётки: none, twin; раздел закрыт: noview.
+    assert.match(out, /с ответственным инженером — 8, из них без единственной учётки по ФИО \(окна не будет\) — 2, с учёткой без права смотреть раздел заявок \(окна не будет\) — 1$/m)
+    assert.doesNotMatch(out, /Инженеров|Семенова|Двойников|Никтоев|Безправов/)
   })
 
   it('миграция уведомлений не заводит; прежняя непрочитанная строка — повод «исполнитель», прежняя страница её получает', () => {

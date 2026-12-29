@@ -1,6 +1,6 @@
 -- После 20270426_doc_check_alert_reasons: три повода обязательного окна по заявкам доски ДП/ДС; миграция сама уведомлений не заводит.
 -- Строки «OK …» / «FAIL …»; выполняется в транзакции миграции (migrate.sh), с отметкой служебной операции. Последняя строка —
--- сведения: у скольких тендеров инженера не связать с учёткой по ФИО (только числа).
+-- сведения: у скольких тендеров инженер окна не получит — не связать с учёткой по ФИО или раздел заявок ему закрыт (только числа).
 with
 people as (
   select ur.user_id, lower(regexp_replace(btrim(translate(ur.full_name, 'Ёё', 'Ее')), '\s+', ' ', 'g')) as nm
@@ -13,10 +13,19 @@ engineers as (
   from public.tenders t join public.contacts c on c.id = t.responsible_contact_id
   where t.deleted_at is null and t.parent_tender_id is null and t.tender_type is distinct from 'materials'
 ),
+-- Кому открыт раздел заявок: без этого права окна не будет, хотя учётка нашлась (администраторам открыт всегда).
+viewers as (
+  select ur.user_id from public.user_roles ur
+  where ur.role = 'admin'
+     or exists (select 1 from public.superadmins s where s.user_id = ur.user_id)
+     or exists (select 1 from public.role_permissions rp
+                where rp.role = ur.role and rp.section = 'doc_check_requests' and rp.can_view)
+),
 matched as (
-  select e.id, count(distinct p.user_id) as n
+  select e.id, count(distinct p.user_id) as n, count(v.user_id) as seeing
   from engineers e
   left join people p on p.nm = e.nm or left(p.nm, length(e.nm) + 1) = e.nm || ' ' or left(e.nm, length(p.nm) + 1) = p.nm || ' '
+  left join viewers v on v.user_id = p.user_id
   group by e.id
 ),
 col as (
@@ -80,6 +89,7 @@ checks(n, ok, what) as (
   union all
   select 101, true, 'информация: тендеров, доступных для заявки, с ответственным инженером — ' || count(*)
          || ', из них без единственной учётки по ФИО (окна не будет) — ' || count(*) filter (where n <> 1)
+         || ', с учёткой без права смотреть раздел заявок (окна не будет) — ' || count(*) filter (where n = 1 and seeing = 0)
   from matched
 )
 select case when ok then 'OK' else 'FAIL' end || ' ' || what from checks order by n;

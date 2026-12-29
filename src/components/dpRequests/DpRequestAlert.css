@@ -193,6 +193,11 @@
 .dpa-close:focus-visible,
 .dpa-open:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
+/* Широкий экран: сжимается и переносится название объекта, а кнопки остаются у правого края той же строки. */
+@media (min-width: 641px) {
+  .dpa-card--assigned .dpa-object { flex: 1 1 0; min-width: 8rem; }
+}
+
 @media (max-width: 640px) {
   .dpa-overlay { align-items: stretch; padding: 0.5rem; }
   .dpa-head { padding: 1rem 1rem 0.75rem; }
