@@ -10,7 +10,7 @@ import { totalsOf } from '../model/contracts'
 import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { savePdc } from '../model/xlsx'
-import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
+import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest, withUnit } from './parts'
 import { groupLabel, searchRows, treeRows } from './rows'
 
 const LEVELS = [{ key: 'sections', label: 'Разделы' }, { key: 'works', label: 'Позиции' }, { key: 'materials', label: 'С материалами' }]
@@ -80,7 +80,7 @@ export default function PdcTab({ contract, derived }) {
         case 'name': return <>{r.material} {r.dm && <DmMark />}<span className="vor-sub">{r.maker}</span></>
         case 'unit': return r.norm === 1 ? r.unit : <span title="Единица указана по позиции ПДЦ">{r.unit}</span>
         case 'vol': return qty(r.need)
-        case 'qty': return `${qty(r.need)} ${r.unit}`
+        case 'qty': return withUnit(qty(r.need), r.unit)
         case 'norm': return qty(r.norm)
         case 'pm': return r.dm ? <span className="bid-muted-cell" title={DM_HINT}>{money(r.matUnitPrice)}</span> : money(r.matUnitPrice)
         case 'total': case 'side': return <span className="bid-muted-cell" title={r.dm ? DM_HINT : 'Входит в стоимость работы'}>{r.dm ? 'не в цене' : money(r.matCost)}</span>
@@ -92,14 +92,14 @@ export default function PdcTab({ contract, derived }) {
       case 'name': return <>{r.name}{r.changed && <> <ChangeMark text={r.changed} /></>}</>
       case 'unit': return r.unit
       case 'vol': return qty(r.volume)
-      case 'qty': return `${qty(r.volume)} ${r.unit}`
+      case 'qty': return withUnit(qty(r.volume), r.unit)
       case 'pm': return r.dm ? <DmMark /> : money(r.matPrice)
       case 'pw': return money(r.workPrice)
       case 'pt': return money(r.unitPrice)
       case 'total': case 'side': return money(r.total)
       case 'done': {
         const done = derived.presented(r.id)
-        return <Meter value={fromQtyUnits(derived.presentedUnits(r.id))} of={r.volume} title={`Предъявлено ${qty(done)} из ${qty(r.volume)} ${r.unit}`} />
+        return <Meter value={fromQtyUnits(derived.presentedUnits(r.id))} of={r.volume} title={`Предъявлено ${qty(done)} из ${withUnit(qty(r.volume), r.unit)}`} />
       }
       default: return null
     }

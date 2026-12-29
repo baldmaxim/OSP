@@ -12,7 +12,7 @@ import { useDrafts, useParts } from '../model/data'
 import { money, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
 import { saveMaterials } from '../model/xlsx'
-import { DmMark, FilterChip, Meter, ToolButton, Tools, contractNo, fit, gapShort, moneyTitle, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
+import { DmMark, FilterChip, Meter, ToolButton, Tools, contractNo, fit, gapShort, moneyTitle, totalsHint, useExport, useFolds, vatMode, vatWords, widest, withUnit } from './parts'
 import { groupLabel, searchRows, treeRows } from './rows'
 
 const VIEWS = [{ key: 'rows', label: 'По позициям' }, { key: 'summary', label: 'Свод по материалам' }]
@@ -109,7 +109,7 @@ export default function MaterialsTab({ contract, contracts, derived }) {
     const ordered = fromQtyUnits(orderedOf(r))
     const drafted = fromQtyUnits(draftedOf(r))
     if (!ordered && !drafted) return <span className="tp-dash">—</span>
-    const title = `Заказано ${qty(ordered)} из ${qty(r.need)} ${r.unit}${drafted ? `, в черновиках ещё ${qty(drafted)}` : ''}`
+    const title = `Заказано ${qty(ordered)} из ${withUnit(qty(r.need), r.unit)}${drafted ? `, в черновиках ещё ${qty(drafted)}` : ''}`
     return <Meter value={ordered} of={r.need} draft={drafted} title={title}><span>{qty(ordered)}</span></Meter>
   }
   const unit = (r) => {
@@ -163,7 +163,7 @@ export default function MaterialsTab({ contract, contracts, derived }) {
       case 'unit': return unit(r)
       case 'need': return <>{qty(r.need)}{!summary && r.norm !== 1 && <span className="vor-sub">{qty(r.volume)} × {qty(r.norm)}</span>}</>
       case 'order': return order(r)
-      case 'side': return `${qty(fromQtyUnits(orderedOf(r)))} / ${qty(r.need)} ${r.unit}`
+      case 'side': return `${qty(fromQtyUnits(orderedOf(r)))} / ${withUnit(qty(r.need), r.unit)}`
       case 'price': return price(r)
       case 'cost': return cost(r)
       default: return null

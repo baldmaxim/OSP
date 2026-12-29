@@ -736,6 +736,51 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  it('единица с цифрой отделена от количества знаком «×» в ведомостях, карточках и подсказках', async () => {
+    const extra = { contracts: [contract('c-hund', { psdc_applied_id: 'p-hund' })], psdc: { 'p-hund': { vat: '22', included: true, rows: [
+      section('h-s', '1', 'Стяжка'),
+      { ...work('h-1', '1.1', 'Стяжка пола', '100 м3', '12', 100, 50, 'h-s'), material: 'Раствор' },
+    ] } } }
+    const { page, done } = await open('c-hund', { extra })
+    const phone = () => page.setViewportSize({ width: 390, height: 844 })
+    const desktop = () => page.setViewportSize({ width: 1500, height: 950 })
+    const tab = (key) => page.locator(`#tsc-tab-${key}`).click()
+    const card = page.locator('.ccn-card', { hasText: 'Стяжка пола' })
+    const row = page.locator('.vor-phone li[data-vor-row="h-1"]')
+    const hint = () => page.locator('.vor-grid tbody tr[data-vor-row="h-1"] .ccn-meter').getAttribute('title').then(plain)
+
+    await newAct(page, 1)
+    await phone()
+    await has(card, 'По ПДЦ: 12 × 100 м3 · остаток 12')
+    await desktop()
+    await present(page, { 'h-1': '3' })
+    await phone()
+    await has(row.locator('.vor-row-side'), '3 × 100 м3')
+
+    await tab('pdc')
+    await has(row, '12 × 100 м3')
+    await page.getByRole('tab', { name: 'С материалами' }).click()
+    await page.locator('.vor-phone li', { hasText: 'Раствор' }).waitFor({ timeout: WAIT })
+    assert.equal((await text(page.locator('.vor-phone'))).split('12 × 100 м3').length - 1, 2, 'работа и материал')
+    await desktop()
+    assert.equal(await hint(), 'Предъявлено 3 из 12 × 100 м3')
+
+    await tab('requests')
+    await button(page, 'Новая заявка').click()
+    await page.locator('.ccn-qty').fill('2')
+    await phone()
+    await has(page.locator('.ccn-card', { hasText: 'Раствор' }), 'По ПДЦ: 12 × 100 м3 · остаток 10')
+    await tab('materials')
+    await has(page.locator('.vor-phone .vor-row-side'), '0 / 12 × 100 м3')
+    await desktop()
+    assert.equal(await page.locator('.vor-grid tbody tr:not(.bid-kp-section) .ccn-meter').getAttribute('title').then(plain), 'Заказано 0 из 12 × 100 м3, в черновиках ещё 2')
+
+    await page.getByRole('link', { name: 'Смета по объекту' }).click()
+    await page.locator('.vor-grid tbody tr.bid-kp-section', { hasText: 'Стяжка' }).getByRole('button').click()
+    assert.equal(await hint(), 'Предъявлено 3 из 12 × 100 м3')
+    await done()
+  })
+
   // ── Телефон и большая ПДЦ ─────────────────────────────────────────────────
 
   it('телефон 390: черновик с панелью шагов, выбор позиции касанием, ничего не выходит за край', async () => {

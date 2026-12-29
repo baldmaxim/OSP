@@ -17,7 +17,7 @@ import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveEstimate } from '../model/xlsx'
 import { contractLink, registryLink, useGo } from './links'
-import { ChangeMark, DmMark, FilterChip, LoadError, Meter, SummaryBand, Tools, contractNo, fit, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest } from './parts'
+import { ChangeMark, DmMark, FilterChip, LoadError, Meter, SummaryBand, Tools, contractNo, fit, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords, widest, withUnit } from './parts'
 import { groupLabel, pushSection, searchRows, treeRows } from './rows'
 
 const numbers = (items) => items.map((x) => contractNo(x.contract.number)).join(', ')
@@ -217,7 +217,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
       case 'materials': return r.dm ? <DmMark /> : money(r.matCost)
       case 'works': return money(r.workCost)
       case 'total': return money(r.total)
-      case 'done': return <Meter value={fromQtyUnits(x.derived.presentedUnits(r.id))} of={r.volume} title={`Предъявлено ${qty(x.derived.presented(r.id))} из ${qty(r.volume)} ${r.unit}`} />
+      case 'done': return <Meter value={fromQtyUnits(x.derived.presentedUnits(r.id))} of={r.volume} title={`Предъявлено ${qty(x.derived.presented(r.id))} из ${withUnit(qty(r.volume), r.unit)}`} />
       default: return null
     }
   }

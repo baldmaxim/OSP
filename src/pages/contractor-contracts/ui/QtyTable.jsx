@@ -6,7 +6,7 @@ import VorTable, { VOR_PHONE_QUERY } from '../../../components/vor-table/VorTabl
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { money, parseQty, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
-import { DmMark, docWidest, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint, widest } from './parts'
+import { DmMark, docWidest, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint, widest, withUnit } from './parts'
 import { groupLabel } from './rows'
 
 const KINDS = {
@@ -131,7 +131,7 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
       case 'rest': return left(f)
       case 'price': return money(f.price)
       case 'total': return sumOf(f)
-      case 'side': return <b>{qty(f.value)} {r.unit}</b>
+      case 'side': return <b>{withUnit(qty(f.value), r.unit)}</b>
       case 'sideSum': return sumOf(f)
       default: return null
     }
@@ -146,7 +146,7 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
     return (
       <div className={`bid-card ccn-card${f.state ? ` is-${f.state}` : ''}`} style={{ '--ccn-money': `${Math.max(ownRem, sum)}rem` }}>
         <div className="bid-card-main"><span className="bid-card-num">{r.code}</span> <b>{material ? r.material : r.name}</b> {r.dm && material && <DmMark />}
-          <span className="bid-card-volume">По ПДЦ: {qty(fromQtyUnits(f.limit))} {r.unit} · остаток {left(f)}</span></div>
+          <span className="bid-card-volume">По ПДЦ: {withUnit(qty(fromQtyUnits(f.limit)), r.unit)} · остаток {left(f)}</span></div>
         <div className="bid-card-money">{own(r, f)}<span className="bid-card-sum">{sumOf(f)}</span></div>
       </div>
     )
