@@ -1,4 +1,4 @@
-// Нумерация договоров по объектам: правила номера КОД-ДП-ГГ-NNN (src/utils/contractNumbering.js). Совпадение ключей с базой —
+// Нумерация договоров по объектам: правила номера КОД-ДП-ГГ-NNN и видов договора ДР, ДА, ДУ (src/utils/contractNumbering.js). Совпадение ключей с базой —
 // tests/tender/contract-numbering-db.test.mjs, форма и окно «Нумерация договоров» — tests/tender/contract-numbering.test.mjs.
 import { describe, it, before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -8,8 +8,9 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
 import {
-  codeKey, codeProblem, cleanCode, formatContractNumber, fullNumberKey, isNumberLocked, isNumberRepeat, isSchemeNumberTaken, lastIssued,
-  manualNumberWarnings, moscowYear, nextContractNumber, numberAutoEnabled, numberKey, parseContractNumber,
+  CONTRACT_KINDS, DEFAULT_KIND, codeKey, codeProblem, cleanCode, contractKindEnabled, counterKey, formatContractNumber, fullNumberKey,
+  isNumberLocked, isNumberRepeat, isSchemeNumberTaken, kindLabel, kindMark, lastIssued, manualNumberWarnings, moscowYear, nextContractNumber,
+  numberAutoEnabled, numberKey, parseContractNumber, parseSchemeNumber,
 } from '../../src/utils/contractNumbering.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -101,7 +102,73 @@ describe('Нумерация договоров: следующий номер �
   })
 })
 
-// Миграция 20270429: номер присваивает база, полный номер не повторяется. Ключ базы сверяет tests/tender/contract-number-auto-db.test.mjs.
+describe('Нумерация договоров: виды договора', () => {
+  const counters = [...COUNTERS, { code_key: 'АЛИЯ/ДР', year: 2026, last_number: 2 }]
+
+  it('четыре вида с метками; у подряда ключ счётчика прежний, у остальных — «КОД/МЕТКА»', () => {
+    assert.deepEqual(CONTRACT_KINDS.map((k) => [k.value, k.label, k.mark]),
+      [['podryad', 'Подряд', 'ДП'], ['sale', 'Реализация', 'ДР'], ['lease', 'Аренда', 'ДА'], ['service', 'Услуги', 'ДУ']])
+    assert.equal(DEFAULT_KIND, 'podryad')
+    assert.equal(kindLabel('sale'), 'Реализация')
+    assert.equal(kindLabel(null), '')
+    assert.equal(kindMark('service'), 'ДУ')
+    assert.deepEqual(CONTRACT_KINDS.map((k) => counterKey('АЛИЯ', k.value)), ['АЛИЯ', 'АЛИЯ/ДР', 'АЛИЯ/ДА', 'АЛИЯ/ДУ'])
+    for (const [key, kind] of [['АЛИЯ', null], ['АЛИЯ', ''], ['АЛИЯ', 'other'], [null, 'sale']]) assert.equal(counterKey(key, kind), null, `${key} ${kind}`)
+  })
+
+  it('номер каждого вида: свой счётчик с 001; без вида номера нет', () => {
+    assert.equal(formatContractNumber('АЛИЯ', 2026, 7, 'lease'), 'АЛИЯ-ДА-26-007')
+    assert.equal(formatContractNumber('АЛИЯ', 2026, 7, null), null)
+    assert.deepEqual(CONTRACT_KINDS.map((k) => nextContractNumber(ALIA, counters, 2026, k.value).number),
+      ['АЛИЯ-ДП-26-005', 'АЛИЯ-ДР-26-003', 'АЛИЯ-ДА-26-001', 'АЛИЯ-ДУ-26-001'])
+    assert.equal(nextContractNumber(ALIA, counters, 2027, 'sale').number, 'АЛИЯ-ДР-27-001')
+    assert.equal(nextContractNumber(ALIA, counters, 2026, ''), null)
+    assert.equal(nextContractNumber(ALIA, counters, 2026, null), null)
+  })
+
+  it('разбор по видам; номер подряда и его ключ — только «ДП», как в уникальном индексе и сверке с Signal', () => {
+    assert.deepEqual(parseSchemeNumber('АЛИЯ-ДР-26-001'), { codeKey: 'АЛИЯ', kind: 'sale', year: 2026, seq: 1 })
+    assert.deepEqual(parseSchemeNumber('алия-дa-26-2'), { codeKey: 'АЛИЯ', kind: 'lease', year: 2026, seq: 2 }) // a — латинская
+    assert.deepEqual(parseSchemeNumber('АЛИЯ-ДY-26-3'), { codeKey: 'АЛИЯ', kind: 'service', year: 2026, seq: 3 }) // Y — латинская
+    assert.equal(parseSchemeNumber('АЛИЯ-ДС-26-001'), null)
+    for (const s of ['АЛИЯ-ДР-26-001', 'АЛИЯ-ДА-26-001', 'АЛИЯ-ДУ-26-001']) {
+      assert.equal(parseContractNumber(s), null, s)
+      assert.equal(numberKey(s), null, s)
+    }
+  })
+
+  it('полный номер: у ДР, ДА и ДУ ведущие нули не важны; виды и объекты не склеиваются', () => {
+    assert.equal(fullNumberKey('№ алия-др-26-1'), fullNumberKey('АЛИЯ-ДР-26-001'))
+    assert.equal(fullNumberKey('АЛИЯ-ДР-26-001'), 'АЛИЯ/ДР|2026|1')
+    assert.equal(fullNumberKey('АЛИЯ - ДУ - 26 - 002'), 'АЛИЯ/ДУ|2026|2')
+    const keys = ['ДП', 'ДР', 'ДА', 'ДУ'].map((mark) => fullNumberKey(`АЛИЯ-${mark}-26-001`))
+    assert.equal(new Set(keys).size, 4)
+  })
+
+  it('ручной номер: другой вид — предупреждение; пропуск и повтор считаются по счётчику вида номера', () => {
+    const check = (number, extra = {}) => manualNumberWarnings({ number, object: ALIA, counters, kind: 'sale', ...extra })
+    assert.deepEqual(check('АЛИЯ-ДР-26-003'), [])
+    assert.match(check('АЛИЯ-ДП-26-005').join(), /вид в номере \(ДП — подряд\) не совпадает с видом договора — реализация/)
+    assert.match(check('АЛИЯ-ДР-26-002').join(), /уже выдавался: по счётчику 2026 года выдано 001–002/)
+    assert.match(check('АЛИЯ-ДА-26-003', { kind: 'lease' }).join(), /следующий по счётчику — 001/)
+    // Вид не указан — про вид не спрашиваем.
+    assert.deepEqual(check('АЛИЯ-ДР-26-003', { kind: '' }), [])
+    // Свой прежний номер не переспрашиваем; другой номер не по подряду своим не считается.
+    assert.deepEqual(check('АЛИЯ-ДР-26-002', { ownNumber: 'алия-др-26-2' }), [])
+    assert.equal(check('АЛИЯ-ДР-26-002', { ownNumber: 'П-15/26' }).length, 1)
+    assert.equal(check('АЛИЯ-ДР-26-002', { ownNumber: 'АЛИЯ-ДА-26-002' }).length, 1)
+    // Видов в базе нет (kind не передан): ДР — свой номер человека.
+    assert.deepEqual(manualNumberWarnings({ number: 'АЛИЯ-ДР-26-009', object: ALIA, counters }), [])
+  })
+
+  it('вид есть в базе — по колонке в выборке', () => {
+    assert.equal(contractKindEnabled([{ id: 1 }, { id: 2, contract_kind: null }]), true)
+    assert.equal(contractKindEnabled([{ id: 1, number_source: null }]), false)
+    assert.equal(contractKindEnabled(null), false)
+  })
+})
+
+// Миграция 20270431: номер присваивает база, полный номер не повторяется. Ключ базы сверяет tests/tender/contract-number-auto-db.test.mjs.
 describe('Нумерация договоров: полный номер без повторов', () => {
   it('одинаковы: регистр, пробелы, «№», кавычки, латиница-двойник, «Ё»; номер по схеме — и ведущие нули', () => {
     const same = (a, b) => assert.equal(fullNumberKey(a), fullNumberKey(b), `${a} = ${b}`)
@@ -197,5 +264,36 @@ describe('Импорт договоров: повтор номера', () => {
     assert.deepEqual(res.errors, [])
     assert.deepEqual(res.warnings.map((w) => w.type), ['dup_number'])
     assert.equal('number_source' in res.payload, false)
+  })
+
+  it('«Вид договора»: названия и «Договор …» без учёта регистра и пробелов; пусто — не указан; иное — ошибка строки', () => {
+    const kinds = () => ctx({ kinds: true })
+    for (const [text, value] of [['Подряд', 'podryad'], [' реализация ', 'sale'], ['АРЕНДА', 'lease'], ['У с л у г и', 'service'],
+      ['Договор подряда', 'podryad'], ['договор  реализации', 'sale'], ['ДОГОВОРАРЕНДЫ', 'lease'], ['Договор услуг', 'service'], ['', null], ['  ', null]]) {
+      const res = imp.validateRow({ ...row('НОВЫЙ-2'), contract_kind: text }, kinds())
+      assert.deepEqual(res.errors, [], text)
+      assert.equal(res.payload.contract_kind, value, text)
+    }
+    const bad = imp.validateRow({ ...row('НОВЫЙ-3'), contract_kind: ' Поставка ' }, kinds())
+    assert.deepEqual(bad.errors, [{ key: 'contract_kind', message: 'Вид договора «Поставка» — укажите «Подряд», «Реализация», «Аренда» или «Услуги»' }])
+    assert.equal(bad.payload, null)
+  })
+
+  it('«Вид договора»: колонки в файле нет — вид не указан; миграции нет — колонка не читается и в запись не идёт', () => {
+    assert.equal(imp.validateRow(row('НОВЫЙ-4'), ctx({ kinds: true })).payload.contract_kind, null)
+    const before = imp.validateRow({ ...row('НОВЫЙ-5'), contract_kind: 'Поставка' }, ctx())
+    assert.deepEqual(before.errors, [])
+    assert.equal('contract_kind' in before.payload, false)
+  })
+
+  it('колонка вида — последняя и необязательная; без миграции её нет в шаблоне', () => {
+    assert.equal(imp.TEMPLATE_HEADERS.at(-1), 'Вид договора')
+    assert.deepEqual(imp.importColumns(true).map((c) => c.header), imp.TEMPLATE_HEADERS)
+    assert.deepEqual(imp.importColumns(false).map((c) => c.header), imp.TEMPLATE_HEADERS.slice(0, -1))
+    // Старый файл без колонки: остальные находятся по заголовкам, вид — пуст.
+    const { colIndexByKey, positional } = imp.mapHeaderRow(imp.TEMPLATE_HEADERS.slice(0, -1))
+    assert.equal(positional, false)
+    assert.equal(colIndexByKey.contract_kind, null)
+    assert.equal(imp.mapHeaderRow(['Тип', ...imp.TEMPLATE_HEADERS.slice(1)]).colIndexByKey.contract_kind, imp.TEMPLATE_HEADERS.length - 1)
   })
 })
