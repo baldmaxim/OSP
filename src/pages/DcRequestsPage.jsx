@@ -4228,7 +4228,8 @@ function DcRequestsPage() {
         const reportDocs = (docsByReq.get(req.id) || []).filter(d => d.doc_category === 'check_report')
         const readOnly = !canEditDc || !!req.deleted_at
         return (
-          <div className="modal-overlay" onClick={() => !verdictSaving && setVerdictModal(null)}>
+          // Щелчок мимо не закрывает ни это окно, ни окна ссылки и загрузки файла: введённое пропало бы.
+          <div className="modal-overlay">
             <div className="modal dcr-verdict-modal" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <div>
@@ -4397,7 +4398,7 @@ function DcRequestsPage() {
 
       {/* task 324: модалка редактирования ссылки на общую таблицу с отделами */}
       {showLinkModal && (
-        <div className="modal-overlay" onClick={() => setShowLinkModal(false)}>
+        <div className="modal-overlay">
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-header">
               <h3>{externalLink ? 'Изменить ссылку на общую таблицу' : 'Указать ссылку на общую таблицу'}</h3>
@@ -4432,10 +4433,7 @@ function DcRequestsPage() {
 
       {/* Модалка загрузки документа */}
       {docUpload && (
-        <div
-          className="modal-overlay"
-          onClick={() => !docUploadBusy && setDocUpload(null)}
-        >
+        <div className="modal-overlay">
           <div className="modal dcr-doc-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{docUpload.category === 'final'

@@ -250,7 +250,8 @@ export default function DocCheckFormModal({
     .sort((a, b) => a.localeCompare(b, 'ru'))
 
   return (
-    <div className="modal-overlay" onClick={onClose} {...blockStrayDrop}>
+    // Щелчок мимо окна форму не закрывает: введённое и выбранные файлы пропали бы. Закрывают «×» и «Отмена».
+    <div className="modal-overlay" {...blockStrayDrop}>
       <div className="modal dc-form-modal" role="dialog" aria-modal="true" aria-label={request ? 'Изменить заявку' : 'Новая заявка'} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
