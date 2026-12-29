@@ -6,6 +6,7 @@ import useDiscussion from '../../../components/discussion/useDiscussion'
 import { IconPencil } from '../../../components/icons/ActionIcons'
 import { dcRequestTalk } from '../../../services/dcRequestTalk'
 import { postedChatFiles } from '../../../utils/discussion'
+import '../../../components/requests/requestWindow.css'
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 // Что лежит поверх окна и закрывается по Escape и щелчку мимо раньше него.

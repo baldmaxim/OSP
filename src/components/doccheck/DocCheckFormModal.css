@@ -1,0 +1,165 @@
+/* Форма заявки на проверку ДП/ДС (DocCheckFormModal) и строка списка контрагентов в ней (DocCheckCounterpartyOption).
+   Затемнение, рамка и шапка окна — components/requests/requestWindow.css. */
+
+/* ── Форма ──────────────────────────────────────────────────────────────── */
+.doc-check-page .dc-form-modal { width: min(40rem, calc(100vw - 2rem)); max-width: none; max-height: calc(100vh - 3rem); display: flex; flex-direction: column; }
+.doc-check-page .dc-form { padding: 2rem; overflow-y: auto; }
+.dc-form-row { margin-bottom: 0.875rem; min-width: 0; }
+.dc-form-row > label, .dc-form-label {
+  display: block;
+  margin-bottom: 0.3rem;
+  font-size: var(--ui-hint);
+  font-weight: var(--ui-semibold);
+  color: var(--text-secondary);
+}
+.dc-form-row input[type='text'],
+.dc-form-row input[type='date'],
+.dc-form-row input[type='datetime-local'],
+.dc-form-row textarea {
+  width: 100%;
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--ui-text);
+  font-family: inherit;
+}
+.dc-form-row .fdrop, .dc-form-row .fdrop-trigger { width: 100%; max-width: 100%; }
+/* Объект сотрудника с привязкой к объектам (20270102): один — серым, без выбора; несколько — выбор обязателен. */
+.dc-form-select {
+  width: 100%;
+  min-height: var(--ui-control-h, 2.25rem);
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--ui-text);
+  font-family: inherit;
+}
+.dc-form-select:disabled { background: var(--bg-tertiary); color: var(--text-secondary); cursor: default; opacity: 1; }
+.dc-form-req { color: var(--danger-color); font-weight: var(--ui-semibold); }
+/* Файлы новой заявки создателя: список, «Выбрать файл», перетаскивание. */
+.dc-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px dashed var(--border-color-dark, var(--border-color));
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+}
+.dc-drop.is-over { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
+.dc-drop-file { display: flex; align-items: center; gap: 0.375rem; max-width: 100%; color: var(--text-primary); font-size: var(--ui-th); }
+.dc-drop-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-drop-add { padding: 0; border: 0; background: none; color: var(--ui-link); font: inherit; font-size: var(--ui-text); cursor: pointer; }
+.dc-drop-add:hover { text-decoration: underline; }
+.dc-drop-hint { color: var(--text-tertiary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh, 1rem); }
+.dc-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; }
+.dc-form-error { margin: 0 0 0.5rem; color: var(--danger-color); font-size: var(--ui-th); }
+
+/* Две группы рядом, в каждой три типа столбиком; на телефоне группы одна под другой. */
+.dc-type-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.dc-type-group { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.dc-type-group-name { font-size: var(--ui-hint); color: var(--text-secondary); }
+.dc-type-archived { margin: 0.5rem 0 0; font-size: var(--ui-hint); color: var(--text-secondary); }
+.dc-type-opt {
+  text-align: left;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: var(--ui-th);
+  cursor: pointer;
+}
+.dc-type-opt.is-active {
+  border-color: var(--primary-color);
+  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+  color: var(--text-primary);
+  font-weight: var(--ui-semibold);
+}
+.dc-type-opt small { font-size: var(--ui-hint); font-weight: 400; color: var(--text-secondary); }
+/* Выбрано заключение договора — тем же фиолетовым, что карточка на доске. */
+.dc-type-group.is-conclude .dc-type-opt.is-active {
+  border-color: #8b5cf6;
+  background: color-mix(in srgb, #8b5cf6 14%, transparent);
+}
+/* Обязательная часть без файла (понятийное соглашение договора подряда). */
+.dc-drop.is-required { border-color: color-mix(in srgb, var(--danger-color) 45%, var(--border-color)); }
+
+.dc-labels-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: var(--ui-control-h);
+  padding: 0.25rem 0.375rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+}
+.dc-labels-input:focus-within { border-color: var(--primary-color); }
+.dc-labels-input .dc-chip { overflow: visible; }
+.dc-labels-input input[type='text'] {
+  flex: 1 1 10rem;
+  min-width: 8rem;
+  padding: 0.125rem 0.25rem;
+  border: 0;
+  background: none;
+}
+.dc-labels-input input[type='text']:focus { outline: none; }
+/* Поля администратора в форме заявки: отделены чертой от того, что правят все. */
+.dc-form-admin { margin-bottom: 0.875rem; padding-top: 0.75rem; border-top: 1px solid var(--border-color); }
+.dc-form-admin .dc-form-row { margin-bottom: 0; }
+.dc-form-admin-title { margin: 0 0 0.5rem; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
+.dc-chip-x {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dc-chip-x:hover { color: var(--danger-color); }
+
+.dc-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--border-color);
+}
+
+/* Список контрагентов в форме: название и под ним «№ · ИНН». Список рисуется в document.body — без корня страницы. */
+.dc-cp-option { display: flex; flex-direction: column; min-width: 0; }
+.dc-cp-option-name, .dc-cp-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-cp-option-meta {
+  font-size: var(--ui-hint, 0.75rem);
+  line-height: var(--ui-hint-lh, 1rem);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.fdrop-option.is-current .dc-cp-option-meta { color: inherit; opacity: 0.75; }
+
+@media (max-width: 768px) {
+  /* Два класса формы: в сборке этот файл идёт раньше requestWindow.css, где у окна своё скругление. */
+  .doc-check-page .modal.dc-form-modal { border-radius: 0; }
+  .doc-check-page .dc-form { padding: 1.5rem; }
+}
+
+@media (max-width: 640px) {
+  .dc-form-select { min-height: 2.5rem; font-size: 16px; }
+  .dc-drop-add { min-height: 2.25rem; }
+  .dc-form-grid,
+  .dc-type-groups { grid-template-columns: 1fr; }
+  .dc-type-opt { min-height: 2.5rem; }
+  .dc-form-row input[type='text'],
+  .dc-form-row input[type='date'],
+  .dc-form-row input[type='datetime-local'],
+  .dc-form-row textarea { font-size: 16px; }
+}

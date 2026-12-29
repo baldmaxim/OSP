@@ -114,12 +114,25 @@ describe('Окно заявки: правила без браузера', () => 
     assert.equal(isUnreadMessage(comments[2], 'me', Date.parse('2026-11-11T10:00:00Z')), false, 'на границе — прочитано')
   })
 
-  it('стили окна — у самой страницы: она ленивая, чужой CSS может не загрузиться', () => {
-    const css = fs.readFileSync(path.join(REPO, 'src', 'pages', 'DocCheckRequestsPage.css'), 'utf8')
-    for (const cls of ['.dc-general-talk', '.dc-talk-list', '.dc-talk-msg', '.dc-inline-add', '.dc-chip--mail', '.dc-files', '.dc-assign']) {
-      assert.ok(css.includes(cls), cls)
+  it('стили окна приходят вместе с тем, кто его рисует: страница ленивая, чужой CSS может не загрузиться', () => {
+    const read = (file) => fs.readFileSync(path.join(REPO, 'src', ...file.split('/')), 'utf8')
+    // [файл стилей, кто обязан его подключить, строка импорта, что в нём лежит]
+    const owners = [
+      ['pages/DocCheckRequestsPage.css', ['pages/DocCheckRequestsPage.jsx'], './DocCheckRequestsPage.css',
+        ['.dc-general-talk', '.dc-chip--mail', '.dc-files', '.dc-assign']],
+      ['components/discussion/discussion.css', ['components/discussion/Discussion.jsx'], './discussion.css',
+        ['.dc-talk-list', '.dc-talk-msg', '.dc-inline-add']],
+      ['components/requests/requestWindow.css', ['components/doccheck/DocCheckDetailModal.jsx', 'components/doccheck/DocCheckFormModal.jsx'],
+        '../requests/requestWindow.css', ['.doc-check-page .modal-overlay', '.doc-check-page .modal-close', '.dc-icon-btn']],
+      ['components/doccheck/DocCheckFormModal.css', ['components/doccheck/DocCheckFormModal.jsx'], './DocCheckFormModal.css',
+        ['.dc-form-row', '.dc-drop', '.dc-type-opt']],
+    ]
+    for (const [file, users, spec, classes] of owners) {
+      const css = read(file)
+      for (const cls of classes) assert.ok(css.includes(cls), `${file}: ${cls}`)
+      for (const user of users) assert.ok(read(user).includes(`import '${spec}'`), `${user} подключает ${spec}`)
+      assert.doesNotMatch(css, /\.dc-steps?\b|\.dc-step-/, `${file}: стилей шагов не осталось`)
     }
-    assert.doesNotMatch(css, /\.dc-steps?\b|\.dc-step-/, 'стилей шагов не осталось')
     const used = ['DocCheckDiscussion', 'DocCheckFiles', 'DocCheckDetailModal']
       .map((f) => fs.readFileSync(path.join(REPO, 'src', 'components', 'doccheck', `${f}.jsx`), 'utf8')).join('')
     assert.doesNotMatch(used, /task-checklist|task-comment|task-inline-add/)
@@ -480,7 +493,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
   const setForeignStyles = (page, mode) => page.evaluate((mode) => {
     let touched = 0
     for (const s of [...document.querySelectorAll('style[data-vite-dev-id]')]) {
-      if (/\/(DocCheckRequestsPage|workUi|mobile)\.css$/.test(s.dataset.viteDevId) || !/\.modal\b/.test(s.textContent)) continue
+      if (/\/(DocCheckRequestsPage|DocCheckFormModal|requestWindow|discussion|workUi|mobile)\.css$/.test(s.dataset.viteDevId) || !/\.modal\b/.test(s.textContent)) continue
       touched += 1
       if (mode === 'нет') s.remove()
       if (mode === 'позже страницы') document.head.appendChild(s)

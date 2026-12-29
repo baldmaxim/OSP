@@ -1,0 +1,273 @@
+/* Переписка заявки (Discussion.jsx) — на обоих экранах заявок: «ДП/ДС» и «ДС». Кнопки и плашки, общие с окном, —
+   components/requests/requestWindow.css. */
+
+.dc-tab-count {
+  margin-left: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Поле с кнопкой: новое сообщение. Поле растёт по строкам (высоту ставит компонент). */
+.dc-inline-add { display: flex; align-items: flex-start; gap: 0.5rem; }
+.dc-inline-add textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--ui-control-h);
+  max-height: 12rem;
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  resize: none;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.dc-inline-add textarea:focus { outline: none; border-color: var(--primary-color); }
+.dc-inline-add .btn-primary, .dc-inline-add .btn-secondary { flex: 0 0 auto; white-space: nowrap; }
+
+/* Обсуждение — панель справа на «Общей»: заголовок, переписка со своей прокруткой, поле ввода у нижнего края. Свои сообщения
+   прижаты вправо — переписку видно с одного взгляда. */
+.dc-talk { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.dc-talk-title {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0.5rem 0.875rem;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  font-weight: var(--ui-semibold);
+  color: var(--text-primary);
+}
+.dc-talk-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.625rem; padding: 0.75rem 0.875rem; background: var(--bg-primary); }
+.dc-talk-msg {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  border-top-left-radius: 3px;
+  background: var(--bg-secondary);
+}
+.dc-talk-msg.is-mine {
+  align-self: flex-end;
+  border-color: color-mix(in srgb, var(--primary-color) 25%, transparent);
+  border-top-left-radius: 10px;
+  border-top-right-radius: 3px;
+  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-secondary));
+}
+/* Непрочитанное сообщение коллеги — синей подложкой и полосой слева, пометка «новое»; перед первым — черта. */
+.dc-talk-msg.is-unread {
+  border-color: #93c5fd;
+  box-shadow: inset 3px 0 0 #2563eb;
+  background: #eff6ff;
+}
+[data-theme='dark'] .dc-talk-msg.is-unread {
+  border-color: #3b82f6;
+  box-shadow: inset 3px 0 0 #93c5fd;
+  background: color-mix(in srgb, #2563eb 20%, var(--bg-secondary));
+}
+.dc-talk-new {
+  margin-right: auto;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: var(--ui-hint);
+  line-height: 1.125rem;
+  font-weight: var(--ui-semibold);
+}
+[data-theme='dark'] .dc-talk-new { background: #93c5fd; color: #0b1220; }
+.dc-talk-new-mark {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #1d4ed8;
+  font-size: var(--ui-hint);
+  font-weight: var(--ui-semibold);
+}
+.dc-talk-new-mark::before, .dc-talk-new-mark::after { content: ''; flex: 1; border-top: 1px solid currentColor; opacity: 0.5; }
+[data-theme='dark'] .dc-talk-new-mark { color: #93c5fd; }
+.dc-talk-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.75rem; margin-bottom: 0.1875rem; font-size: var(--ui-th); line-height: var(--ui-th-lh); color: var(--text-primary); }
+.dc-talk-time { flex-shrink: 0; color: var(--text-secondary); font-size: var(--ui-hint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dc-talk-body { margin: 0; font-size: var(--ui-text); line-height: 1.375rem; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Поле ввода — у нижнего края панели, даже когда переписка длинная. */
+.dc-talk-add {
+  flex-shrink: 0;
+  padding: 0.625rem 0.875rem 0.75rem;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+/* Файлы в обсуждении (20270216): в сообщении — строкой на файл (открыть, скачать); у поля ввода — выбранные к отправке, скрепка
+   слева от поля; файл, который несут над перепиской, — пунктирная рамка и подсказка поверх (события — у панели под ней). */
+.dc-talk { position: relative; }
+.dc-talk-title-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1875rem;
+  margin-left: 0.5rem;
+  color: var(--text-secondary);
+  font-size: var(--ui-hint);
+  font-weight: var(--ui-regular);
+  font-variant-numeric: tabular-nums;
+}
+.dc-talk-files { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.375rem 0 0; padding: 0; list-style: none; }
+.dc-talk-file {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  padding: 0.25rem 0.25rem 0.25rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+.dc-talk-file .dc-file-icon { margin-top: 0; }
+.dc-talk-file-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ui-link, var(--primary-color));
+  font: inherit;
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.dc-talk-file-name:hover { text-decoration: underline; }
+.dc-talk-file-size { flex-shrink: 0; color: var(--text-secondary); font-size: var(--ui-hint); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dc-talk-pending { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0 0 0.5rem; padding: 0; list-style: none; }
+.dc-talk-pending-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  max-width: 100%;
+  padding: 0.125rem 0.125rem 0.125rem 0.5rem;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--ui-th);
+}
+.dc-talk-pending-name { min-width: 0; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-talk-pending-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.dc-talk-pending-remove:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
+.dc-talk-attach {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ui-control-h);
+  height: var(--ui-control-h);
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.dc-talk-attach:hover:not(:disabled) { border-color: var(--primary-color); color: var(--primary-color); }
+.dc-talk-attach:disabled { opacity: 0.5; cursor: default; }
+.dc-talk-progress { margin: 0.375rem 0 0; color: var(--text-secondary); font-size: var(--ui-hint); }
+/* Скриншоты (13.11.2026): в сообщении — миниатюры постоянного размера (переписка не прыгает, пока картинки грузятся), нажатие —
+   во весь экран, «скачать» — в углу; у поля ввода — маленькая миниатюра выбранной картинки. */
+.dc-talk-shots { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-top: 0.375rem; }
+.dc-talk-shot { position: relative; width: 13rem; max-width: 100%; height: 8.5rem; }
+.dc-talk-shot-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  cursor: zoom-in;
+}
+.dc-talk-shot-open img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.dc-talk-shot-open:hover, .dc-talk-shot-open:focus-visible { border-color: var(--primary-color); }
+.dc-talk-shot-ph { padding: 0.5rem; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
+.dc-talk-shot-dl {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  color: var(--text-secondary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s;
+}
+.dc-talk-shot:hover .dc-talk-shot-dl, .dc-talk-shot-dl:focus-visible { opacity: 1; }
+.dc-talk-shot-dl:hover { color: var(--primary-color); }
+@media (hover: none) { .dc-talk-shot-dl { opacity: 1; } }
+.dc-talk-pending-item.is-picture { padding-left: 0.1875rem; border-radius: 8px; }
+.dc-talk-pending-thumb { width: 2rem; height: 2rem; border-radius: 4px; object-fit: cover; background: var(--bg-tertiary); }
+/* Переписка — своя область раскладки и отрисовки: строка ввода и новые сообщения не пересчитывают остальное окно. */
+.dc-talk-list, .dc-talk-add { contain: layout paint; }
+.dc-talk-drop {
+  position: absolute;
+  inset: 0.375rem;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border: 2px dashed var(--primary-color);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
+  color: var(--primary-color);
+  font-size: var(--ui-text);
+  font-weight: var(--ui-semibold);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .dc-talk-list { overflow: visible; padding: 0.75rem; }
+  .dc-talk-add { padding: 0.625rem 0.75rem 0.75rem; }
+  /* Палец и поля ввода: цель не меньше 40px, 16px — иначе Safari увеличивает страницу при фокусе. */
+  .dc-inline-add { flex-wrap: wrap; }
+  .dc-inline-add textarea { flex-basis: 100%; font-size: 16px; }
+  .dc-inline-add .btn-primary, .dc-inline-add .btn-secondary { flex: 1 1 100%; height: 40px; }
+  /* Скрепка — рядом с кнопкой «Отправить», под полем. */
+  .dc-talk-attach { width: 2.5rem; height: 40px; order: 2; }
+  .dc-talk-shot { width: 100%; height: 11rem; }
+  .dc-inline-add:has(.dc-talk-attach) .btn-primary { flex: 1 1 0; order: 3; }
+  .dc-talk-pending-remove { width: 2.25rem; height: 2.25rem; }
+  .dc-talk-file .dc-file-btn { width: 2.5rem; height: 2.5rem; }
+}

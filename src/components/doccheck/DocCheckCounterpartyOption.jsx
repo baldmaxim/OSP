@@ -1,7 +1,7 @@
 import { counterpartyOptionMeta } from '../../utils/counterpartyPicker'
 
 // Строка списка контрагентов (renderOption у FilterDropdown): название и под ним номер и ИНН — видно, по чему нашлось.
-// Список рисуется в document.body, поэтому стили — без корня страницы (DocCheckRequestsPage.css, .dc-cp-option).
+// Список рисуется в document.body, поэтому стили — без корня страницы (DocCheckFormModal.css, .dc-cp-option).
 export default function renderCounterpartyOption(option) {
   const meta = counterpartyOptionMeta(option)
   return (

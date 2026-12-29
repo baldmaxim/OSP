@@ -14,7 +14,6 @@ import { counterpartyPickerOptions, isPickableCounterparty } from '../../utils/c
 import { CONCLUDE_DP } from '../../utils/docCheckHelpers'
 import { DP_CREATED_EVENT } from '../../utils/dpRequests'
 import '../../styles/workUi.css'
-import '../../pages/DocCheckRequestsPage.css'
 import './DpRequestCreateButton.css'
 
 // «+ Заявка на заключение ДП» в «Реестре по договорам» (10.11.2026 — плюсиком у вкладок, с 11.11.2026 — среди действий шапки).
@@ -118,7 +117,8 @@ export default function DpRequestCreateButton() {
         Заявка на заключение ДП
       </button>
       {(open || created) && createPortal(
-        // Окно — форма доски: её стили — под корнем страницы доски (doc-check-page). Обёртка без своего бокса: оверлей — fixed.
+        // Окно — форма доски: стили она приносит сама (DocCheckFormModal.css, requestWindow.css), правила окна — под корнем
+        // doc-check-page. Обёртка без своего бокса: оверлей — fixed.
         <div className="ui-work doc-check-page dpr-portal" style={{ display: 'contents' }}>
           {open && (
             <DocCheckFormModal

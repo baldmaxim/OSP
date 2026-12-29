@@ -1,4 +1,4 @@
-/* Доска «Заявок на ДС»: только то, чего нет у доски ДП/ДС (DocCheckRequestsPage.css, классы dc-*). */
+/* Доска «Заявок на ДС»: только то, чего нет у доски ДП/ДС (DocCheckRequestsPage.css и components/requests/requestWindow.css, классы dc-*). */
 
 /* Колонок четыре-пять, а не девять: на широком экране делят всю ширину. */
 @media (min-width: 769px) { .doc-check-page .dcb-board > .dc-column { flex: 1 1 0; min-width: 16rem; max-width: 30rem; } }

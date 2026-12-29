@@ -42,6 +42,7 @@ import {
   shownAssigneeIds,
   shownPsdcResponsible,
 } from '../../utils/docCheckHelpers'
+import '../requests/requestWindow.css'
 import { useRole } from '../../contexts/RoleContext'
 import { Link } from 'react-router-dom'
 import { CONTRACTS_REGISTRY_PATH } from '../../utils/contractsHub'

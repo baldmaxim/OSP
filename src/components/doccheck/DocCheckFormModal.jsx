@@ -27,6 +27,8 @@ import {
   shownAssigneeIds,
   toDateTimeInput,
 } from '../../utils/docCheckHelpers'
+import '../requests/requestWindow.css'
+import './DocCheckFormModal.css'
 
 // Форма заявки на проверку ДП/ДС.
 //
