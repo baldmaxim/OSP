@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { nameMatches, searchWords } from '../../../components/vor-table/vorRows'
 import { qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
+import { withUnit } from './parts'
 
 export const SKIP = 'skip'
 const SKIP_LABEL = 'Не переносить'
@@ -28,11 +29,15 @@ export default function PositionPicker({ options, byId, value, candidates, label
   }, [open, query, options])
   // Пока не искали, вверху — те, между которыми и надо выбрать.
   const offered = !words.length && candidates.length > 0
-  const shown = offered ? candidates.map((id) => byId.get(id)) : found.slice(0, PAGE)
-  const items = [{ id: SKIP }, ...shown]
-  // «Не переносить» по умолчанию не выбрано: Enter на поиске без находок иначе молча отказался бы от строки.
-  const at = moved == null ? (shown.length ? 1 : -1) : Math.min(moved, items.length - 1)
   const picked = byId.get(value)
+  const page = offered ? candidates.map((id) => byId.get(id)) : found.slice(0, PAGE)
+  // Пока не искали, выбранная позиция есть в списке всегда: не попала в показанные — стоит первой.
+  const shown = !words.length && picked && !page.includes(picked) ? [picked, ...page] : page
+  const items = [{ id: SKIP }, ...shown]
+  // Без запроса под выбором — текущее значение, а пока ничего не выбрано — ничего: открытие и Enter значения не меняют.
+  // После набора — первая находка; «Не переносить» так не выбирается, только стрелкой или нажатием.
+  const start = words.length ? (shown.length ? 1 : -1) : items.findIndex((item) => item.id === value)
+  const at = moved == null ? start : Math.min(moved, items.length - 1)
   const text = picked ? titleOf(picked) : value === SKIP ? SKIP_LABEL : ''
 
   const show = (next = '') => {
@@ -41,8 +46,9 @@ export default function PositionPicker({ options, byId, value, candidates, label
     setMoved(null)
   }
   const close = () => setOpen(false)
+  // Повторный выбор того же значения пометку строки («совпало», «похоже, проверьте») не меняет.
   const choose = (id) => {
-    onChange(id)
+    if (id !== value) onChange(id)
     close()
   }
 
@@ -94,7 +100,7 @@ export default function PositionPicker({ options, byId, value, candidates, label
                 {option.id === SKIP ? SKIP_LABEL : (
                   <>
                     <span><b>{option.code}</b> {option.name}</span>
-                    <small>остаток {qty(fromQtyUnits(option.rest))} {option.unit}{option.part && ` · ${option.part}`}</small>
+                    <small>остаток {withUnit(qty(fromQtyUnits(option.rest)), option.unit)}{option.part && ` · ${option.part}`}</small>
                   </>
                 )}
               </li>
@@ -103,7 +109,7 @@ export default function PositionPicker({ options, byId, value, candidates, label
           <p className="ccn-pick-note" role="status">
             {offered && `Подходят несколько: ${candidates.length}. Другую найдите по номеру или названию.`}
             {!offered && !shown.length && 'Нет позиций по запросу'}
-            {!offered && found.length > PAGE && `Показано ${PAGE} из ${found.length} — уточните запрос.`}
+            {!offered && found.length > PAGE && `Показано ${shown.length} из ${found.length} — уточните запрос.`}
           </p>
         </>
       )}

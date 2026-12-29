@@ -10,7 +10,7 @@ import { readKs2File, unitsDiffer } from '../model/ks2File'
 import { money, parseQty, periodLabel, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveKs2Template } from '../model/xlsx'
-import { FilePicker, mainOf, totalsHint, useExport, vatWords, withNow } from './parts'
+import { FilePicker, mainOf, totalsHint, useExport, vatWords, withNow, withUnit } from './parts'
 import PositionPicker, { SKIP } from './PositionPicker'
 
 const moved = (line) => line.pick && line.pick !== SKIP
@@ -116,7 +116,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
                 <li key={line.sourceRow} data-line={line.sourceRow} className={wrong ? 'is-bad' : line.pick === SKIP ? 'is-skip' : undefined}>
                   <span className="ccn-match-name">{line.code && <span className="cab-muted">{line.code} </span>}{line.name}</span>
                   <span className="ccn-match-qty">
-                    <b className="ui-num">{Number.isNaN(value) ? line.value : qty(value)} {line.unit}</b>
+                    <b className="ui-num">{withUnit(Number.isNaN(value) ? line.value : qty(value), line.unit)}</b>
                     {line.rounded && <small title="В файле больше 5 знаков после запятой">округлено</small>}
                   </span>
                   <PositionPicker options={options} byId={byId} value={line.pick} candidates={line.candidates} onChange={(next) => pick(i, next)}
@@ -125,7 +125,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
                     <span className={`cab-chip ${chip}`}>{state}</span>
                     {used.get(line.pick) > 1 && <small>строка файла {line.sourceRow}</small>}
                     {otherUnit(line) && <small>в файле «{line.unit}», в ПДЦ «{position.unit}»</small>}
-                    {position && <small>остаток {qty(fromQtyUnits(position.rest))} {position.unit}</small>}
+                    {position && <small>остаток {withUnit(qty(fromQtyUnits(position.rest)), position.unit)}</small>}
                   </span>
                 </li>
               )

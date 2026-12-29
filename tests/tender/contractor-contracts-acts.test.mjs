@@ -169,6 +169,11 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
   const picker = (page, sourceRow) => line(page, sourceRow).getByRole('combobox')
   const option = (page, sourceRow, id) => line(page, sourceRow).locator(`[role="option"][data-row="${id}"]`)
   const transfer = (page) => button(dialog(page), 'Перенести в акт')
+  // Строка под выбором: её называет поле для диктора.
+  const activeRow = async (page, sourceRow) => {
+    const id = await picker(page, sourceRow).getAttribute('aria-activedescendant')
+    return id && line(page, sourceRow).locator(`[id="${id}"]`).getAttribute('data-row')
+  }
 
   // ── Путь акта ─────────────────────────────────────────────────────────────
 
@@ -459,8 +464,13 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await many.press('Escape')
     assert.equal(await line(page, 2).getByRole('listbox').count(), 0)
     assert.equal(await dialog(page).count(), 1)
-    await many.press('ArrowDown')
-    await many.press('ArrowDown')
+    // Открытие и Enter ничего не выбирают: из подходящих человек выбирает сам.
+    await many.press('Enter')
+    assert.equal(await activeRow(page, 2), null)
+    await many.press('Enter')
+    assert.equal(await line(page, 2).getByRole('listbox').count(), 1)
+    await has(line(page, 2), 'несколько позиций')
+    for (let i = 0; i < 3; i += 1) await many.press('ArrowDown')
     await many.press('Enter')
     assert.match(await many.inputValue(), /^2\.1 Штукатурка стен$/)
     await has(line(page, 2), 'выбрано')
@@ -544,20 +554,114 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  it('выбор позиции: открытие и Enter значения не меняют — у найденной, пропущенной, спорной строки и дальше первых 50', async () => {
+    const many = bigExtra(120)
+    for (const [id, number] of [['bw-a', '1.51'], ['bw-b', '1.52']]) many.psdc['p-big'].rows.push(work(id, number, 'Двойная работа', 'м2', '10', 100, 50, 'bs-0'))
+    const { page, done } = await open('c-big', { extra: many })
+    await newAct(page, 1)
+    await openImport(page, upload('Объёмы.xlsx', workbook([['Наименование', 'Ед. изм.', 'Количество'],
+      ['Работа номер 3', 'м2', 1], ['Работа номер 100', 'м2', 2], ['Работа номер 7', 'м2', 3], ['Двойная работа', 'м2', 4]])))
+    await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+    const rowsOf = (n) => line(page, n).getByRole('option').evaluateAll((list) => list.map((el) => el.dataset.row))
+    // Открыть с клавиатуры и тут же Enter: строка под выбором — текущее значение.
+    const reopen = async (n, expected) => {
+      const search = picker(page, n)
+      const before = await search.inputValue()
+      await search.focus()
+      await search.press('Enter')
+      assert.equal(await activeRow(page, n), expected, `строка ${n}`)
+      await search.press('Enter')
+      assert.equal(await line(page, n).getByRole('listbox').count(), 0, `строка ${n}`)
+      assert.equal(await search.inputValue(), before, `строка ${n}`)
+    }
+    await reopen(2, 'bw-2')
+    await has(line(page, 2), 'совпало')
+    // То же после нажатия мышью.
+    await picker(page, 2).click()
+    await picker(page, 2).press('Enter')
+    assert.match(await picker(page, 2).inputValue(), /^1\.3 Работа номер 3$/)
+    await has(line(page, 2), 'совпало')
+
+    // Дальше первых 50 выбранная стоит первой.
+    await picker(page, 3).click()
+    assert.deepEqual((await rowsOf(3)).slice(0, 3), ['skip', 'bw-99', 'bw-0'])
+    await has(line(page, 3), 'Показано 51 из 122')
+    await picker(page, 3).press('Escape')
+    await reopen(3, 'bw-99')
+    await has(line(page, 3), 'совпало')
+    // После набора под выбором первая находка, без запроса — снова текущее значение.
+    await picker(page, 3).click()
+    await picker(page, 3).fill('номер 5')
+    assert.equal(await activeRow(page, 3), 'bw-4')
+    await picker(page, 3).fill('')
+    assert.equal(await activeRow(page, 3), 'bw-99')
+    await picker(page, 3).press('Escape')
+
+    // «Не переносить» тоже значение: Enter его не меняет на первую позицию.
+    await picker(page, 4).click()
+    await option(page, 4, 'skip').click()
+    await has(line(page, 4), 'не переносится')
+    await reopen(4, 'skip')
+    await has(line(page, 4), 'не переносится')
+
+    // Спорная строка: пока не выбрано, под выбором ничего, Enter список не закрывает.
+    await picker(page, 5).focus()
+    await picker(page, 5).press('Enter')
+    assert.deepEqual(await rowsOf(5), ['skip', 'bw-a', 'bw-b'])
+    assert.equal(await activeRow(page, 5), null)
+    await picker(page, 5).press('Enter')
+    assert.equal(await line(page, 5).getByRole('listbox').count(), 1)
+    await has(line(page, 5), 'несколько позиций')
+    // Выбранная не из подходящих тоже стоит первой.
+    await picker(page, 5).fill('номер 100')
+    await picker(page, 5).press('Enter')
+    await picker(page, 5).press('Enter')
+    assert.deepEqual(await rowsOf(5), ['skip', 'bw-99', 'bw-a', 'bw-b'])
+    assert.equal(await activeRow(page, 5), 'bw-99')
+    await done()
+  })
+
+  it('загрузка КС-2: единица с цифрой не сливается с количеством, длинная пометка не выходит из строки', async () => {
+    const extra = { contracts: [contract('c-units', { psdc_applied_id: 'p-units' })], psdc: { 'p-units': { vat: '22', included: true, rows: [
+      section('u-s', '1', 'Стяжка'),
+      work('u-1', '1.1', 'Стяжка пола', '100 м3', '12', 100, 50, 'u-s'),
+      work('u-2', '1.2', 'Гидроизоляция', 'м2', '10', 100, 50, 'u-s'),
+    ] } } }
+    const { page, done } = await open('c-units', { extra })
+    await newAct(page, 1)
+    await openImport(page, upload('Объёмы.xlsx', workbook([['Наименование', 'Ед. изм.', 'Количество'],
+      ['Стяжка пола', 'м3', 1], ['Гидроизоляция', '100 м3', 1]])))
+    await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+    await has(line(page, 2), 'остаток 12 × 100 м3')
+    await has(line(page, 3), '1 × 100 м3')
+    await has(line(page, 3), 'другая единица, проверьте')
+    await has(line(page, 3), 'остаток 10 м2')
+    await picker(page, 2).click()
+    await has(option(page, 2, 'u-1'), 'остаток 12 × 100 м3')
+    await picker(page, 2).press('Escape')
+    for (const width of [1440, 1280, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      const chips = await dialog(page).locator('.ccn-match > li').evaluateAll((list) => list.flatMap((li) => {
+        const chip = li.querySelector('.cab-chip')
+        const [own, cell, row] = [chip, chip.parentElement, li].map((el) => el.getBoundingClientRect())
+        return own.left >= cell.left - 0.5 && own.right <= cell.right + 0.5 && own.bottom <= row.bottom + 0.5 && chip.scrollWidth <= chip.clientWidth
+          ? [] : [`${chip.textContent}: ${own.right - cell.right} px`]
+      }))
+      assert.deepEqual(chips, [], `${width} px`)
+    }
+    await done()
+  })
+
   it('выбор позиции: Enter на поиске без находок ничего не выбирает, «Не переносить» — только стрелкой или нажатием', async () => {
     const { page, done } = await open('c-twins', { extra: TWINS })
     await newAct(page, 1)
     await openImport(page, upload('Объёмы.xlsx', workbook([['Наименование', 'Количество'], ['Погрузка мусора', 1], ['Монтаж перегородок', 5]])))
     const search = picker(page, 2)
     const skip = option(page, 2, 'skip')
-    // Строка под выбором: её называет поле для диктора.
-    const active = async () => {
-      const id = await search.getAttribute('aria-activedescendant')
-      return id && line(page, 2).locator(`[id="${id}"]`).getAttribute('data-row')
-    }
+    const active = () => activeRow(page, 2)
     await search.focus()
     await search.press('ArrowDown')
-    assert.equal(await active(), 't-1')
+    assert.equal(await active(), null)
     await search.fill('перегород')
     assert.equal(await active(), 't-3')
     await search.fill('такого нет')

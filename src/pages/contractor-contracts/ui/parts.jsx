@@ -44,6 +44,8 @@ export const vatMode = ({ rate, included }) => (included && rate !== 0 ? 'with' 
 // Режим цен словами; при разных режимах — пусто: он назван у части.
 export const vatWords = (mode) => VAT_WORDS[mode] || ''
 // Заголовок денежного столбца: «Общая стоимость с НДС, ₽».
+// Единицу, начинающуюся с цифры («100 м3»), отделяет знак умножения: «1 × 100 м3» не читается как «1 100».
+export const withUnit = (text, unit) => `${text}${/^\d/.test(unit) ? '\u00a0×\u00a0' : ' '}${unit}`
 export const moneyTitle = (name, mode, currency) => `${name}${vatWords(mode) ? ` ${vatWords(mode)}` : ''}${currency ? `, ${currencySymbol(currency)}` : ''}`
 
 // Главная сумма итогов: в режиме цен, при разных режимах — без НДС. Ей же соответствует totals.done.
