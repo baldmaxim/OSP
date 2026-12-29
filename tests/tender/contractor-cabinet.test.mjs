@@ -1151,11 +1151,37 @@ describe('Кабинет подрядчика: расценка на сайте'
   // Расценка с непрочитанными сведениями о компании: плашка с повтором и кнопка подтверждения; анкета № 857 организации в «базе».
   const companyNote = (page) => page.locator('.bid-ws .bid-note', { hasText: 'Сведения о компании не загрузились' })
   const confirmButton = (page) => page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' })
+  const companySection = (page, name) => page.locator('.cab-section', { has: page.getByRole('heading', { name, exact: true }) })
+  const storedForm = (page) => page.evaluate(() => Object.fromEntries(Object.entries(window.__fakeDb.tender_bid_forms
+    .find((f) => f.tender_id === 't-open' && f.counterparty_id === 'cp-alpha').answers).map(([k, v]) => [k, v.value])))
   const confirmBlocked = async (page) => {
     await companyNote(page).getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 30000 })
     // Подсказка кнопки появляется, когда прочитаны цены, анкета и отметка: к этому времени сверка анкеты уже прошла бы.
     await page.locator('.kp-confirm[title="Сведения о компании не загрузились"]').waitFor({ timeout: 30000 })
     assert.equal(await confirmButton(page).isDisabled(), true)
+  }
+  // Подтверждение снято: в строке ВОР — кнопка «Подтвердить».
+  const openStale = async (query) => {
+    const view = await open(query)
+    await view.page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+    await view.page.evaluate(() => { window.__fakeKp['t-open'].reset_at = '2026-10-29T00:00:00Z' })
+    await joinAndRead(view.page)
+    return view
+  }
+  const restoreAndConfirm = async (page) => {
+    await page.evaluate(() => {
+      delete window.__fakeErrors.bid_company_answers
+      if (window.__cardRpc) window.__fakeRpc.contractor_org_card = window.__cardRpc
+    })
+    await companyNote(page).getByRole('button', { name: 'Повторить' }).click()
+    await page.waitForFunction(() => window.__bidCalls.some((c) => c.fn === 'bid_form_save'), null, { timeout: 30000 })
+    assert.deepEqual((await calls(page, 'bid_form_save')).map((c) => c.answers), [{ 'f-sro': 'да, 500 000 ₽', 'f-site': 'alpha.ru' }])
+    await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+    await page.waitForFunction(() => window.__fakeKp['t-open'].reset_at === null, null, { timeout: 30000 })
+    assert.equal((await calls(page, 'bid_kp_confirm')).length, 1)
+    assert.equal(await companyNote(page).count(), 0)
+    const answers = await storedForm(page)
+    assert.deepEqual([answers['f-vat'], answers['f-sro'], answers['f-site']], ['22 %', 'да, 500 000 ₽', 'alpha.ru'])
   }
   const companyErrors = (errors) => errors.filter((m) => !/Сбой чтения|permission denied|Ответы о компании/.test(m))
 
@@ -1170,6 +1196,80 @@ describe('Кабинет подрядчика: расценка на сайте'
       assert.deepEqual(companyErrors(errors), [])
     } finally {
       await close()
+    }
+  })
+
+  it('не прочитались ни карточка, ни ответы о компании: «Повторить» читает оба, и только потом КП подтверждается', async () => {
+    const { page, errors, close } = await openStale('&cardFail=1&answersFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await confirmBlocked(page)
+      assert.deepEqual(await calls(page, 'bid_form_save'), [])
+      await restoreAndConfirm(page)
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('не прочитались только ответы о компании: КП ждёт повтора, а в «Моей компании» нечего вписать поверх непрочитанного', async () => {
+    const { page, errors, close } = await openStale('&answersFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await confirmBlocked(page)
+      assert.deepEqual(await calls(page, 'bid_form_save'), [])
+      await step(page, 'anketa').getByRole('link').click()
+      const block = page.getByRole('region', { name: /Для тендера № 857/ })
+      await block.locator('.cab-org-row').first().waitFor({ timeout: 30000 })
+      assert.deepEqual(await block.locator('dt label').allTextContents(), ['Информация о посещении объекта'], 'только поля этого тендера')
+      const company = companySection(page, 'Для анкеты тендеров')
+      await company.getByRole('button', { name: 'Повторить' }).waitFor()
+      assert.equal(await company.locator('input, textarea, select').count(), 0)
+      await page.getByRole('link', { name: /Вернуться к тендеру № 857/ }).click()
+      await confirmBlocked(page)
+      await restoreAndConfirm(page)
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Моя компания» после сбоя: «Повторить» читает карточку и ответы, поля возвращаются', async () => {
+    const { page, errors, close } = await open('&cardFail=1&answersFail=1&formLinks=1&companyStale=1')
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      await goCompany(page)
+      const card = companySection(page, 'Компания')
+      const company = companySection(page, 'Для анкеты тендеров')
+      await card.getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 30000 })
+      await company.getByRole('button', { name: 'Повторить' }).waitFor()
+      await page.evaluate(() => {
+        delete window.__fakeErrors.bid_company_answers
+        window.__fakeRpc.contractor_org_card = window.__cardRpc
+      })
+      await card.getByRole('button', { name: 'Повторить' }).click()
+      await company.getByLabel('Наличие СРО').waitFor({ timeout: 30000 })
+      await page.locator('.cab-org-linked', { hasText: 'название, ставка НДС' }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Повторить' }).count(), 0)
+      assert.equal(await company.getByLabel('Наличие СРО').inputValue(), 'да, 500 000 ₽')
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Нечего ждать: полей о компании в анкете нет, а функции карточки на старой базе нет вовсе.
+  it('сбой ответов о компании без её полей в анкете и база без функции карточки расценке не мешают', async () => {
+    for (const query of ['&answersFail=1&formDone=1', '&cardFail=missing&formDone=1&formLinks=1']) {
+      const { page, errors, close } = await open(query)
+      try {
+        await joinAndRead(page)
+        await priceAll(page)
+        await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+        await page.waitForFunction(() => window.__fakeKp['t-open']?.confirmed_at, null, { timeout: 30000 })
+        assert.equal(await companyNote(page).count(), 0, query)
+        assert.deepEqual(companyErrors(errors), [], query)
+      } finally {
+        await close()
+      }
     }
   })
 

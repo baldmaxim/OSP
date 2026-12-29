@@ -10,7 +10,7 @@ import {
 import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { mergeConditions } from '../../utils/bidNotes'
-import { effectiveAnswers, sourceOf } from '../../utils/bidFormLinks'
+import { effectiveAnswers, isCompanyField, sourceOf } from '../../utils/bidFormLinks'
 import { kpGaps, kpKeys, kpSkippedText, kpStaleNotes, kpView } from '../../utils/bidKpReady'
 import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
 import { ownDbEnabled } from '../../api/db'
@@ -354,17 +354,21 @@ export default function BidWorkspace({
     return () => { cancelled = true }
   }, [tenderId, previewCounterpartyId])
   // Что видит подрядчик в анкете: ответы тендера, а у полей о компании — «Моя компания». companyCard / companyAnswers === undefined — ещё
-  // читаются: до тех пор ничего не поправляем. companyCard = { loadFailed: true, retry } — карточка не прочиталась, и это не «в карточке
-  // пусто»: поля, связанные с ней, остаются как записаны в анкете тендера — ответы «Моей компании» их не переписывают.
+  // читаются: до тех пор ничего не поправляем. { loadFailed: true, retry } вместо любого из них — не прочиталось, и это не «пусто»: при
+  // непрочитанной карточке поля, связанные с ней, остаются как записаны в анкете тендера — ответы «Моей компании» их не переписывают.
   const cardFailed = !!companyCard?.loadFailed
+  const answersFailed = !!companyAnswers?.loadFailed
   const card = cardFailed ? null : companyCard
+  const orgAnswers = answersFailed ? null : companyAnswers
   const companyReady = companyCard !== undefined && companyAnswers !== undefined
   const effective = useMemo(
     () => effectiveAnswers(cardFailed ? formFields?.filter((f) => !sourceOf(f)) : formFields, answers,
-      companyReady ? card : null, companyReady ? companyAnswers : null),
-    [formFields, answers, card, cardFailed, companyAnswers, companyReady])
-  // Подтверждать КП по непрочитанным сведениям нельзя. Нет в анкете полей карточки — её сбой расценке не помеха.
-  const cardUnknown = canEdit && cardFailed && !!formFields?.some(sourceOf)
+      companyReady ? card : null, companyReady ? orgAnswers : null),
+    [formFields, answers, card, cardFailed, orgAnswers, companyReady])
+  // Подтверждать КП по непрочитанным сведениям нельзя. Нет в анкете полей карточки (о компании) — сбой карточки (ответов) расценке не помеха.
+  const companyUnknown = canEdit
+    && !!((cardFailed && formFields?.some(sourceOf)) || (answersFailed && formFields?.some(isCompanyField)))
+  const retryCompany = (cardFailed ? companyCard : companyAnswers)?.retry
   const shownAnswers = effective.answers
   const vat = useMemo(() => vatFromAnswers(formFields, shownAnswers), [formFields, shownAnswers])
   // Подписи цен: ставка из анкеты; пока анкета не загружена — без приставки; не указана — ссылка в «Мою компанию».
@@ -920,7 +924,7 @@ export default function BidWorkspace({
             : formLoadError ? 'Анкета не загрузилась — обновите страницу'
               : ratesState !== 'ok' || formFields === null || !companyReady || kpState === null ? 'Загружаем ваши цены и анкету…'
                 : !okFiles.length ? 'Нет разобранных ведомостей ВОР' : ''
-  const waitHint = readHint || (cardUnknown ? 'Сведения о компании не загрузились' : '')
+  const waitHint = readHint || (companyUnknown ? 'Сведения о компании не загрузились' : '')
   const full = !waitHint && gaps.ready
   // Отметка действует, а у позиций нет цены (состав расценки вырос) — тоже «подтвердите снова».
   const incomplete = !readHint && gaps.unpriced > 0
@@ -1069,9 +1073,9 @@ export default function BidWorkspace({
       {vorError && <div className="bid-note is-warn" role="alert">{vorError}</div>}
       {formSyncError && <div className="bid-note is-warn" role="alert">{formSyncError}</div>}
       {formLoadError && <div className="bid-note is-warn">Анкета не загрузилась: {formLoadError}</div>}
-      {cardUnknown && (
+      {companyUnknown && (
         <div className="bid-note is-warn" role="alert">
-          Сведения о компании не загрузились. <button type="button" className="bid-link" onClick={companyCard.retry}>Повторить</button>
+          Сведения о компании не загрузились. <button type="button" className="bid-link" onClick={retryCompany}>Повторить</button>
         </div>
       )}
       {kpState?.failed && (

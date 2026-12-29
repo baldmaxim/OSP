@@ -237,10 +237,6 @@ function ContractorCabinetPage() {
   const [orgCard, setOrgCard] = useState(undefined)
   const [orgCardError, setOrgCardError] = useState('')
   const [orgCardTry, setOrgCardTry] = useState(0)
-  // Расценке — карточка или отметка сбоя с повтором: «не прочиталась» — не то же, что «в карточке пусто» (BidWorkspace).
-  const bidCard = useMemo(
-    () => (orgCardError ? { loadFailed: true, retry: () => setOrgCardTry((n) => n + 1) } : orgCard),
-    [orgCard, orgCardError])
 
   useEffect(() => {
     if (!previewActive || !cpId) { setPreviewAccount(null); setPreviewAccountError(''); return undefined }
@@ -282,16 +278,33 @@ function ContractorCabinetPage() {
   }, [cpId, previewActive, previewAccount, orgCardTry])
 
   // Ответы организации на поля анкеты о компании (миграция 20270115): общие для «Моей компании» и анкеты каждого тендера.
-  // undefined — читаются; null — таблицы ещё нет (анкета — каждый тендер отдельно, как раньше); иначе { id поля: { label, value } }.
+  // undefined — читаются (или не прочитались — companyAnswersFailed); null — таблицы ещё нет (анкета — каждый тендер отдельно, как раньше);
+  // иначе { id поля: { label, value } }.
   const [companyAnswers, setCompanyAnswers] = useState(undefined)
+  const [companyAnswersFailed, setCompanyAnswersFailed] = useState(false)
+  const [companyAnswersTry, setCompanyAnswersTry] = useState(0)
   useEffect(() => {
     let cancelled = false
     setCompanyAnswers(undefined)
+    setCompanyAnswersFailed(false)
     loadCompanyAnswers(cpId)
       .then((row) => { if (!cancelled) setCompanyAnswers(row ? (row.answers || {}) : null) })
-      .catch((e) => { console.error('Ответы о компании:', e); if (!cancelled) setCompanyAnswers(null) })
+      .catch((e) => { console.error('Ответы о компании:', e); if (!cancelled) setCompanyAnswersFailed(true) })
     return () => { cancelled = true }
-  }, [cpId])
+  }, [cpId, companyAnswersTry])
+
+  // «Повторить» читает заново всё, что не прочиталось: при обрыве связи обычно не читаются оба.
+  const retryCompany = useCallback(() => {
+    if (orgCardError) setOrgCardTry((n) => n + 1)
+    if (companyAnswersFailed) setCompanyAnswersTry((n) => n + 1)
+  }, [orgCardError, companyAnswersFailed])
+  // Расценке — сведения или отметка сбоя с повтором: «не прочиталось» — не то же, что «пусто» (BidWorkspace).
+  const bidCard = useMemo(
+    () => (orgCardError ? { loadFailed: true, retry: retryCompany } : orgCard),
+    [orgCard, orgCardError, retryCompany])
+  const bidAnswers = useMemo(
+    () => (companyAnswersFailed ? { loadFailed: true, retry: retryCompany } : companyAnswers),
+    [companyAnswers, companyAnswersFailed, retryCompany])
 
   // Тендеры кабинета: открытые + свои (миграция 20261102), без неё — только приглашения.
   const loadTenderList = useCallback(async () => {
@@ -463,6 +476,7 @@ function ContractorCabinetPage() {
         <Suspense fallback={<div className="cab-state">Загрузка…</div>}>
           <ContractorCompanyTab card={orgCard} error={orgCardError} preview={previewActive}
             companyAnswers={companyAnswers} onCompanyAnswers={setCompanyAnswers}
+            answersFailed={companyAnswersFailed} onRetry={retryCompany}
             fromTender={fromTender} previewCounterpartyId={previewActive ? cpId : null} />
         </Suspense>
       ) : activeTenderId ? (
@@ -480,7 +494,7 @@ function ContractorCabinetPage() {
               previewAccountId={previewActive ? effectiveAccountId : null}
               tenderNumbers={tenderNumbers}
               companyCard={bidCard}
-              companyAnswers={companyAnswers}
+              companyAnswers={bidAnswers}
               onCompanyAnswers={setCompanyAnswers}
               backTo={activeTender.isOpen === false ? '/contractor?list=done' : '/contractor'}
               onTenderChange={handleTenderChange}
