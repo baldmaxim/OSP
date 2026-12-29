@@ -1844,7 +1844,8 @@ if (params.get('docCheck') === '1') {
   const chatMigration = () => !(window.__fakeMissingColumns?.doc_check_requests || []).includes('psdc_responsible_id')
   const HISTORY_FIELDS = ['object_id', 'counterparty_id', 'doc_type', 'doc_number', 'doc_date', 'notes', 'assignee_ids', 'manual_assignees',
     'email_link', 'due_date', 'priority', 'color', 'labels', 'created_at', 'created_by_name', 'psdc_responsible_id']
-  const PART = (c) => (c === 'doc_check_concept_agreement' ? 'Понятийное соглашение' : c === 'doc_check_chat' ? 'Обсуждение' : 'Загружаемые документы')
+  const PART = (c) => (c === 'doc_check_concept_agreement' ? 'Понятийное соглашение' : c === 'doc_check_chat' ? 'Обсуждение'
+    : c === 'doc_check_chat_moved' ? 'Из обсуждения' : 'Загружаемые документы')
   let historySeq = 0
   const history = (requestId, event_type, field_name, old_value, new_value, description) => {
     fdb.doc_check_request_audit_log.push({ id: `h-${++historySeq}`, request_id: requestId, event_type, field_name: field_name ?? null,

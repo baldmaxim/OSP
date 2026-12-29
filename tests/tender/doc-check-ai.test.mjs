@@ -111,7 +111,7 @@ describe('«ИИ-анализ» в карточке заявки: браузер
       const { page, errors, close } = await openPage(`&docCheckAi=1&asRole=${role}`)
       try {
         const modal = await openCard(page, 'dcr-2')
-        await modal.locator('.dc-file').first().waitFor()
+        await modal.locator('.dcr-doc-chip').first().waitFor()
         await settle(page)
         assert.equal(await openButton(page).count(), 0, role)
         assert.equal((await calls(page)).length, 0, role)

@@ -57,7 +57,7 @@ describe('Экспорт файла заявки в Signal в браузере',
     await page.locator(`.dc-column .dc-card[data-id="${id}"]`).first().click()
     const modal = page.locator('.dc-detail-modal')
     await modal.waitFor()
-    await modal.locator('.dc-file').first().waitFor()
+    await modal.locator('.dcr-doc-chip').first().waitFor()
     return modal
   }
   const icons = (modal) => modal.locator('button[title="Экспортировать в Signal"]')
@@ -106,11 +106,11 @@ describe('Экспорт файла заявки в Signal в браузере',
     try {
       const modal = await openCard(page, 'dcr-2')
       await icons(modal).first().waitFor()
-      const files = await modal.locator('.dc-file').count()
+      const files = await modal.locator('.dcr-doc-chip').count()
       assert.equal(await icons(modal).count(), files)
       assert.equal(await iconFor(modal, DP_FILE).count(), 1)
-      assert.equal(await modal.locator('.dc-files-part[data-part="files"] button[title="Экспортировать в Signal"]').count(), 1)
-      assert.equal(await modal.locator('.dc-files-part[data-part="concept"] button[title="Экспортировать в Signal"]').count(), 1, 'и у понятийного соглашения')
+      assert.equal(await modal.locator('.rq-part[data-section="files"] button[title="Экспортировать в Signal"]').count(), 1)
+      assert.equal(await modal.locator('.rq-part[data-section="concept"] button[title="Экспортировать в Signal"]').count(), 1, 'и у понятийного соглашения')
       await modal.getByRole('tab', { name: /^История/ }).click()
       await modal.getByRole('tab', { name: /^Общая/ }).click()
       await icons(modal).first().waitFor()

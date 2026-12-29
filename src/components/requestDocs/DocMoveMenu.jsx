@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-// «Перенести в…» у файла в окне заявки на ДС: кнопка и меню разделов — для сенсорного экрана и клавиатуры (мышью строку перетаскивают).
+// «Перенести в…» у файла в окне заявки (RequestDocs): кнопка и меню разделов — для сенсорного экрана и клавиатуры (мышью строку перетаскивают).
 // Меню — в <body> (окно прокручивается и обрезало бы его), вид — как у меню «.md» (.doc-md-menu: по нему окно заявки узнаёт, что Escape —
 // не ему). Закрывается щелчком мимо, Escape и прокруткой.
-export default function DcDocMove({ name, targets, onMove }) {
+export default function DocMoveMenu({ name, targets, onMove }) {
   const button = useRef(null)
   const menu = useRef(null)
   const [pos, setPos] = useState(null)
@@ -48,7 +48,7 @@ export default function DcDocMove({ name, targets, onMove }) {
   return (
     <>
       <button
-        ref={button} type="button" className={`dcb-doc-move${open ? ' is-open' : ''}`} title="Перенести в другой раздел"
+        ref={button} type="button" className={`rq-doc-move${open ? ' is-open' : ''}`} title="Перенести в другой раздел"
         aria-label={`Перенести в другой раздел: ${name}`} aria-haspopup="menu" aria-expanded={open}
         onClick={() => setPos(open ? null : { top: 0, left: 0 })}
       >⇅</button>

@@ -260,6 +260,7 @@ export default function DocCheckDetailModal({
     ? [{ value: '', label: 'Не назначен' }, ...psdcStaffOptions(employees)] : []), [canPsdc, employees])
   // Файлы, отправленные в переписке, — третьей частью «Документов»; число изменилось — список файлов перечитывается.
   const postedIds = useMemo(() => postedChatFileIds(comments), [comments])
+  const [fileCount, setFileCount] = useState(null)
 
   const tabs = [
     { key: 'general', label: 'Общая' },
@@ -323,7 +324,7 @@ export default function DocCheckDetailModal({
                     </Box>
                   )}
 
-                  <Box title="Документы" className="dc-docs">
+                  <Box title="Документы" className="dc-docs" aside={fileCount}>
                     <dl className="dc-kv">
                       <Row label="Объект">{request.objects?.name || '—'}</Row>
                       <Row label="Контрагент">{counterpartyName}</Row>
@@ -366,6 +367,8 @@ export default function DocCheckDetailModal({
                       note={authorFiles ? 'Пока заявка в «Новых заявках», файлы можно добавить и удалить. Потом их меняет отдел.' : null}
                       onChange={markFilesChanged}
                       postedChatIds={postedIds}
+                      talkReady={hasChatFields && cardState === 'ready'}
+                      onCount={setFileCount}
                       canViewContracts={canSeeRegistry}
                       signalUpload={signalUpload}
                       contractIdLabel={registryDoc && registryDoc.id === signalUpload?.contract?.id ? docIdText(registryDoc, registryDoc.root_display_id) : null}

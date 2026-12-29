@@ -174,11 +174,11 @@ describe('Окно заявки 12.11 в браузере', { skip: !launch && '
       assert.deepEqual(await historyOf(page, 'dcr-4'), [['file_attached', 'file', 'Обсуждение: Протокол разногласий.pdf']])
       assert.equal(await pageAuditWrites(page), 0, 'историю пишет база, не страница')
 
-      // В «Документах» — частью «Из обсуждения»: только открыть и скачать.
-      const part = modal.locator('.dc-files-part[data-part="chat"]')
+      // В «Документах» — частью «Из обсуждения»: открыть, скачать и перенести; переименовать и удалить нельзя.
+      const part = modal.locator('.rq-part[data-section="chat"]')
       await part.getByText('Протокол разногласий.pdf').waitFor()
-      assert.equal(await part.locator('.dc-files-add, .dc-file-del, input[type="file"]').count(), 0)
-      await part.locator('.dc-file-name').click()
+      assert.equal(await part.locator('.dcr-doc-add, .dcr-doc-chip-del, input[type="file"]').count(), 0)
+      await part.locator('.dcr-doc-chip-main').click()
       const preview = page.locator('.s3-doc-preview')
       await preview.waitFor()
       assert.equal(await preview.getByRole('button', { name: /Переименовать/ }).count(), 0, 'файл из переписки не переименовать')
@@ -390,9 +390,11 @@ describe('Окно заявки 12.11 в браузере', { skip: !launch && '
     const { page, errors, close } = await openPage()
     try {
       const modal = await openCard(page, 'dcr-4')
-      await modal.locator('.dc-files-empty').first().waitFor()
-      await modal.getByLabel('Загрузить: Загружаемые документы').setInputFiles(PDF('ДП СУ2-004.pdf'))
-      await modal.locator('.dc-files-part[data-part="files"]').getByText('ДП СУ2-004.pdf').waitFor()
+      await modal.locator('.rq-part-empty').first().waitFor()
+      const chooser = page.waitForEvent('filechooser')
+      await modal.getByRole('button', { name: 'Добавить файл: Загружаемые документы' }).click()
+      await (await chooser).setFiles(PDF('ДП СУ2-004.pdf'))
+      await modal.locator('.rq-part[data-section="files"]').getByText('ДП СУ2-004.pdf').waitFor()
       await modal.getByRole('button', { name: 'Удалить ДП СУ2-004.pdf' }).click()
       await page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.file_name === 'ДП СУ2-004.pdf'))
       await modal.locator('.dc-status-picker .fdrop-trigger').click()

@@ -118,14 +118,14 @@ describe('Заявки на проверку ДП/ДС: создание рук�
     const { page, errors, close } = await open(`${CREATOR}&scope=obj-1,obj-2`)
     try {
       const modal = page.locator('.dc-detail-modal')
-      const part = (key) => modal.locator(`.dc-files-part[data-part="${key}"]`)
+      const part = (key) => modal.locator(`.rq-part[data-section="${key}"]`)
       const author = (id, user) => page.evaluate(([key, who]) => {
         window.__fakeDb.doc_check_requests.find((r) => r.id === key).created_by = who
       }, [id, user])
       const openCard = async (id) => {
         await page.locator(`.dc-column .dc-card[data-id="${id}"]`).first().click()
         await modal.waitFor()
-        await part('files').locator('.dc-files-empty, .dc-file').first().waitFor()
+        await part('files').locator('.rq-part-empty, .dcr-doc-chip').first().waitFor()
       }
       const closeCard = async () => {
         await modal.locator('.modal-close').click()
@@ -136,22 +136,22 @@ describe('Заявки на проверку ДП/ДС: создание рук�
       await author('dcr-1', 'user-9')
       await openCard('dcr-1')
       await page.waitForTimeout(200)
-      assert.equal(await modal.locator('.dc-files-add').count(), 0)
+      assert.equal(await modal.locator('.dcr-doc-add').count(), 0)
       assert.equal(await modal.locator('.dc-files-note').count(), 0)
       await closeCard()
 
       // Своя — «+ Загрузить» в обеих частях; выбор файла — кнопкой, как на сайте.
       await author('dcr-1', 'boss-1')
       await openCard('dcr-1')
-      await modal.locator('.dc-files-add').first().waitFor()
-      assert.equal(await modal.locator('.dc-files-add').count(), 2)
+      await modal.locator('.dcr-doc-add').first().waitFor()
+      assert.equal(await modal.locator('.dcr-doc-add').count(), 2)
       assert.match(await modal.locator('.dc-files-note').innerText(), /пока заявка в «Новых заявках»/i)
       const chooser = page.waitForEvent('filechooser')
-      await part('files').locator('.dc-files-add').click()
+      await part('files').locator('.dcr-doc-add').click()
       await (await chooser).setFiles([FILE, { ...FILE, name: 'Приложение 1.pdf' }])
       await part('files').getByText('Приложение 1.pdf').waitFor()
       const concept = page.waitForEvent('filechooser')
-      await part('concept').locator('.dc-files-add').click()
+      await part('concept').locator('.dcr-doc-add').click()
       await (await concept).setFiles({ ...FILE, name: 'Понятийное соглашение.pdf' })
       await part('concept').getByText('Понятийное соглашение.pdf').waitFor()
       const filesOf = () => page.evaluate(() => window.__fakeDb.s3_documents.filter((d) => d.owner_id === 'dcr-1')
@@ -169,8 +169,8 @@ describe('Заявки на проверку ДП/ДС: создание рук�
       await author('dcr-2', 'boss-1')
       await openCard('dcr-2')
       await page.waitForTimeout(200)
-      assert.equal(await modal.locator('.dc-files-add').count(), 0)
-      assert.equal(await modal.locator('.dc-file-del').count(), 0)
+      assert.equal(await modal.locator('.dcr-doc-add').count(), 0)
+      assert.equal(await modal.locator('.dcr-doc-chip-del').count(), 0)
       await closeCard()
       assert.deepEqual(errors, [])
     } finally { await close() }

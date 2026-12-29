@@ -6,7 +6,7 @@ import { fmtDocDateTime } from '../../utils/docCheckHelpers'
 const NO_BUSY = new Set()
 const mdNote = (item) => (item ? [mdAuthor(item), fmtDocDateTime(item.uploadedAt)].filter(Boolean).join(' · ') : null)
 
-// «.md» файлов одной заявки — общее для окон ДП/ДС (DocCheckFiles) и заявки на ДС (DcWindowDocs): список, загрузка, замена, удаление,
+// «.md» файлов одной заявки — общее для окон ДП/ДС и заявки на ДС (RequestDocs): список, загрузка, замена, удаление,
 // скачивание. map — ID файла → .md; null — список не прочитан (сервер без функции, сбой): кнопок «.md» нет, остальное работает.
 export function useRequestFilesMd(requestId) {
   const [map, setMap] = useState(null)

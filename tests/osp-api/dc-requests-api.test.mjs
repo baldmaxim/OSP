@@ -223,6 +223,7 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
   const client = () => ({
     from(table) {
       const filters = []
+      const has = []
       let op = 'select'
       let values
       let one = false
@@ -230,7 +231,7 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
       const run = () => {
         const rows = (tables[table] ||= [])
         if (op === 'insert') { rows.push({ ...values }); return { data: one ? rows.at(-1) : [rows.at(-1)], error: null } }
-        const hit = rows.filter((r) => filters.every(([k, v]) => r[k] === v))
+        const hit = rows.filter((r) => filters.every(([k, v]) => r[k] === v) && has.every(([k, id]) => r[k].some((x) => x.id === id)))
         if (op === 'update') hit.forEach((r) => Object.assign(r, values))
         if (op === 'delete') tables[table] = rows.filter((r) => !hit.includes(r))
         const data = range ? hit.slice(range[0], range[1] + 1) : hit
@@ -239,6 +240,8 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
       const q = {
         select: () => q, order: () => q,
         eq: (k, v) => { filters.push([k, v]); return q },
+        contains: (k, v) => { has.push([k, JSON.parse(v)[0].id]); return q },
+        limit: () => q,
         range: (a, b) => { range = [a, b]; return q },
         insert: (v) => { op = 'insert'; values = v; return q },
         update: (v) => { op = 'update'; values = v; return q },
@@ -280,6 +283,7 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
     logged.length = 0
     tables = {
       dc_requests: [{ id: REQ }],
+      dc_request_comments: [],
       tenders: [{ id: TENDER }],
       s3_documents: [
         doc('019b5000-0000-7000-8000-0000000000a1', 'dc_request', REQ, 'dc-requests', { notes: 'Письмо' }),
@@ -380,6 +384,13 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
     tables.s3_documents[0].content_etag = '"другой"'
     assert.equal((await post({ action: 'download', s3_key: tables.s3_documents[0].s3_key })).statusCode, 200, 'документ заявки — как раньше')
     assert.deepEqual(sent, [])
+    // Отправленный файл перенесли в раздел «Документов» (20270428): сверка остаётся.
+    const moved = tables.s3_documents.find((x) => x.id === d.id)
+    moved.doc_category = 'final'
+    tables.dc_request_comments = [{ id: 'm1', request_id: REQ, attachments: [{ id: d.id }] }]
+    assert.equal((await post({ action: 'download', s3_key: d.s3_key })).statusCode, 409)
+    moved.content_etag = '"e"'
+    assert.equal((await post({ action: 'download', s3_key: d.s3_key })).statusCode, 200)
   })
 
   it('файл другого владельца и файл не из каталога заявки: ни скачать, ни изменить, ни удалить', async () => {

@@ -2564,12 +2564,14 @@ components:
         Категория файла на портале (`s3_documents.doc_category`). Словарь открытый.
 
         У файлов заявки: `doc_check_concept_agreement` — «Понятийное соглашение», `doc_check_chat` — вложение опубликованного сообщения,
-        `general` — «Загружаемые документы». У файлов записи реестра: `general` — документы договора, `concept_agreement` — понятийное
+        `doc_check_chat_moved` — файл раздела, перенесённый на портале в «Из обсуждения» (в сообщениях его нет), `general` — «Загружаемые
+        документы». Файл сообщения, перенесённый в раздел, получает категорию раздела и остаётся в `fileIds` сообщения. У файлов записи реестра: `general` — документы договора, `concept_agreement` — понятийное
         соглашение (файлов может быть несколько), `negotiation_template` — шаблон договора из вкладки согласования.
       x-dictionary:
         - { value: general, title: "Загружаемые документы заявки; документы записи реестра", owners: [doc_check_request, contract] }
         - { value: doc_check_concept_agreement, title: "Понятийное соглашение заявки", owners: [doc_check_request] }
         - { value: doc_check_chat, title: "Вложение опубликованного сообщения обсуждения", owners: [doc_check_request] }
+        - { value: doc_check_chat_moved, title: "Файл заявки, перенесённый в «Из обсуждения»", owners: [doc_check_request] }
         - { value: concept_agreement, title: "Понятийное соглашение записи реестра", owners: [contract] }
         - { value: negotiation_template, title: "Шаблон договора записи реестра", owners: [contract] }
     HistoryEvent:
