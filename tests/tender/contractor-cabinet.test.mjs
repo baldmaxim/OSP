@@ -1726,6 +1726,27 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  // Переменные меню (--sb-*) были объявлены только на самом меню: полоса телефона оставалась прозрачной.
+  it('телефон: полоса меню — в цветах меню, в обеих темах', async () => {
+    for (const theme of ['light', 'dark']) {
+      const init = theme === 'dark' ? () => localStorage.setItem('theme', 'dark') : null
+      const { page, errors, close } = await open('', { width: 390, height: 844 }, { init, touch: true })
+      try {
+        await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+        const paint = (selector, side) => page.locator(selector).evaluate((el, edge) => {
+          const s = getComputedStyle(el)
+          return { bg: s.backgroundColor, color: s.color, line: `${s[`border${edge}Width`]} ${s[`border${edge}Color`]}` }
+        }, side)
+        const menu = await paint('aside.sidebar', 'Right')
+        assert.notEqual(menu.bg, 'rgba(0, 0, 0, 0)', theme)
+        assert.deepEqual(await paint('.mobile-topbar', 'Bottom'), menu, theme)
+        assert.deepEqual(errors, [])
+      } finally {
+        await close()
+      }
+    }
+  })
+
   it('«Цены из файла» (просьба пользователя 25.11.2026): несколько файлов сразу; своя цена остаётся, пока не выбрали «Заменить все мои цены»; потом — вернуть все прежние, заменить всё, отменить загрузку', async () => {
     const { page, errors, close } = await open()
     try {
