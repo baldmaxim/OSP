@@ -109,16 +109,21 @@ const assertSentOnce = async (v, id, texts) => {
 
 const WAIT = 'Файлы можно добавить после отправки сообщения.'
 const switchUser = (v, id) => v.page.evaluate((to) => { window.__testRole.user = to ? { id: to } : null }, id)
-// Задержать загрузку файла: запись о нём ждёт release(). window.__uploads — сколько загрузок начато.
-const holdUpload = (v) => v.page.evaluate(() => {
+// Задержать загрузку файла: запись о нём ждёт release(), с error — отказывает. window.__uploads — сколько загрузок начато.
+const holdUpload = (v, { error = null } = {}) => v.page.evaluate((err) => {
   window.__uploads = 0
   const gate = new Promise((resolve) => { window.__release = resolve })
   window.__fakeHold = (q) => {
     if (q.table !== 's3_documents' || q.op !== 'insert') return {}
     window.__uploads += 1
-    return { wait: gate }
+    return { wait: gate, ...(err ? { error: err } : {}) }
   }
-})
+}, error)
+// Проверить, кто вошёл, не удаётся (нет связи) — и снова удаётся.
+const sessionFails = (v, on) => v.page.evaluate((fails) => {
+  window.__fakeSessionError = fails ? { name: 'AuthRetryableFetchError', message: 'Failed to fetch' } : null
+}, on)
+const OFFLINE = (kept) => `Не удалось отправить сообщение: нет связи с сервером. ${kept} — отправьте ещё раз.`
 // Дождаться, пока всё начатое после release() отработает.
 const settled = async (v) => {
   await v.page.waitForFunction(() => window.__supabaseStats.active === 0)
@@ -635,6 +640,55 @@ for (const strict of [false, true]) {
         await back(v)
         await open(v, 'dcr-4')
         await assertDraft(v, 'Первое', [])
+      })
+    })
+
+    for (const [moment, files, kept] of [['только текст', [], 'Текст сохранён'], ['перед загрузкой файла', ['Акт.pdf'], 'Текст и файлы сохранены'],
+      ['после загрузки, перед сообщением', ['Акт.pdf'], 'Текст и файлы сохранены']]) {
+      it(`проверить вошедшего не удалось (${moment}): одно сообщение о связи, всё в поле, повтор шлёт один раз`, async () => {
+        await sending(DP, async (v) => {
+          const uploaded = moment === 'после загрузки, перед сообщением'
+          await open(v, 'dcr-4')
+          if (files.length) await attach(v, ...files)
+          await field(v).fill('Первое')
+          if (uploaded) await holdUpload(v)
+          else await sessionFails(v, true)
+          await field(v).press('Enter')
+          if (uploaded) {
+            await v.page.waitForFunction(() => window.__uploads === 1)
+            await sessionFails(v, true)
+            await v.page.evaluate(() => window.__release())
+          }
+          await assertIdle(v)
+          await settled(v)
+          assert.deepEqual(v.dialogs, [OFFLINE(kept)])
+          await assertDraft(v, 'Первое', files)
+          assert.deepEqual(await stored(v, 'dcr-4'), [])
+          assert.deepEqual(await chatFiles(v, 'dcr-4'), [])
+          await sessionFails(v, false)
+          await sendButton(v).click()
+          await assertSentOnce(v, 'dcr-4', ['Первое'])
+          await assertDraft(v, '', [])
+          assert.deepEqual(await chatFiles(v, 'dcr-4'), files)
+          assert.equal(v.dialogs.length, 1)
+        })
+      })
+    }
+
+    it('не удалось ни загрузить файл, ни проверить вошедшего: то же сообщение о связи, без имени файла', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await holdUpload(v, { error: { message: 'Failed to fetch' } })
+        await field(v).press('Enter')
+        await v.page.waitForFunction(() => window.__uploads === 1)
+        await sessionFails(v, true)
+        await v.page.evaluate(() => window.__release())
+        await assertIdle(v)
+        await settled(v)
+        assert.deepEqual(v.dialogs, [OFFLINE('Файлы сохранены')])
+        await assertDraft(v, '', ['Акт.pdf'])
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
       })
     })
 

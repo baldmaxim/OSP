@@ -52,9 +52,13 @@ export const onDraftSent = (key, fn) => watch(sentWatchers, key, fn)
 // fn({ service, userId, files, open }) — ушло сообщение какой-то заявки; open — её окно сейчас открыто.
 export const onAnyDraftSent = (fn) => watch(sentWatchers, ANY, fn)
 
-// Вошедший — всё ещё автор черновика? Выход собственным входом страницу не перезагружает, а автора сообщения и файла база берёт
-// из сессии. Проверить не удалось — считаем, что нет.
-const stillSignedIn = (userId) => auth.getSession().then(({ data }) => !!userId && data?.session?.user?.id === userId, () => false)
+// Кто сейчас вошёл по отношению к автору черновика: 'author' — он; 'other' — другой или никто; 'unknown' — проверить не удалось.
+// Выход собственным входом страницу не перезагружает, а автора сообщения и файла база берёт из сессии. При сбое связи оба входа
+// не бросают, а отвечают без сессии и с error — это не «никто не вошёл».
+const whoIsIn = (userId) => auth.getSession().then(({ data, error }) => {
+  if (error) return 'unknown'
+  return userId && data?.session?.user?.id === userId ? 'author' : 'other'
+}, () => 'unknown')
 
 // Отправить черновик: сначала файлы, потом сообщение. Пока идёт отправка, вторая не начинается. userId — чей черновик: перед каждой
 // загрузкой и перед сообщением сверяется с вошедшим, при расхождении всё возвращается в черновик.
@@ -66,7 +70,13 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
   write(key, { text: '', pending: [], outgoing: { text, pending, progress: '' } })
   const uploaded = []
   let row
-  const checkUser = async () => { if (!await stillSignedIn(userId)) throw new Error('не удалось проверить, кто вошёл') }
+  let stopped = null // чем ответила проверка, остановившая отправку
+  const checkUser = async () => {
+    const who = await whoIsIn(userId)
+    if (who === 'author') return
+    stopped = who
+    throw new Error('отправка остановлена')
+  }
   try {
     for (const [i, p] of pending.entries()) {
       step(pending.length > 1 ? `Загрузка файлов: ${i + 1} из ${pending.length}…` : 'Загрузка файла…')
@@ -85,8 +95,12 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
     for (const doc of uploaded) service.removeDraft(doc).catch(() => {})
     const later = readDraft(key)
     write(key, { text: [text, later.text].filter(part => part.trim()).join('\n'), pending: [...pending, ...later.pending], outgoing: null })
+    const who = stopped || await whoIsIn(userId)
     // Вошёл другой или никто — молча: сообщение об ошибке показало бы ему имя чужого файла.
-    if (await stillSignedIn(userId)) alert('Не удалось отправить сообщение: ' + (err.message || err))
+    if (who === 'other') return
+    // Проверить не удалось — перед экраном может быть кто угодно: без имени файла и текста сообщения.
+    const kept = pending.length ? (body ? 'Текст и файлы сохранены' : 'Файлы сохранены') : 'Текст сохранён'
+    alert('Не удалось отправить сообщение: ' + (who === 'unknown' ? `нет связи с сервером. ${kept} — отправьте ещё раз.` : err.message || err))
     return
   }
   write(key, { outgoing: null })

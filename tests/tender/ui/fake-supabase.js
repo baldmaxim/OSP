@@ -517,8 +517,11 @@ export const supabase = {
   },
   auth: {
     getUser: async () => ({ data: { user: { id: 'user-1' } } }),
-    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его.
-    getSession: async () => ({ data: { session: window.__testRole?.user ? { user: window.__testRole.user } : null } }),
+    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его. __fakeSessionError — сессию прочитать
+    // не удалось: как auth-js без связи, без сессии и с error.
+    getSession: async () => (window.__fakeSessionError
+      ? { data: { session: null }, error: window.__fakeSessionError }
+      : { data: { session: window.__testRole?.user ? { user: window.__testRole.user } : null }, error: null }),
     onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
   },
   // Онлайн-обновления: подписки запоминаются, событие «с сервера» подаёт тест —
