@@ -21,7 +21,8 @@ import { fetchPickerCounterparties } from '../services/counterpartyPicker'
 import { useFormerNames } from '../hooks/useFormerNames'
 import { chunkList } from '../utils/inChunks'
 import { employeeName, employeesById, fetchEmployees } from '../services/employees'
-import { fetchCardCounts as readCardCounts, fetchDeletions, fetchTalkReads, prefetchCard, saveTalkRead } from '../services/docCheckCard'
+import { docCheckTalk, fetchDeletions, prefetchCard } from '../services/docCheckCard'
+import useDiscussionBoard from '../components/discussion/useDiscussionBoard'
 import { createDocCheckRequest, failedFilesText, loadPickerTenders } from '../services/docCheckRequests'
 import useBodyClass from '../hooks/useBodyClass'
 import { useIsPhone } from '../hooks/useMediaQuery'
@@ -34,7 +35,6 @@ import {
   DOC_TYPES,
   CLOSED_DOC_CHECK_STATUSES,
   NO_ASSIGNEE,
-  NO_CARD_COUNTS,
   CANCELLED,
   NO_IV_VISA,
   assigneeIdsToSave,
@@ -56,12 +56,10 @@ import {
   placeInColumn,
   requestIdLabel,
   requestNumberQuery,
-  sameCardCounts,
   shownAssigneeIds,
 } from '../utils/docCheckHelpers'
 import {
-  dropLocalTalkReads, loadTalkReads, markTalkRead, normalizeTalkReads, readLocalTalkReads, readMarkOf, talkReadKey, unreadTalkCount,
-  withSeen,
+  dropLocalTalkReads, loadTalkReads, markTalkRead, readLocalTalkReads, readMarkOf, talkReadKey, unreadTalkCount,
 } from '../utils/docCheckTalkRead'
 import '../styles/workUi.css'
 import '../components/MobileCards.css'
@@ -96,6 +94,8 @@ const NO_VISA_LABEL = DOC_CHECK_STATUS_LABEL[NO_IV_VISA]
 const HIDE_CANCELLED_KEY = 'docCheckHideCancelled'
 const CANCELLED_LABEL = DOC_CHECK_STATUS_LABEL[CANCELLED]
 const QUIET_RELOAD_MS = 30000
+// Отметки «прочитано» этого браузера (до миграции 20270216) — для общего useDiscussionBoard.
+const BROWSER_READS = { peek: readLocalTalkReads, drop: dropLocalTalkReads, load: loadTalkReads, mark: markTalkRead, key: talkReadKey }
 
 function readStored(key, fallback) {
   try {
@@ -149,7 +149,6 @@ export default function DocCheckRequestsPage() {
   const [counterparties, setCounterparties] = useState([])
   const [employees, setEmployees] = useState(() => new Map())
   const [docCounts, setDocCounts] = useState(() => new Map())
-  const [cardCounts, setCardCounts] = useState(() => new Map())
   const [hasBoardFields, setHasBoardFields] = useState(true)
   const [hasCardFields, setHasCardFields] = useState(false)
   const [hasChatFields, setHasChatFields] = useState(false)
@@ -261,81 +260,21 @@ export default function DocCheckRequestsPage() {
     }
   }, [])
 
-  // Сколько сообщений — на карточке. Число, которое открытая карточка заявки сообщила, пока шло чтение, новее
-  // прочитанного — его не трогаем.
-  const countsChanged = useRef(new Set())
+  // Обсуждение: число сообщений на карточке и непрочитанные (11.11.2026). С миграцией 20270216 отметки «прочитано» — в базе, у каждого
+  // сотрудника свои и одни на всех его устройствах (12.11.2026, решение пользователя); отметки этого браузера при первом входе
+  // переносятся туда. До миграции — в браузере, по пользователю. Окно заявки с перепиской отмечает её прочитанной.
+  const {
+    cardCounts, readCounts, onCounts: handleCardCounts, reads: talkReads, loadReads: loadTalkFromDb, onSeen: handleTalkSeen,
+  } = useDiscussionBoard({
+    service: docCheckTalk, myId, source: !schemaKnown ? null : hasChatFields ? 'db' : 'browser', local: BROWSER_READS,
+  })
   const fetchCardCounts = useCallback(async () => {
-    countsChanged.current = new Set()
     try {
-      const map = await readCardCounts(myId)
-      setCardCounts(prev => {
-        for (const id of countsChanged.current) map.set(id, prev.get(id) || NO_CARD_COUNTS)
-        return map
-      })
+      await readCounts()
     } catch (err) {
       console.warn('Не удалось посчитать сообщения заявок:', err.message)
     }
-  }, [myId])
-  const handleCardCounts = useCallback((id, counts) => {
-    countsChanged.current.add(id)
-    setCardCounts(prev => {
-      const cur = prev.get(id) || NO_CARD_COUNTS
-      if (sameCardCounts(cur, counts)) return prev
-      return new Map(prev).set(id, counts)
-    })
-  }, [])
-
-  // Непрочитанные сообщения обсуждения (11.11.2026, docCheckTalkRead.js). С миграцией 20270216 отметки «прочитано» — в базе, у
-  // каждого сотрудника свои и одни на всех его устройствах (12.11.2026, решение пользователя); отметки этого браузера при первом
-  // входе переносятся туда. До миграции — в браузере, по пользователю; другая вкладка узнаёт об отметке из события storage.
-  // Окно заявки с перепиской отмечает её прочитанной. Пока не прочитано, откуда брать отметки, непрочитанных нет.
-  const [talkReads, setTalkReads] = useState(null)
-  const talkReadsRef = useRef(null)
-  talkReadsRef.current = talkReads
-  const talkSeq = useRef(0)
-  const loadTalkFromDb = useCallback(async () => {
-    if (!myId) return
-    const seq = ++talkSeq.current
-    try {
-      const local = readLocalTalkReads(myId)
-      const state = normalizeTalkReads(await fetchTalkReads(local))
-      if (local) dropLocalTalkReads(myId)
-      if (seq !== talkSeq.current || !state) return
-      // Отметка, поставленная, пока шёл запрос, не теряется.
-      setTalkReads(prev => {
-        if (!prev) return state
-        let next = state
-        for (const [id, ms] of Object.entries(prev.seen)) next = withSeen(next, id, ms)
-        return next
-      })
-    } catch (err) {
-      console.warn('Не удалось прочитать отметки «прочитано»:', err.message)
-    }
-  }, [myId])
-  useEffect(() => {
-    talkSeq.current += 1
-    setTalkReads(null)
-    if (!myId || !schemaKnown) return undefined
-    if (hasChatFields) {
-      loadTalkFromDb()
-      return undefined
-    }
-    setTalkReads(loadTalkReads(myId))
-    const onStorage = (e) => { if (e.key === talkReadKey(myId)) setTalkReads(loadTalkReads(myId)) }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [myId, schemaKnown, hasChatFields, loadTalkFromDb])
-  const handleTalkSeen = useCallback((id, at) => {
-    if (!myId) return
-    if (historyByDb.current) {
-      const prev = talkReadsRef.current
-      if (prev && at <= readMarkOf(prev, id)) return
-      if (prev) setTalkReads(cur => withSeen(cur, id, at))
-      saveTalkRead(id, at).catch(err => console.warn('Не удалось отметить сообщения прочитанными:', err.message))
-      return
-    }
-    setTalkReads(prev => (at > readMarkOf(prev, id) ? markTalkRead(myId, id, at, prev) : prev))
-  }, [myId])
+  }, [readCounts])
   // Таблицы обсуждения нет, пока нет колонок той же миграции — до этого не обращаемся.
   useEffect(() => { if (hasCardFields) fetchCardCounts() }, [hasCardFields, fetchCardCounts])
 

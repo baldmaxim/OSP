@@ -5,7 +5,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 // Высота: текст стал длиннее — поле только растёт, без сброса (раньше каждая буква сбрасывала высоту и заставляла браузер раскладывать
 // поле дважды; 13.11.2026, окно заявки подтормаживало при вводе); стал короче (стёрли, отправили) — сброс и замер заново. Пустое поле
 // браузер меряет по подсказке (placeholder): подсказка длиннее строки — поле в две строки.
-const DocCheckGrowingField = forwardRef(function DocCheckGrowingField({ value, onChange, onSubmit, ...rest }, outerRef) {
+const GrowingField = forwardRef(function GrowingField({ value, onChange, onSubmit, ...rest }, outerRef) {
   const ref = useRef(null)
   const lastLength = useRef(0)
   useImperativeHandle(outerRef, () => ref.current, [])
@@ -33,4 +33,4 @@ const DocCheckGrowingField = forwardRef(function DocCheckGrowingField({ value, o
   )
 })
 
-export default DocCheckGrowingField
+export default GrowingField

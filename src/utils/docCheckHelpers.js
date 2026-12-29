@@ -3,6 +3,12 @@
 // подписи и цвета не разъезжались между тремя видами (как в taskHelpers.js).
 import { ROLES } from '../contexts/roleConstants.js'
 import { daysUntilDate } from './taskHelpers.js'
+import { NO_CARD_COUNTS } from './discussion.js'
+
+// Правила переписки — общие с «Заявками на ДС» (utils/discussion.js); прежние имена остаются и здесь.
+export {
+  MAX_CHAT_FILES, MAX_COMMENT_LENGTH, NO_CARD_COUNTS, cardCountsById, isGenericPasteName, postedChatFileIds, sameCardCounts, screenshotFileName,
+} from './discussion.js'
 
 // Порядок в массиве = порядок колонок канбана (как на доске, где отдел вёл
 // проверку до сайта). «Ожидаем скан» стоит ПОСЛЕ «Завершено» намеренно: по
@@ -196,7 +202,6 @@ export function matchesAssignees(request, selected, employees) {
 
 // Обсуждение заявки (миграция 20261124). Предел — как ограничение в базе. Шагов в заявке нет с 11.11.2026 (решение пользователя:
 // «убрать шаги полностью»): таблица doc_check_request_steps в базе осталась со строками, страница её не читает.
-export const MAX_COMMENT_LENGTH = 4000
 
 // Файлы заявки делятся на две части (11.11.2026, решение пользователя): понятийное соглашение — своя категория, остальное —
 // «Загружаемые документы» (без категории, как все файлы, загруженные раньше). Категорию база не проверяет: s3_documents.doc_category
@@ -208,26 +213,6 @@ export const DOC_CHECK_CONCEPT_CATEGORY = 'doc_check_concept_agreement'
 // удаляется никем (триггер s3_documents_doc_check_guard), свой черновик (сообщение не ушло) автор убрать может. В «Документах»
 // отправленные файлы — отдельной частью «Из обсуждения», только для просмотра. Не больше 20 файлов в сообщении — как в базе.
 export const DOC_CHECK_CHAT_CATEGORY = 'doc_check_chat'
-export const MAX_CHAT_FILES = 20
-
-// Файлы, уже отправленные в обсуждении (id из снимков сообщений).
-export function postedChatFileIds(comments) {
-  const ids = new Set()
-  for (const c of comments || []) for (const a of c.attachments || []) if (a?.id) ids.add(a.id)
-  return ids
-}
-
-// Скриншот из буфера обмена браузер отдаёт с именем «image.png» (13.11.2026: скриншоты в переписке) — в переписке и в «Из
-// обсуждения» он получает понятное имя: «Скриншот 13.11.2026 14-05-33.png» (двоеточий в имени файла Windows не допускает);
-// несколько разом — с номером. Свои имена (файл скопировали в проводнике) не меняются.
-const GENERIC_PASTE = /^image\.(png|jpe?g|gif|webp|bmp)$/i
-export function screenshotFileName(mime, at = new Date(), n = 0) {
-  const p = (x) => String(x).padStart(2, '0')
-  const ext = { 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp' }[String(mime || '').toLowerCase()] || 'png'
-  const stamp = `${p(at.getDate())}.${p(at.getMonth() + 1)}.${at.getFullYear()} ${p(at.getHours())}-${p(at.getMinutes())}-${p(at.getSeconds())}`
-  return `Скриншот ${stamp}${n ? ` (${n})` : ''}.${ext}`
-}
-export const isGenericPasteName = (name) => !name || GENERIC_PASTE.test(String(name))
 
 // Согласование ПСДЦ (20270216, решение пользователя 12.11.2026): ответственный необязателен и это один из действующих
 // экономистов ОСП (роль economist — не «Экономист объекта»). Назначает право правки раздела — по умолчанию юрист ОСП; база
@@ -245,32 +230,6 @@ export function psdcStaffOptions(employees) {
     .filter(isPsdcStaff)
     .map(e => ({ value: e.user_id, label: e.display_name || e.full_name || e.email || 'Без имени' }))
     .sort((a, b) => a.label.localeCompare(b.label, 'ru'))
-}
-
-// Счётчик на карточке доски: заявка → сколько сообщений, а для «непрочитанных» (docCheckTalkRead.js) — время каждого
-// сообщения коллег (мс) и своего последнего. Без myId все сообщения — чужие.
-export const NO_CARD_COUNTS = Object.freeze({ commentsCount: 0, otherAts: Object.freeze([]), lastMineAt: 0 })
-export function cardCountsById(comments, myId = null) {
-  const map = new Map()
-  for (const c of comments || []) {
-    let cur = map.get(c.request_id)
-    if (!cur) {
-      cur = { commentsCount: 0, otherAts: [], lastMineAt: 0 }
-      map.set(c.request_id, cur)
-    }
-    cur.commentsCount += 1
-    const at = Date.parse(c.created_at) || 0
-    if (myId && c.author_user_id === myId) cur.lastMineAt = Math.max(cur.lastMineAt, at)
-    else cur.otherAts.push(at)
-  }
-  return map
-}
-
-// Те же числа? Сообщения только добавляются, поэтому хватает числа, своего последнего и последнего чужого.
-export function sameCardCounts(a, b) {
-  const last = (list) => (list?.length ? list[list.length - 1] : 0)
-  return a.commentsCount === b.commentsCount && (a.lastMineAt || 0) === (b.lastMineAt || 0)
-    && (a.otherAts?.length || 0) === (b.otherAts?.length || 0) && last(a.otherAts) === last(b.otherAts)
 }
 
 // Инициалы для кружка исполнителя: «Иванова Роза Петровна» → «ИР», почта → две буквы.
