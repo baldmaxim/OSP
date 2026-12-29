@@ -87,7 +87,17 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
   // Ширины под сам документ, пока он открыт, только растут: колонки не прыгают, когда набранное стирают и набирают заново.
   const filled = new Set([...lineOf.keys(), ...Object.keys((editable && doc.input) || {})])
   const current = docWidest([...filled].map((id) => derived.byId.get(id)).filter(Boolean).map(facts), total)
-  const [kept, setKept] = useState(current)
+  // Занятое раньше и остаток таких строк видны ещё до набора. От набранного они не зависят, поэтому меряются один раз,
+  // при открытии документа, а не на каждую клавишу.
+  const [kept, setKept] = useState(() => {
+    const earlier = (editable ? derived.rows : []).flatMap((r) => {
+      const before = spec.usedOf(derived, r, doc)
+      const limit = spec.limitOf(r)
+      return before ? [{ limit, before, rest: limit - before, price: spec.priceOf(r), now: 0, value: 0, typed: '' }] : []
+    })
+    const opened = docWidest(earlier, {})
+    return Object.fromEntries(Object.keys(current).map((key) => [key, Math.max(current[key], opened[key])]))
+  })
   const grown = Object.fromEntries(Object.keys(current).map((key) => [key, Math.max(kept[key], current[key])]))
   if (Object.keys(grown).some((key) => grown[key] > kept[key])) setKept(grown)
 

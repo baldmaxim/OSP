@@ -706,6 +706,36 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  it('новый черновик: «Предъявлено ранее» и «Остаток» прежнего акта входят в колонки до набора, набор их не двигает', async () => {
+    const extra = { contracts: [contract('c-wide', { psdc_applied_id: 'p-wide' })], psdc: { 'p-wide': { vat: '22', included: true, rows: [
+      section('wd-s', '1', 'Земляные работы'),
+      work('wd-1', '1.1', 'Разработка грунта', 'м3', '50000', 0, 10, 'wd-s'),
+      work('wd-2', '1.2', 'Обратная засыпка', 'м3', '500000', 0, 10, 'wd-s'),
+    ] } } }
+    const { page, done } = await open('c-wide', { extra, viewport: { width: 1440, height: 900 } })
+    await newAct(page, 1)
+    await present(page, { 'wd-1': '12345,67891', 'wd-2': '123456,78912' })
+    await toList(page)
+    await newAct(page, 2)
+    await field(page, 'wd-2').waitFor({ timeout: WAIT })
+    const outside = () => page.evaluate(() => [...document.querySelectorAll('.ccn-table tbody td.is-num')].filter((cell) => {
+      const edge = cell.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(cell)
+      return [...range.getClientRects()].some((r) => r.left < edge.left - 1 || r.right > edge.right + 1)
+    }).map((cell) => cell.textContent))
+    const widths = () => page.locator('.vor-grid col').evaluateAll((list) => list.map((el) => el.style.width).join(' '))
+    assert.equal(await cellOf(page, 'wd-2', 'before'), '123 456,78912')
+    assert.equal(await cellOf(page, 'wd-2', 'rest'), '376 543,21088')
+    assert.deepEqual(await outside(), [])
+    const opened = await widths()
+    for (const value of ['1', '']) {
+      await field(page, 'wd-1').fill(value)
+      assert.equal(await widths(), opened, `набрано «${value}»`)
+    }
+    await done()
+  })
+
   // ── Телефон и большая ПДЦ ─────────────────────────────────────────────────
 
   it('телефон 390: черновик с панелью шагов, выбор позиции касанием, ничего не выходит за край', async () => {
