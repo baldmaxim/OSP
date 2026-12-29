@@ -140,6 +140,7 @@ describe('Заявки на проверку ДП/ДС: карточка, ста
       const dot = () => field(page).locator('.dc-status-mark').evaluate((el) => getComputedStyle(el).backgroundColor)
       assert.equal(await dot(), 'rgb(245, 158, 11)')
       await field(page).click()
+      assert.equal(await page.getByRole('listbox', { name: 'Статус' }).count(), 1, 'список назван')
       assert.equal(await list(page).getByRole('option').count(), 9)
       assert.equal(await list(page).getByRole('option', { selected: true }).textContent(), 'В работе✓')
       // Список не обрезан окном и лежит поверх него: в центре каждого пункта — он сам.

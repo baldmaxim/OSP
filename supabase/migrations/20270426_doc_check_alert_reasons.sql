@@ -2,7 +2,8 @@
 -- ответственный за согласование ПСДЦ и ответственный инженер тендера «Заключения ДП». Подробно — в базе нового портала:
 -- migration/yandex/20270426_doc_check_alert_reasons.sql. Тело то же; здесь — права функций для ролей Supabase и перечитывание
 -- функций PostgREST.
--- Порядок выкладки: сначала миграция, потом сайт.
+-- Порядок выкладки: сначала миграция, потом сайт — сразу: прежняя страница с новой базой называет назначение по ДП/ДС
+-- «заявкой на заключение ДП».
 -- Повтор безопасен.
 -- Проверка: migration/backup/checks/20270426.sql, откат — migration/rollback/20270426_doc_check_alert_reasons_rollback.sql.
 -- Применять в нерабочее время: ALTER TABLE и пересоздание триггера ненадолго блокируют заявки.
@@ -125,6 +126,9 @@ CREATE TRIGGER doc_check_assign_alert
 -- правами владельца, поэтому всё проверяет сама: свои непрочитанные, повод ещё действует, заявка не удалена, раздел доски и объект
 -- открыты — как правила самой доски (без объекта сотруднику с привязкой заявка не видна). Погашает по-прежнему
 -- doc_check_assign_alerts_ack: все непрочитанные вошедшего по названным заявкам, какой бы ни был повод.
+-- Исполнитель и ответственный за ПСДЦ действуют, только пока у человека роль, которую требует доска (юрист и экономист,
+-- src/utils/docCheckHelpers.js): после смены роли доска его не показывает. Заодно не всплывают старые непрочитанные строки
+-- не-юристов, которых прежняя страница и не спрашивала. Инженер тендера от роли не зависит.
 DROP FUNCTION IF EXISTS public.doc_check_assign_my_alerts();
 CREATE FUNCTION public.doc_check_assign_my_alerts()
   RETURNS TABLE (request_id uuid, request_number integer, status text, object_name text, counterparty_name text, notes text,
@@ -137,11 +141,12 @@ AS $$
   SELECT r.id, r.request_number, r.status, o.name::text, cp.name::text, r.notes, r.created_by_name, a.assigned_by_name,
          c.id, c.display_id, a.created_at, a.reason, r.doc_type::text
   FROM public.doc_check_assign_alerts a
-  CROSS JOIN (SELECT public.doc_check_scope() AS objects) s
+  CROSS JOIN (SELECT public.doc_check_scope() AS objects,
+                     (SELECT ur.role FROM public.user_roles ur WHERE ur.user_id = auth.uid() LIMIT 1) AS role) s
   JOIN public.doc_check_requests r ON r.id = a.request_id AND r.deleted_at IS NULL
     AND CASE a.reason
-          WHEN 'assignee' THEN a.user_id = ANY (r.assignee_ids)
-          WHEN 'psdc' THEN a.user_id = r.psdc_responsible_id
+          WHEN 'assignee' THEN s.role = 'lawyer' AND a.user_id = ANY (r.assignee_ids)
+          WHEN 'psdc' THEN s.role = 'economist' AND a.user_id = r.psdc_responsible_id
           WHEN 'tender_engineer' THEN r.doc_type = 'dp_conclusion' AND r.tender_id = a.tender_id
         END
   LEFT JOIN public.objects o ON o.id = r.object_id

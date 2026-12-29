@@ -54,6 +54,8 @@ export default function FilterDropdown({
   keyboardNav = false,
   // Необязательное имя кнопки для чтения с экрана, когда подписи в ней нет.
   ariaLabel = null,
+  // Имя самого списка для чтения с экрана — вместе с keyboardNav, когда фокус уходит в список.
+  listLabel = null,
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -229,7 +231,7 @@ export default function FilterDropdown({
       </button>
 
       {open && !disabled && coords && createPortal(
-        <div ref={panelRef} className="fdrop-panel" role="listbox" style={panelStyle} onKeyDown={keyboardNav ? onPanelKey : undefined}>
+        <div ref={panelRef} className="fdrop-panel" role="listbox" aria-label={keyboardNav ? listLabel || label || undefined : undefined} style={panelStyle} onKeyDown={keyboardNav ? onPanelKey : undefined}>
           {searchable && (
             <div className="fdrop-search-wrap">
               <input

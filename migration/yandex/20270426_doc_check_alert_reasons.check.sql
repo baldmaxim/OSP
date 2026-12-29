@@ -73,8 +73,9 @@ checks(n, ok, what) as (
          'doc_check_assign_my_alerts(): в ответе повод и вид заявки'
   union all
   select 8, exists (select 1 from fns where proname = 'doc_check_assign_my_alerts' and prosrc like '%doc_check_scope()%'
-                      and prosrc like '%osp_can(''doc_check_requests'', ''view'')%' and prosrc like '%osp_is_employee()%'),
-         'окно отдаёт только тем, кому открыты раздел доски и объект заявки'
+                      and prosrc like '%osp_can(''doc_check_requests'', ''view'')%' and prosrc like '%osp_is_employee()%'
+                      and prosrc like '%s.role = ''lawyer'' AND%' and prosrc like '%s.role = ''economist'' AND%'),
+         'окно отдаёт только тем, кому открыты раздел доски и объект заявки; исполнителю — пока он юрист, за ПСДЦ — пока экономист'
   union all
   select 9, coalesce((select relrowsecurity from pg_class where oid = to_regclass('public.doc_check_assign_alerts')), false),
          'doc_check_assign_alerts: RLS включён'

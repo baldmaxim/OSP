@@ -62,7 +62,7 @@ function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMen
           <span className="dc-card-check is-static" aria-hidden="true">{done && <IconCheck size={11} />}</span>
         )}
         <button type="button" className="dc-card-title dc-card-lines">
-          <span className={`dc-card-name${counterparty ? '' : ' is-empty'}`} title={counterparty || undefined}>
+          <span className="dc-card-name" title={counterparty || undefined}>
             {counterparty || 'Без контрагента'}
           </span>
           <span className="dc-card-doc" title={doc}>{doc}</span>

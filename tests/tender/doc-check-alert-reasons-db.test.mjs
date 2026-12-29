@@ -2,7 +2,7 @@
 // (ДП, ДС, «Заключение ДП»), ответственный за согласование ПСДЦ (все три вида) и ответственный инженер тендера («Заключение ДП» с
 // тендером: по ФИО из «Сотрудников», ровно одно совпадение). На слепке схемы прода: проверка для прода до миграции — FAIL, а не
 // ошибка; миграция сама уведомлений не заводит; о своём действии не оповещают; сняли до прочтения — нет; назначили снова — снова;
-// без раздела или объекта окно заявку не отдаёт; чужое не видно и не гасится; повтор безопасен; откат возвращает 20270225. Второй
+// без раздела или объекта окно заявку не отдаёт; не юристу — поводом «исполнитель», не экономисту — поводом «ПСДЦ» тоже; чужое не видно и не гасится; повтор безопасен; откат возвращает 20270225. Второй
 // блок — копия прода как база Яндекса: настоящий migrate.sh и то же под учёткой-владельцем (FORCE RLS). Нужны Docker и psql
 // (второй блок — и проверенная копия прода). Окно в браузере — tests/tender/dp-alerts.test.mjs. Люди и объекты вымышленные.
 import { describe, it, before, after } from 'node:test'
@@ -41,11 +41,11 @@ const T = { a: uuid(501), a2: uuid(502), b: uuid(503), none: uuid(504), twin: uu
 
 const ROLES = `
   insert into public.roles (key, label, is_system) values
-    ('dcar_lawyer', 'Тест: отдел', false), ('dcar_viewer', 'Тест: смотрит доску', false), ('dcar_author', 'Тест: подаёт заявки', false),
+    ('lawyer', 'Юрист ОСП', true), ('dcar_viewer', 'Тест: смотрит доску', false), ('dcar_author', 'Тест: подаёт заявки', false),
     ('dcar_none', 'Тест: без доски', false), ('economist', 'Экономист ОСП', true)
     on conflict (key) do nothing;
   insert into public.role_permissions (role, section, can_view, can_edit) values
-    ('dcar_lawyer', 'doc_check_requests', true, true), ('dcar_viewer', 'doc_check_requests', true, false),
+    ('lawyer', 'doc_check_requests', true, true), ('dcar_viewer', 'doc_check_requests', true, false),
     ('dcar_author', 'doc_check_requests', true, false), ('dcar_author', 'doc_check_requests_create', true, true),
     ('dcar_none', 'doc_check_requests', false, false), ('economist', 'doc_check_requests', true, true)
     on conflict (role, section) do update set can_view = excluded.can_view, can_edit = excluded.can_edit;`
@@ -57,15 +57,15 @@ const PEOPLE = `
   insert into public.counterparties (id, name) values ('${CP}', 'ООО Тест Фасад');
   insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id, object_ids) values
     ${[
-    person(U.lawyer, 'dcar_lawyer', 'Юристова Юлия Юрьевна'),
-    person(U.lawyer2, 'dcar_lawyer', 'Правова Полина Павловна'),
+    person(U.lawyer, 'lawyer', 'Юристова Юлия Юрьевна'),
+    person(U.lawyer2, 'lawyer', 'Правова Полина Павловна'),
     person(U.econ, 'economist', 'Экономов Эдуард Эдуардович'),
     person(U.econ2, 'economist', 'Сметов Семен Семенович'),
     person(U.eng, 'dcar_viewer', 'Инженеров Игорь Игоревич'),
     person(U.eng2, 'dcar_viewer', 'Семёнова Алёна Петровна'),
     person(U.author, 'dcar_author', 'Прорабов Павел Петрович'),
     person(U.noview, 'dcar_none', 'Безправов Борис Борисович'),
-    person(U.scoped, 'dcar_viewer', 'Участков Умар Умарович', { objects: O.b }),
+    person(U.scoped, 'lawyer', 'Участков Умар Умарович', { objects: O.b }),
     person(U.contractor, 'contractor', 'Подрядов Петр', { cp: CP }),
     person(U.blockedTwin, 'dcar_viewer', 'Инженеров Игорь Игоревич', { approved: false, blocked: true }),
     person(U.freshTwin, 'dcar_viewer', 'Семенова Алена Петровна', { approved: false }),
@@ -126,6 +126,7 @@ describe('Поводы обязательного окна: база', { skip: s
   let checkBefore = ''
   let countBefore = ''
   const OLD = {}
+  let oldNotLawyer = ''
   const sql = (text) => psqlAt(db.port, text)
   const as = (uid, text) => psqlAt(db.port, `begin;
     set local "request.jwt.claims" = '${JSON.stringify({ sub: uid, role: 'authenticated' })}';
@@ -156,6 +157,10 @@ describe('Поводы обязательного окна: база', { skip: s
     ack(U.lawyer2, OLD.read)
     OLD.quiet = create({ tender: T.a, psdc: U.econ })
     OLD.ds = create({ type: 'ds', psdc: U.econ, assignees: [U.lawyer2] })
+    // Исполнитель не юрист: строка заведена 20270225, но прежняя страница такого не спрашивала.
+    OLD.notLawyer = create()
+    set(OLD.notLawyer, `assignee_ids = ${ids([U.eng])}`)
+    oldNotLawyer = as(U.eng, `select count(*) from public.doc_check_assign_my_alerts()`)
     countBefore = sql(`select count(*) from public.doc_check_assign_alerts`)
     checkBefore = psqlAt(db.port, null, { file: CHECK })
     psqlAt(db.port, null, { file: MIGRATION })
@@ -187,6 +192,9 @@ describe('Поводы обязательного окна: база', { skip: s
       + 'reason text, doc_type text)')
     assert.equal(mine(U.lawyer2, OLD.unread), 'assignee/dp_conclusion')
     assert.equal(ack(U.lawyer2, OLD.unread), '1')
+    assert.equal(oldNotLawyer, '1', 'прежняя функция эту строку отдавала')
+    assert.equal(alerts(OLD.notLawyer), 'eng:assignee:new')
+    assert.equal(mine(U.eng, OLD.notLawyer), '', 'после миграции не юристу прежнее назначение не всплывает')
     // Та же правка без смены значений (окно заявки сохраняет все поля) уведомлений не заводит.
     set(OLD.quiet, `tender_id = '${T.a}', psdc_responsible_id = '${U.econ}', doc_type = 'dp_conclusion'`)
     assert.equal(alerts(OLD.quiet), '')
@@ -287,7 +295,11 @@ describe('Поводы обязательного окна: база', { skip: s
   it('окно отдаёт заявку только тому, кому открыты раздел и объект; удалённой нет', () => {
     const id = create({ assignees: [U.noview, U.scoped, U.contractor, U.lawyer2] })
     assert.equal(mine(U.lawyer2, id), 'assignee/dp_conclusion')
-    assert.equal(mine(U.noview, id), '', 'раздел доски закрыт')
+    assert.equal(mine(U.noview, id), '', 'не юрист и без раздела')
+    const view = (on) => sql(`update public.role_permissions set can_view = ${on} where role = 'lawyer' and section = 'doc_check_requests'`)
+    view(false)
+    assert.equal(mine(U.lawyer2, id), '', 'раздел доски закрыт')
+    view(true)
     assert.equal(mine(U.scoped, id), '', 'объект вне привязки')
     assert.equal(mine(U.contractor, id), '', 'подрядчик')
     set(id, `object_id = null`)
@@ -303,10 +315,42 @@ describe('Поводы обязательного окна: база', { skip: s
     assert.doesNotMatch(alerts(id), /econ:psdc/)
   })
 
+  it('сменили роль — исполнителю-не-юристу и ответственному-не-экономисту окна нет; вернули роль — снова; инженеру роль не важна', () => {
+    const role = (uid, key) => sql(`update public.user_roles set role = '${key}' where user_id = '${uid}'`)
+    const id = create({ tender: T.a, psdc: U.econ, assignees: [U.lawyer2] })
+    assert.equal(mine(U.lawyer2, id), 'assignee/dp_conclusion')
+    assert.equal(mine(U.econ, id), 'psdc/dp_conclusion')
+    try {
+      // Раздел доски новой роли открыт: мешает только сама роль.
+      role(U.lawyer2, 'dcar_viewer')
+      assert.equal(mine(U.lawyer2, id), '', 'бывший юрист')
+      assert.equal(mine(U.econ, id), 'psdc/dp_conclusion')
+      role(U.econ, 'dcar_viewer')
+      assert.equal(mine(U.econ, id), '', 'бывший экономист')
+      role(U.eng, 'economist')
+      assert.equal(mine(U.eng, id), 'tender_engineer/dp_conclusion', 'инженер — при любой роли')
+    } finally {
+      role(U.lawyer2, 'lawyer')
+      role(U.econ, 'economist')
+      role(U.eng, 'dcar_viewer')
+    }
+    assert.equal(mine(U.lawyer2, id), 'assignee/dp_conclusion', 'роль вернули')
+    assert.equal(mine(U.econ, id), 'psdc/dp_conclusion', 'роль вернули')
+  })
+
   it('чужое не видно и не гасится; «прочитано» гасит все свои поводы заявки; таблица вошедшему закрыта', () => {
+    // Два действующих повода у одного человека: юрист, он же инженер тендера (тендер и «сотрудник» — только для этого случая).
+    const tender = uuid(520)
+    sql(`insert into public.contacts (id, full_name, position) values ('${uuid(720)}', 'Правова Полина', 'Инженер ОСП');
+      insert into public.tenders (id, object_id, work_description, public_tender_number, responsible_contact_id)
+      values ('${tender}', '${O.a}', 'Тест: работы 9920', 9920, '${uuid(720)}')`)
+    const two = create({ tender, assignees: [U.lawyer2] })
+    assert.equal(mine(U.lawyer2, two), 'assignee/dp_conclusion,tender_engineer/dp_conclusion')
+    assert.equal(ack(U.lawyer2, two), '2')
+    assert.equal(alerts(two), 'lawyer2:assignee:read lawyer2:tender_engineer:read')
     const id = create({ psdc: U.econ, assignees: [U.econ, U.lawyer2] })
     assert.equal(alerts(id), 'lawyer2:assignee:new econ:assignee:new econ:psdc:new')
-    assert.equal(mine(U.econ, id), 'assignee/dp_conclusion,psdc/dp_conclusion')
+    assert.equal(mine(U.econ, id), 'psdc/dp_conclusion', 'экономист-«исполнитель» на доске не показан')
     assert.equal(mine(U.econ2, id), '')
     assert.equal(ack(U.econ2, id), '0')
     assert.equal(alerts(id), 'lawyer2:assignee:new econ:assignee:new econ:psdc:new')

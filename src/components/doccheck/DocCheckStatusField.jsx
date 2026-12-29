@@ -15,6 +15,7 @@ export default function DocCheckStatusField({ status, statuses, disabled, onChan
         label=""
         keyboardNav
         ariaLabel={`Статус: ${label}`}
+        listLabel="Статус"
         allLabel={label}
         value={status}
         onChange={(value) => { if (value !== status) onChange(value) }}

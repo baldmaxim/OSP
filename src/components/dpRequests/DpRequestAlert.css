@@ -193,9 +193,11 @@
 .dpa-close:focus-visible,
 .dpa-open:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 
-/* Широкий экран: сжимается и переносится название объекта, а кнопки остаются у правого края той же строки. */
+/* Широкий экран: названию объекта — не меньше 16rem; не помещается рядом с кнопками — они уходят на следующую строку, всегда к
+   правому краю. */
 @media (min-width: 641px) {
-  .dpa-card--assigned .dpa-object { flex: 1 1 0; min-width: 8rem; }
+  .dpa-card--assigned .dpa-object { flex: 1 1 16rem; min-width: min(16rem, 100%); }
+  .dpa-card--assigned .dpa-actions { margin-left: auto; }
 }
 
 @media (max-width: 640px) {
