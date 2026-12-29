@@ -24,6 +24,9 @@ const COMPONENTS = {
   'icon-action': 'IconAction',
   'action-button': 'ActionButton',
   'guided-tour': 'GuidedTour',
+  'action-menu': 'ActionMenu',
+  'segmented': 'Segmented',
+  'tabs': 'Tabs',
 }
 const readLayerFiles = (exts) => {
   const out = []
