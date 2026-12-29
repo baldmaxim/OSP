@@ -11,7 +11,8 @@ const SIMILAR_SAME_CODE = 0.45
 const HEAD_DEPTH = 3
 
 const NO_TABLE = 'В файле не нашлась таблица КС-2: нужны колонка с наименованием работ и колонка «Объём за период».'
-const NO_VOLUMES = 'В файле нет объёмов за период: заполните колонку с количеством и загрузите файл снова.'
+// Начало — «В файле» или «На листе «…»».
+const NO_VOLUMES = 'нет объёмов за период: заполните колонку с количеством и загрузите файл снова.'
 // Отказ листа; начало «На листе «…»» добавляет readKs2File. unknown — те из названных, о которых неизвестно, что в них.
 const unclear = (names, unknown) => {
   const list = (items) => items.map((n) => `«${n}»`).join(', ')
@@ -54,6 +55,8 @@ const CONTRACT = /(^| )(по пдц|по смете|по договору|по �
 const NOT_QTY = /(^| )(по пдц|по смете|по договору|по проекту|на единицу|всего|итого)( |$)/
 const TOTAL_FOR = /(^| )(всего|итого) за( |$)/
 const NOUN = /(^| )(количеств[а-я]*|кол|объем[а-я]*)( |$)/
+// «Выполнено работ» и «Выполнено всего» — обычные подписи объёма; без «выполнено» эти слова говорят о суммах.
+const DONE_WHAT = /(^| )выполнено (работ|всего)(?= |$)/
 // «За период» без слова о количестве — объём, только если все слова о датах и выполнении: «Освоено за период» — нет.
 const DATED = /^(за|с|по|в|т|ч|том|числе|отчетн[а-я]*|текущ[а-я]*|период[а-я]*|месяц[а-я]*|январ[а-я]*|феврал[а-я]*|март[а-я]*|апрел[а-я]*|ма[йяе]|июн[а-я]*|июл[а-я]*|август[а-я]*|сентябр[а-я]*|октябр[а-я]*|ноябр[а-я]*|декабр[а-я]*|год[а-я]*|г|\d+|выполнен[а-я]*|принят[а-я]*|предъявлен[а-я]*|факт[а-я]*)$/
 // Колонки, по которым строку опознают; пустая подпись — это «№».
@@ -78,7 +81,7 @@ function roleOf(labels) {
   for (const text of [...texts].reverse()) {
     if (CUMULATIVE.test(text)) return 'progress'
     if (COLUMNS.own.test(text)) {
-      if (NOUN.test(text) || text.split(' ').every((word) => DATED.test(word))) return 'own'
+      if (NOUN.test(text) || text.replace(DONE_WHAT, '$1выполнено').split(' ').every((word) => DATED.test(word))) return 'own'
       // Непонятная «за период» над «Кол-во» ничего не решает.
       if (text === last) return 'unknown'
     } else if (NOT_QTY.test(text)) {
@@ -344,10 +347,10 @@ export function matchRows(lines, rows) {
 }
 
 /**
- * Книга Excel → { lines, sheet, column, skipped }. Читается один лист с объёмами: с колонкой «за период», затем названный
- * «КС-2» или «Акт…», затем тот, где столбец понятен, затем первый по порядку; скрытый — только когда на видимых объёмов нет.
- * Если выбранный лист прочитать нельзя, другой его не подменяет: отказ называет этот. sheet и column — что прочитано,
- * skipped — названия остальных листов с объёмами.
+ * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: с колонкой «за период», затем названный «КС-2» или
+ * «Акт…», затем заполненный, затем тот, где столбец понятен, затем первый по порядку. Если выбранный лист пуст или прочитать
+ * его нельзя, другой его не подменяет: отказ называет этот. Скрытый лист — только когда на видимых нет ни объёмов, ни листа
+ * «за период» или «КС-2». sheet и column — что прочитано, skipped — названия остальных листов с объёмами.
  * lines: { code, name, unit, value (текст с запятой для setActInput), rounded, sourceRow, pick, how, candidates }.
  * Две строки файла на одну позицию остаются двумя строками: складывать их или нет, решает человек.
  */
@@ -375,12 +378,15 @@ export async function readKs2File(file, rows) {
     const table = tableOf(gridOf(book.Sheets[sheet]), book.Sheets[sheet]['!merges'] || [], known, units)
     return table ? [{ sheet, hidden: !!book.Workbook?.Sheets?.[i]?.Hidden, ...table }] : []
   })
-  const filled = tables.filter((table) => table.error || table.lines.length)
-  if (!filled.length) throw new Error(tables.length ? NO_VOLUMES : NO_TABLE)
-  const visible = filled.filter((table) => !table.hidden)
-  const pool = visible.length ? visible : filled
-  const rank = (table) => (table.own ? 4 : 0) + (/^акты?( |\d|$)|(^| )кс ?2( |$)/.test(norm(table.sheet)) ? 2 : 0) + (table.error ? 0 : 1)
+  const filled = (table) => !!(table.error || table.lines.length)
+  // Вид листа: с колонкой «за период» и названный актом важнее простого, даже пустые.
+  const kind = (table) => (table.own ? 2 : 0) + (/^акты?( |\d|$)|(^| )кс ?2( |$)/.test(norm(table.sheet)) ? 1 : 0)
+  const rank = (table) => kind(table) * 4 + (filled(table) ? 2 : 0) + (filled(table) && !table.error ? 1 : 0)
+  const visible = tables.filter((table) => !table.hidden)
+  const pool = visible.some((table) => filled(table) || kind(table)) ? visible : tables
   const [chosen] = [...pool].sort((a, b) => rank(b) - rank(a))
+  if (!chosen) throw new Error(NO_TABLE)
+  if (!filled(chosen)) throw new Error(`${kind(chosen) ? `На листе «${chosen.sheet}»` : 'В файле'} ${NO_VOLUMES}`)
   if (chosen.error) throw new Error(`На листе «${chosen.sheet}» ${chosen.error}`)
   const found = matchRows(chosen.lines, rows)
   return {
@@ -388,6 +394,6 @@ export async function readKs2File(file, rows) {
     lines: chosen.lines.map(({ code, name, unit, value, rounded, sourceRow }, i) => ({ code, name, unit, value, rounded, sourceRow, ...found[i] })),
     sheet: chosen.sheet,
     column: chosen.column,
-    skipped: filled.filter((table) => table !== chosen).map((table) => table.sheet),
+    skipped: tables.filter((table) => table !== chosen && filled(table)).map((table) => table.sheet),
   }
 }
