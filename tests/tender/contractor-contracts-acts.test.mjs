@@ -476,6 +476,9 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await option(page, 4, 'skip').click()
     await has(line(page, 4), 'не переносится')
     assert.equal(await transfer(page).isDisabled(), false)
+    // Пропущенные строки остаются в счёте — и в шаге, и в итоге.
+    for (const part of ['.kp-line', '.ccn-import-total']) await has(dialog(page).locator(part), 'не переносится: 2')
+    await hasNot(dialog(page).locator('.kp-line'), 'все с позицией')
     // Две строки на одну позицию держат кнопку и без строк без позиции.
     await picker(page, 4).click()
     await option(page, 4, 't-4').click()
@@ -510,6 +513,34 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await transfer(page).click()
     assert.equal(await field(page, 't-3').getAttribute('aria-invalid'), 'true')
     assert.equal(await formButton(page).isDisabled(), true)
+    await done()
+  })
+
+  it('загрузка КС-2: другая единица, формула без значения, прочитанные лист и столбец, объёмы на других листах', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    const book = XLSX.utils.book_new()
+    const sheet = XLSX.utils.aoa_to_sheet([['Наименование работ', 'Ед. изм.', 'Количество'], ['Монтаж перегородок', '100 м2', 1.5],
+      ['Окраска стен водоэмульсионная', 'м²', 0]])
+    sheet.C3 = { t: 'z', f: '2*3' }
+    XLSX.utils.book_append_sheet(book, sheet, 'Раздел 1')
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Наименование работ', 'Количество'], ['Штукатурка стен', 4]]), 'Раздел 2')
+    await openImport(page, upload('По разделам.xlsx', XLSX.write(book, { type: 'buffer', bookType: 'xlsx', sheetStubs: true })))
+    await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+    await has(dialog(page), 'Лист «Раздел 1», столбец «Количество»')
+    await has(dialog(page), 'Объёмы есть и на других листах, они не прочитаны: «Раздел 2».')
+    await has(line(page, 2), 'другая единица, проверьте')
+    await has(line(page, 2), 'в файле «100 м2», в ПДЦ «м2»')
+    assert.equal(await line(page, 2).locator('.cab-chip.is-wait').count(), 1)
+    await has(line(page, 3), 'неверный объём')
+    await has(line(page, 3), 'формула без значения')
+    // Другое написание той же единицы — не другая.
+    await hasNot(line(page, 3), 'другая единица')
+    // Пометка о единице кнопку не держит.
+    assert.equal(await transfer(page).isDisabled(), false)
+    await transfer(page).click()
+    assert.equal(await field(page, 't-3').inputValue(), '1,5')
+    assert.equal(await field(page, 't-2').getAttribute('aria-invalid'), 'true')
     await done()
   })
 

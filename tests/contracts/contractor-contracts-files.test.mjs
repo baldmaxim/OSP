@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import * as XLSXNs from 'xlsx'
 import { buildContracts, derive, totalsOf } from '../../src/pages/contractor-contracts/model/contracts.js'
 import { buildPart } from '../../src/pages/contractor-contracts/model/pdc.js'
-import { KS2_FILE_MB, matchRows, readKs2File } from '../../src/pages/contractor-contracts/model/ks2File.js'
+import { KS2_FILE_MB, matchRows, readKs2File, unitsDiffer } from '../../src/pages/contractor-contracts/model/ks2File.js'
 import {
   buildEstimate, buildKs2, buildKs2Template, buildKs3, buildMaterials, buildPdc, buildRequest,
 } from '../../src/pages/contractor-contracts/model/xlsx.js'
@@ -88,6 +88,17 @@ const find = (table, label) => table.find((line) => line.includes(label))
 const cellsOf = (sheet) => Object.entries(sheet).filter(([key]) => key[0] !== '!').map(([, cell]) => cell)
 const headerRow = (table, first) => table.find((line) => line[0] === first)
 const fileOf = (bytes, name = 'кс-2.xlsx') => new File([bytes], name)
+const readLines = async (file, rows) => (await readKs2File(file, rows)).lines
+// Книга из листов [название, строки, объединения?].
+function bookOf(...sheets) {
+  const book = XLSX.utils.book_new()
+  for (const [name, aoa, merges] of sheets) {
+    const sheet = Array.isArray(aoa) ? XLSX.utils.aoa_to_sheet(aoa) : aoa
+    if (merges) sheet['!merges'] = merges.map((range) => XLSX.utils.decode_range(range))
+    XLSX.utils.book_append_sheet(book, sheet, name)
+  }
+  return fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx', sheetStubs: true }))
+}
 function fileFrom(aoa, name, bookType = 'xlsx') {
   const book = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(aoa), 'Лист1')
@@ -116,7 +127,7 @@ describe('шаблон КС-2 и его загрузка', () => {
     const d = state.derived()
     const built = await buildKs2Template(state.contract, d, null)
     const volumes = { a: 12.5, b: 2.00001, m: 40, x: 0.00001 }
-    const lines = await readKs2File(fileOf(fill(built, volumes)), d.rows)
+    const lines = await readLines(fileOf(fill(built, volumes)), d.rows)
     assert.deepEqual(lines.map((l) => [l.pick, l.how, l.value, l.rounded]), [
       ['a', 'id', '12,5', false], ['b', 'id', '2,00001', false], ['m', 'id', '40', false], ['x', 'id', '0,00001', false],
     ])
@@ -168,7 +179,7 @@ describe('шаблон КС-2 и его загрузка', () => {
   it('старый .xls читается', async () => {
     const d = two().derived()
     const file = fileFrom([['Наименование работ', 'Количество'], ['Укладка керамогранита', 1.5]], 'старая.xls', 'biff8')
-    assert.deepEqual(pickOf(await readKs2File(file, d.rows)), [['Укладка керамогранита', 'exact', 'b', '1,5']])
+    assert.deepEqual(pickOf(await readLines(file, d.rows)), [['Укладка керамогранита', 'exact', 'b', '1,5']])
   })
 })
 
@@ -201,7 +212,7 @@ describe('чужая форма', () => {
       ['', '', 'Всего по акту', '', '', 12.5, '', 1222.5],
       ['Сдал', '', '______', '', '', '(подпись)', '', ''],
     ])
-    assert.deepEqual(pickOf(await readKs2File(file, rows())), [
+    assert.deepEqual(pickOf(await readLines(file, rows())), [
       ['Укладка керамогранита на пол', 'exact', 'tile', '10'], ['Окраска стен', 'exact', 'paintm', '2,5'],
     ])
   })
@@ -221,7 +232,7 @@ describe('чужая форма', () => {
       ['', 'Укладка керамогранита с затиркой швов', 'м2', 100, 1, 8],
       ['', 'Окраска потолков', 'м2', 100, 1, 9],
     ])
-    const lines = await readKs2File(file, rows())
+    const lines = await readLines(file, rows())
     assert.deepEqual(lines.map((l) => [l.how, l.pick, l.candidates, l.value]), [
       ['exact', 'door2', [], '1'], ['many', '', ['door', 'door2'], '2'], ['exact', 'paint2', [], '3'], ['similar', 'floor', [], '4'],
       ['similar', 'clean', [], '5'], ['many', '', ['brick', 'block'], '6'], ['none', '', [], '7'],
@@ -231,7 +242,7 @@ describe('чужая форма', () => {
 
   it('чужой ID не принимается на веру', async () => {
     const file = fileFrom([['ID', 'Наименование', 'Количество'], ['клей', 'Укладка керамогранита на пол', 1], ['floor', 'Как угодно', 2]])
-    assert.deepEqual(pickOf(await readKs2File(file, rows())), [
+    assert.deepEqual(pickOf(await readLines(file, rows())), [
       ['Укладка керамогранита на пол', 'exact', 'tile', '1'], ['Как угодно', 'id', 'floor', '2'],
     ])
   })
@@ -243,7 +254,7 @@ describe('чужая форма', () => {
       ...volumes.map((v) => ['Укладка керамогранита на пол', 'м2', v]),
       ['Окраска стен', '', 'двенадцать 12'],
     ])
-    const lines = await readKs2File(file, rows())
+    const lines = await readLines(file, rows())
     assert.deepEqual(lines.map((l) => [l.value, l.rounded]), [
       ['-2', false], ['12 м2', false], ['по факту', false], ['0,3', false], ['1,23457', true], ['1234,5', false], ['0', true], ['двенадцать 12', false],
     ])
@@ -256,7 +267,7 @@ describe('чужая форма', () => {
     const sheet = XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', 1]])
     sheet.B2 = { t: 'e', v: 0x17 }
     XLSX.utils.book_append_sheet(book, sheet, 'a')
-    const lines = await readKs2File(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
+    const lines = await readLines(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
     assert.deepEqual(lines.map((l) => l.value), ['#REF!'])
   })
 
@@ -264,8 +275,93 @@ describe('чужая форма', () => {
     const book = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', '']]), 'пустой')
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Наименование', 'Количество'], ['Окраска стен', 4]]), 'заполненный')
-    const lines = await readKs2File(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
+    const lines = await readLines(fileOf(XLSX.write(book, { type: 'array', bookType: 'xlsx' })), rows())
     assert.deepEqual(lines.map((l) => l.value), ['4'])
+  })
+
+  // Что прочитано из шапки в несколько ярусов: столбец и объём первой строки.
+  const read = async (...sheets) => {
+    const { column, lines } = await readKs2File(bookOf(...sheets), rows())
+    return [column, lines[0].value]
+  }
+
+  it('шапка в два яруса: берётся «за период», а не «по смете», «ранее» и накопленное — с объединениями и без', async () => {
+    const estimate = [
+      ['Наименование работ', 'Ед. изм.', 'Количество', '', ''],
+      ['', '', 'по смете', 'ранее', 'за отчётный период'],
+      ['Окраска стен', 'м2', 100, 40, 7],
+    ]
+    const growing = [
+      ['Наименование работ', 'Ед. изм.', 'Выполнено работ', ''],
+      ['', '', 'с начала строительства', 'за отчётный период'],
+      ['Окраска стен', 'м2', 47, 7],
+    ]
+    for (const merges of [['A1:A2', 'B1:B2', 'C1:E1'], undefined]) {
+      assert.deepEqual(await read(['КС-2', estimate, merges]), ['Количество / за отчётный период', '7'])
+    }
+    for (const merges of [['A1:A2', 'B1:B2', 'C1:D1'], undefined]) {
+      assert.deepEqual(await read(['КС-2', growing, merges]), ['Выполнено работ / за отчётный период', '7'])
+    }
+    // Три яруса; «в т. ч. за период» под накопленным — объём за период.
+    assert.deepEqual(await read(['КС-2', [
+      ['Наименование работ', 'Выполнено работ', '', ''],
+      ['', 'с начала строительства', '', ''],
+      ['', 'всего', 'в т.ч. за отчётный\nпериод', ''],
+      ['Окраска стен', 47, 7, ''],
+    ]]), ['Выполнено работ / с начала строительства / в т.ч. за отчётный период', '7'])
+  })
+
+  it('шапка в два яруса: деньги не объём; обычная форма читается как прежде', async () => {
+    const usual = [
+      ['Наименование работ', 'Ед. изм.', 'Выполнено работ', '', ''],
+      ['', '', 'количество', 'цена за единицу, руб.', 'стоимость, руб.'],
+      [1, 2, 3, 4, 5],
+      ['Окраска стен', 'м2', 7, 100, 700],
+    ]
+    for (const merges of [['A1:A2', 'B1:B2', 'C1:E1'], undefined]) {
+      assert.deepEqual(await read(['КС-2', usual, merges]), ['Выполнено работ / количество', '7'])
+    }
+    // «за отчётный период» под «Стоимостью» — деньги: количество берётся из своей колонки.
+    assert.deepEqual(await read(['КС-2', [
+      ['Наименование работ', 'Стоимость, руб.', '', 'Количество'],
+      ['', 'с начала работ', 'за отчётный период', ''],
+      ['Окраска стен', 4700, 700, 7],
+    ]]), ['Количество', '7'])
+  })
+
+  it('несколько столбцов количества без «за период» — отказ с названиями', async () => {
+    const file = bookOf(['КС-2', [['Наименование работ', 'Количество', ''], ['', 'факт', 'план'], ['Окраска стен', 7, 9]]])
+    await assert.rejects(readKs2File(file, rows()), /несколько столбцов с количеством \(«Количество \/ факт», «Количество \/ план»\).*Объём за период/)
+  })
+
+  it('читается один лист: первый с «за период», иначе первый с объёмами; остальные названы', async () => {
+    const plain = (name, value) => [name, [['Наименование работ', 'Количество'], ['Окраска стен', value]]]
+    const period = ['акт', [['Наименование работ', 'Объём за период'], ['Окраска стен', 3]]]
+    const pick = async (...sheets) => {
+      const { sheet, column, skipped, lines } = await readKs2File(bookOf(...sheets), rows())
+      return [sheet, column, skipped, lines.map((l) => l.value)]
+    }
+    assert.deepEqual(await pick(plain('Раздел 1', 5), plain('пустой', ''), plain('Раздел 2', 9)), ['Раздел 1', 'Количество', ['Раздел 2'], ['5']])
+    assert.deepEqual(await pick(plain('смета', 5), period), ['акт', 'Объём за период', ['смета'], ['3']])
+    // Лист, где столбец не выбрать, не мешает листу с «за период», но назван.
+    const unclear = ['сводка', [['Наименование работ', 'Количество', ''], ['', 'факт', 'план'], ['Окраска стен', 7, 9]]]
+    assert.deepEqual(await pick(unclear, period), ['акт', 'Объём за период', ['сводка'], ['3']])
+    await assert.rejects(readKs2File(bookOf(unclear, plain('Раздел 2', 9)), rows()), /несколько столбцов с количеством/)
+  })
+
+  it('формула без сохранённого значения видна, пустые оформленные ячейки — не строки', async () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['Наименование работ', 'Количество', 'Ед. изм.'], ['Окраска стен', 5, 'м2'], ['Очистка помещений от мусора', 0, '']])
+    sheet.B3 = { t: 'z', f: '2*3' }
+    for (const ref of ['A4', 'B4', 'C4', 'A5']) sheet[ref] = { t: 'z' }
+    sheet['!ref'] = 'A1:C5'
+    const lines = await readLines(bookOf(['КС-2', sheet]), rows())
+    assert.deepEqual(lines.map((l) => [l.pick, l.value, l.unit]), [['paint2', '5', 'м2'], ['clean', 'формула без значения', '']])
+  })
+
+  it('другая единица отличается от другого написания той же', () => {
+    for (const [a, b] of [['100 м2', 'м2'], ['м', 'м2'], ['т', 'кг'], ['компл', 'шт']]) assert.equal(unitsDiffer(a, b), true, `${a} и ${b}`)
+    for (const [a, b] of [['м²', 'м2'], ['кв. м', 'м2'], ['кв.м.', 'м2'], ['куб. м', 'м3'], ['шт.', 'шт'], ['пог. м', 'м.п.'], ['м.п.', 'м'],
+      ['', 'м2'], ['м2', ' ']]) assert.equal(unitsDiffer(a, b), false, `${a} и ${b}`)
   })
 
   it('выгруженную КС-3 нельзя принять за объёмы', async () => {
@@ -330,10 +426,10 @@ describe('КС-2 и КС-3', () => {
     const sent = present(state, 1, { a: '1', b: '2,00001', x: '3' })
     const built = await buildKs2(state.contract, state.derived(), sent, 'ООО «Проба»')
     const rows = state.derived().rows
-    assert.deepEqual((await readKs2File(fileOf(built.bytes), rows)).map((l) => [l.pick, l.how, l.value]),
+    assert.deepEqual((await readLines(fileOf(built.bytes), rows)).map((l) => [l.pick, l.how, l.value]),
       [['a', 'id', '1'], ['b', 'id', '2,00001'], ['x', 'id', '3']])
     const table = open(built).table.map((line) => line.slice(0, 7))
-    assert.deepEqual((await readKs2File(fileFrom(table), rows)).map((l) => [l.how, l.pick, l.candidates]),
+    assert.deepEqual((await readLines(fileFrom(table), rows)).map((l) => [l.how, l.pick, l.candidates]),
       [['many', '', ['a', 'x']], ['exact', 'b', []], ['many', '', ['a', 'x']]])
   })
 

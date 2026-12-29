@@ -6,7 +6,7 @@ import { IconFileDown, IconUpload } from '../../../components/icons/ActionIcons'
 import { Dialog } from '../../../shared/ui/dialog'
 import { currencySymbol } from '../../../utils/estimateImport'
 import { checkAct } from '../model/contracts'
-import { readKs2File } from '../model/ks2File'
+import { readKs2File, unitsDiffer } from '../model/ks2File'
 import { money, parseQty, periodLabel, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveKs2Template } from '../model/xlsx'
@@ -21,7 +21,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
   const [run, exportError] = useExport()
   const read = async ([picked]) => {
     setError('')
-    try { setFile({ name: picked.name, lines: await readKs2File(picked, derived.rows) }) } catch (e) {
+    try { setFile({ name: picked.name, ...await readKs2File(picked, derived.rows) }) } catch (e) {
       setFile(null)
       setError(e.message)
     }
@@ -49,6 +49,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
   const none = lines.filter((l) => !l.pick).length
   const repeated = lines.filter((l) => moved(l) && used.get(l.pick) > 1).length
   const ready = lines.filter(moved).length
+  const left = lines.filter((l) => l.pick === SKIP).length
   let hint = ''
   if (file && !ready) hint = 'Нет строк для переноса'
   if (repeated) hint = 'Оставьте по одной строке на позицию: у лишней выберите «Не переносить»'
@@ -58,17 +59,20 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
     { key: 'file', title: 'Выбрать файл', done: !!file, note: file ? `строк: ${lines.length}` : 'XLSX или XLS' },
     {
       key: 'match', title: 'Сопоставить строки', done: !!file && !none && !repeated, warn: none > 0 || repeated > 0,
-      note: [none && `без позиции: ${none}`, repeated && `повтор позиции: ${repeated}`].filter(Boolean).join(', ') || (file ? 'все с позицией' : 'с позициями ПДЦ'),
+      note: [none && `без позиции: ${none}`, repeated && `повтор позиции: ${repeated}`, left && `не переносится: ${left}`].filter(Boolean).join(', ')
+        || (file ? 'все с позицией' : 'с позициями ПДЦ'),
     },
     { key: 'apply', title: 'Перенести в акт', done: false, note: `за ${periodLabel(act.periodFrom)}` },
   ])
   const pick = (i, value) => setFile((f) => ({ ...f, lines: f.lines.map((l, at) => (at === i ? { ...l, pick: value, how: 'own' } : l)) }))
+  const otherUnit = (line) => moved(line) && unitsDiffer(line.unit, byId.get(line.pick)?.unit)
   const stateOf = (line) => {
     if (!line.pick) return ['is-off', line.how === 'many' ? 'несколько позиций' : 'нет позиции', true]
     if (line.pick === SKIP) return ['', 'не переносится']
     if (used.get(line.pick) > 1) return ['is-off', 'повтор позиции', true]
     if (bad.has(line.pick)) return ['is-off', 'неверный объём', true]
     if (over.has(line.pick)) return ['is-off', 'больше ПДЦ', true]
+    if (otherUnit(line)) return ['is-wait', 'другая единица, проверьте']
     if (line.how === 'similar') return ['is-wait', 'похоже, проверьте']
     return ['is-done', line.how === 'own' ? 'выбрано' : 'совпало']
   }
@@ -99,6 +103,10 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
       ) : (
         <>
           <div className="ccn-import-file"><b>{file.name}</b>{picker('Другой файл')}</div>
+          <p className="ccn-import-source cab-muted">Лист «{file.sheet}», столбец «{file.column}»</p>
+          {file.skipped.length > 0 && (
+            <p className="ctp-note is-warn" role="note">Объёмы есть и на других листах, они не прочитаны: {file.skipped.map((sheet) => `«${sheet}»`).join(', ')}.</p>
+          )}
           <ul className="ccn-match" aria-label="Строки файла">
             {lines.map((line, i) => {
               const [chip, state, wrong] = stateOf(line)
@@ -116,6 +124,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
                   <span className="ccn-match-state">
                     <span className={`cab-chip ${chip}`}>{state}</span>
                     {used.get(line.pick) > 1 && <small>строка файла {line.sourceRow}</small>}
+                    {otherUnit(line) && <small>в файле «{line.unit}», в ПДЦ «{position.unit}»</small>}
                     {position && <small>остаток {qty(fromQtyUnits(position.rest))} {position.unit}</small>}
                   </span>
                 </li>
@@ -124,6 +133,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
           </ul>
           <p className="ccn-import-total">
             <span>Сумма{vatWords(mode) && ` ${vatWords(mode)}`}: <b title={totalsHint(check.total)}>{money(mainOf({ ...check.total, mode: derived.pdc.mode }))} {currencySymbol(contract.currency)}</b></span>
+            {left > 0 && <span>не переносится: {left}</span>}
             {check.over.length > 0 && <span className="ccn-over">больше ПДЦ: {check.over.length} — исправьте после переноса</span>}
             {check.bad.length > 0 && <span className="ccn-over">неверный объём: {check.bad.length} — исправьте после переноса</span>}
             <span className="cab-muted">Прежние объёмы черновика заменятся</span>
