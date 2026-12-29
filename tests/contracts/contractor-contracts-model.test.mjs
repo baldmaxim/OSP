@@ -188,7 +188,7 @@ describe('состав договора и ПДЦ', () => {
     assert.deepEqual(contractOf([base(), change('7', 'c', { changed_fields: ['work_end_date'] })]).gaps, [])
   })
 
-  it('ДС изменило НДС или валюту без своей ПСДЦ — своя пометка; изменило и цену — одна, о цене', () => {
+  it('ДС изменило НДС или валюту без своей ПСДЦ — своя пометка; изменило и цену — одна, названо и то и другое', () => {
     for (const over of [{ vat_rate: '10.00', changed_fields: ['vat_rate'] }, { amount_includes_vat: false, changed_fields: ['amount_includes_vat'] },
       { currency: 'USD', changed_fields: ['currency'] }]) {
       const c = contractOf([base(), change('1', 'c', over)])
@@ -198,7 +198,25 @@ describe('состав договора и ПДЦ', () => {
       assert.equal(gapText(c.gaps[0]), 'ДС № 1 изменило НДС или валюту, ПДЦ ещё не обновлена')
     }
     const both = contractOf([base(), change('1', 'c', { currency: 'USD', contract_amount: '5.00', changed_fields: ['currency', 'contract_amount'] })])
-    assert.deepEqual(both.gaps, [{ number: '1', reason: 'price-changed' }])
+    assert.deepEqual(both.gaps, [{ number: '1', reason: 'price-terms-changed' }])
+    assert.equal(gapText(both.gaps[0]), 'ДС № 1 изменило цену, НДС или валюту, ПДЦ ещё не обновлена')
+  })
+
+  it('часть с ПДЦ в другой валюте в суммы не входит и названа; единственная ПДЦ в своей валюте — входит', () => {
+    const usd = extra('7', { currency: 'USD', ...applied('e7', '100.00') })
+    const c = contractOf([base(), usd, extra('8', applied('e8', '5.00'))])
+    assert.equal(c.currency, 'RUB')
+    assert.deepEqual(c.refs.map((r) => [r.psdcId, r.total, r.otherCurrency]), [['p0', 10000, undefined], [null, null, 'USD'], ['e8', 500, undefined]])
+    assert.deepEqual(c.gaps, [{ number: '7', reason: 'other-currency', currency: 'USD' }])
+    assert.equal(gapText(c.gaps[0]), 'ДС № 7 — ПДЦ в другой валюте (USD), в суммы не входит')
+    const d = derive(c, null, undefined)
+    assert.deepEqual([d.pdc.own, d.pdc.currency, d.incomplete], [10500, 'RUB', true])
+    // Основной договор без ПДЦ: валюту задаёт первая часть с ПДЦ, и складывать ей не с чем.
+    const only = contractOf([doc('c', { contract_amount: '10' }), usd])
+    assert.deepEqual([only.currency, only.refs[1].psdcId, only.gaps.map((g) => g.reason)], ['USD', 'e7', ['no-pdc']])
+    // Основной договор в другой валюте, чем доп. работы: его суммы остаются, чужие — нет.
+    const main = contractOf([doc('c', { currency: 'USD', ...applied('p0', '100.00') }), extra('7', applied('e7', '100.00'))])
+    assert.deepEqual([main.currency, main.gaps], ['USD', [{ number: '7', reason: 'other-currency', currency: 'RUB' }]])
   })
 
   it('валюта договора — у документа, чья ПДЦ выбрана; без ПДЦ — действующая', () => {

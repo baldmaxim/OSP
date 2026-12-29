@@ -4,7 +4,7 @@
 import saveAs from 'file-saver'
 import { currencySymbol } from '../../../utils/estimateImport.js'
 import { safeFileName } from '../../../utils/fileNames.js'
-import { WAYS, formName, gapText, requestTitle, sumTotals, totalsOf } from './contracts.js'
+import { WAYS, dmTotalsOf, formName, gapText, requestTitle, sumTotals, totalsOf } from './contracts.js'
 import { parseQty, periodLabel, periodRange, ruDate } from './format.js'
 import { fromQtyUnits } from './money.js'
 
@@ -140,8 +140,9 @@ export function buildPdc(contract, derived, partKeys) {
         // Строка материала: его количество по норме и цена за единицу материала.
         if (row.hasMaterial) {
           rows.push({
-            cells: ['', dm, row.material, row.unit, count(row.need), count(row.norm), money(row.matUnitPrice), '', '', money(row.matCost),
-              '', '', '', row.maker],
+            // Давальческий — «не в цене», как на экране: столбец стоимости складывается в итог раздела.
+            cells: ['', dm, row.material, row.unit, count(row.need), count(row.norm), money(row.matUnitPrice), '', '',
+              row.dm ? 'не в цене' : money(row.matCost), '', '', '', row.maker],
           })
         }
       }
@@ -218,7 +219,7 @@ export function buildEstimate(object, items, organization, selection = '') {
           { fill: FILL.section, bold: true }))
         for (const row of derived.rowsBySection.get(section.id) || []) {
           rows.push({
-            cells: [ref, row.code, row.name, row.unit, count(row.volume), money(row.dm ? 0 : row.matCost), money(row.workCost),
+            cells: [ref, row.code, row.name, row.unit, count(row.volume), row.dm ? 'ДМ' : money(row.matCost), money(row.workCost),
               money(row.total), money(derived.presentedAmount(row.id))],
           })
         }
@@ -234,6 +235,13 @@ export function buildEstimate(object, items, organization, selection = '') {
       rows.push(total(['', '', line.label, '', '', own ? money(grand.materials) : '', own ? money(grand.works) : '', money(grand[line.key]),
         own ? money(grand.done) : '']))
     }
+  }
+  // Материалы СУ-10 в итоги не входят — отдельной строкой, по тем же правилам НДС и валют, что на экране.
+  const dm = sumTotals(list.filter((x) => x.sums && x.derived.rows.some((row) => row.dm)).map((x) => dmTotalsOf(x.derived, x.derived.rows)))
+  const value = dm && (dm.mode === 'mixed' ? dm.net : dm.own)
+  if (dm?.currency && value !== 0) {
+    const words = `${VAT_WORDS[dm.mode === 'mixed' ? 'without' : dm.mode]}, ${currencySymbol(dm.currency)}`
+    rows.push({ cells: ['', '', `Материалы СУ-10, в цену не входят (${words})`, '', '', money(value)] })
   }
   return book('Смета', `Смета по объекту — ${object.name}.xlsx`, [18, 8, 52, 8, 11, 18, 18, 20, 21], rows)
 }

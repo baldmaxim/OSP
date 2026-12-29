@@ -535,6 +535,35 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await done()
   })
 
+  it('часть в другой валюте: в реестре, шапке и ПДЦ не складывается и названа, её ведомость не читается', async () => {
+    const part = (name, matPrice) => ({ vat: '22', included: true, rows: [
+      { kind: 'section', id: `${name}-s`, number: '1', name: 'Раздел', parent: null },
+      { kind: 'work', id: `${name}-1`, number: '1.1', name, unit: 'шт', volume: '1', matPrice, workPrice: 0, parent: `${name}-s` },
+    ] })
+    const { page, done } = await open('', { extra: {
+      contracts: [
+        contract('c-usd', { contract_number: 'ДП-160', work_name: 'Подъёмники', psdc_applied_id: 'p-rub' }),
+        contract('c-usd-ds', { record_type: 'ds_extra', parent_contract_id: 'c-usd', root_contract_id: 'c-usd', display_id: 161, contract_number: '1',
+          currency: 'USD', psdc_applied_id: 'p-usd' }),
+      ],
+      psdc: { 'p-rub': part('Монтаж подъёмника', 1000), 'p-usd': part('Импортная лебёдка', 100) },
+    } })
+    await page.evaluate(() => {
+      const real = window.__fakeRpc.psdc_get_rows
+      window.__asked = []
+      window.__fakeRpc.psdc_get_rows = (args) => { window.__asked.push(args.p_psdc_id); return real(args) }
+    })
+    for (const expected of ['1 000,00 с НДС', 'ПДЦ неполная: ДС № 1']) await has(row(page, 'c-usd'), expected)
+    await row(page, 'c-usd').getByRole('link', { name: /Перейти к договору/ }).click()
+    await table(page).waitFor({ timeout: WAIT })
+    await has(head(page), 'ДС № 1 — ПДЦ в другой валюте (USD), в суммы не входит.')
+    await has(page.locator('.bid-vs-wrap'), 'в другой валюте (USD)')
+    assert.deepEqual(await positions(page), ['Монтаж подъёмника'])
+    assert.ok((await foot(page))[0].startsWith('ИТОГО с НДС 1 000,00'), (await foot(page)).join(' / '))
+    assert.deepEqual(await page.evaluate(() => window.__asked), ['p-rub'])
+    await done()
+  })
+
   it('материалы СУ-10 в разных режимах НДС — «без НДС» в шапке и в своде; скачанная смета называет то, чего в ней нет', async () => {
     const { page, done } = await open('&object=co-1', { extra: DM_EXTRA })
     await page.locator('.vor-grid tbody tr.bid-kp-doc').first().waitFor({ timeout: WAIT })

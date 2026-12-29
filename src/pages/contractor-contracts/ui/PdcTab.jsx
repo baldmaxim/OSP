@@ -115,7 +115,7 @@ export default function PdcTab({ contract, derived }) {
   const partLabel = (part) => (totals.all.mode === 'mixed' ? `${part.ref.label} · ${vatWords(vatMode(part.vat))}` : part.ref.label)
   const items = [
     ...parts.map((part) => ({ key: part.ref.key, label: partLabel(part), sums: totalSums(totals.parts.get(part.ref.key)) })),
-    ...missing.map((ref) => ({ key: ref.key, label: ref.label, note: 'ПДЦ не загружена' })),
+    ...missing.map((ref) => ({ key: ref.key, label: ref.label, note: ref.otherCurrency ? `в другой валюте (${ref.otherCurrency})` : 'ПДЦ не загружена' })),
   ]
   const partKeys = shownParts.map((part) => part.ref.key)
 

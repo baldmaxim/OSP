@@ -58,29 +58,41 @@ function branchPart(base, index) {
     ...terms.vat,
     changeNumber: chosen?.record_type === DOC_TYPE.CHANGE ? chosen.contract_number || NO_DS_NUMBER : null,
   }
+  const number = base.contract_number || ''
   // Без ПДЦ названа сама часть; с ПДЦ — ДС после выбранного документа, изменившие цену, НДС или валюту.
   const gaps = chosen
     ? done.slice(at + 1).flatMap((d) => {
       const changed = d.changed_fields || []
-      let reason = TERMS.some((field) => changed.includes(field)) ? 'terms-changed' : null
-      if (changed.includes('contract_amount')) reason = 'price-changed'
-      return reason ? [{ number: d.contract_number || '', reason }] : []
+      const what = [changed.includes('contract_amount') && 'price', TERMS.some((field) => changed.includes(field)) && 'terms'].filter(Boolean)
+      return what.length ? [{ number: d.contract_number || '', reason: `${what.join('-')}-changed` }] : []
     })
-    : [{ number: extra ? base.contract_number || '' : null, reason: 'no-pdc' }]
-  return { ref, gaps, currency: chosen ? terms.currency : null }
+    : [{ number: extra ? number : null, reason: 'no-pdc' }]
+  return { number, ref, gaps, currency: chosen ? terms.currency || 'RUB' : null }
 }
 
 export const gapName = (number) => (number == null ? 'основной договор' : dsName(number))
-const GAP_WORDS = { 'price-changed': 'изменило цену', 'terms-changed': 'изменило НДС или валюту' }
+const GAP_WORDS = {
+  'price-changed': 'изменило цену', 'terms-changed': 'изменило НДС или валюту', 'price-terms-changed': 'изменило цену, НДС или валюту',
+}
 /** Пропуск «ПДЦ неполная» словами — на экране и в выгрузках. */
-export const gapText = ({ number, reason }) => (reason === 'no-pdc'
-  ? `${gapName(number)} — ПДЦ не загружена`
-  : `${gapName(number)} ${GAP_WORDS[reason]}, ПДЦ ещё не обновлена`)
+export const gapText = ({ number, reason, currency }) => {
+  if (reason === 'no-pdc') return `${gapName(number)} — ПДЦ не загружена`
+  if (reason === 'other-currency') return `${gapName(number)} — ПДЦ в другой валюте (${currency}), в суммы не входит`
+  return `${gapName(number)} ${GAP_WORDS[reason]}, ПДЦ ещё не обновлена`
+}
 
 function buildContract(root, index, engineers) {
   const { view } = currentTerms(root, index)
   const tree = flattenTree(root, index).map((node) => node.doc)
   const branches = [root, ...liveExtraBranches(root, index).filter(isCompleted)].map((base) => branchPart(base, index))
+  // Суммы в разных валютах не складываются: валюта договора — первой части с ПДЦ (основная впереди), часть в другой
+  // остаётся без своей ПДЦ и названа в «ПДЦ неполная».
+  const currency = branches.find((b) => b.currency)?.currency
+  for (const branch of branches) {
+    if (!branch.currency || branch.currency === currency) continue
+    branch.ref = { ...branch.ref, psdcId: null, total: null, otherCurrency: branch.currency }
+    branch.gaps = [{ number: branch.number, reason: 'other-currency', currency: branch.currency }]
+  }
   const refs = branches.map((b) => b.ref)
   const amount = registryAmount(root, index)
   return {
@@ -88,8 +100,8 @@ function buildContract(root, index, engineers) {
     number: root.contract_number || '',
     date: root.contract_date || '',
     status: STATUS[root.status],
-    // Суммы ПДЦ — в валюте её документа (основной части, без неё — первой с ПДЦ); без ПДЦ — в действующей, вместе с суммой договора.
-    currency: branches.find((b) => b.currency)?.currency || view.currency || 'RUB',
+    // Суммы ПДЦ — в валюте её документа; без ПДЦ — в действующей, вместе с суммой договора.
+    currency: currency || view.currency || 'RUB',
     object: { id: root.object_id || null, name: root.objects?.name || NO_OBJECT, address: root.objects?.address || '' },
     subject: view.work_name || '',
     start: view.work_start_date || '',
@@ -112,10 +124,11 @@ function buildContract(root, index, engineers) {
  * object: { id (null — без объекта), name, address }, subject, start, end, engineer: { name, phone } | null,
  * amount (сумма договора в копейках, null — суммы нет),
  * refs: PartRef[] — основная часть и завершённые ветки доп. работ: { key (ID основания ветки), label, documentId,
- *   psdcId | null, total: копейки | null, vatRate, vatIncluded, changeNumber: № ДС на изменение, чья ПДЦ взята, | null },
+ *   psdcId | null, total: копейки | null, vatRate, vatIncluded, changeNumber: № ДС на изменение, чья ПДЦ взята, | null,
+ *   otherCurrency — только у части с ПДЦ в чужой валюте: psdcId и total у неё null },
  * pending: [{ number, status: 'signing' | 'paused' }] — ДС вне сумм,
- * gaps: [{ number: № ДС | null — основной договор, reason: 'no-pdc' | 'price-changed' | 'terms-changed' }] — непустой список
- *   значит «ПДЦ неполная»,
+ * gaps: [{ number: № ДС | null — основной договор, reason: 'no-pdc' | 'price-changed' | 'terms-changed' |
+ *   'price-terms-changed' | 'other-currency', currency — у последней }] — непустой список значит «ПДЦ неполная»,
  * docs: [{ id, number }] — документы с файлами: первым сам договор, затем видимые ДС.
  */
 export function buildContracts({ docs, engineers }) {

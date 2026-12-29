@@ -43,7 +43,7 @@ const sumRows = (rows) => fixed(rows.reduce((sum, r) => sum + Number(r.total_cos
 // Договор из частей: [{ rows, rate, included }]; первая — основной договор, остальные — доп. работы.
 function setup(specs, { over = {}, acts = [], requests = [], docs = [] } = {}) {
   const list = specs.map((spec, i) => {
-    const vat = { vat_rate: spec.rate === undefined ? '22.00' : spec.rate, amount_includes_vat: spec.included ?? true }
+    const vat = { vat_rate: spec.rate === undefined ? '22.00' : spec.rate, amount_includes_vat: spec.included ?? true, currency: spec.currency || 'RUB' }
     const common = { ...vat, psdc_total: sumRows(spec.rows) }
     return i ? extra(`e${i}`, { ...common, contract_number: String(i) }) : doc('c', { ...common, ...over })
   })
@@ -672,6 +672,55 @@ describe('ПДЦ, смета, материалы', () => {
     const head = headerRow(both, 'Договор')
     assert.deepEqual(head.slice(10), ['Цена', 'Стоимость', 'Цены указаны'])
     assert.deepEqual([...new Set(both.slice(both.indexOf(head) + 1).map((line) => line[12]))], ['с НДС, ₽', 'без НДС, $'])
+  })
+})
+
+describe('часть в другой валюте и материалы СУ-10', () => {
+  const object = { name: 'Дом', address: '' }
+  const estimate = async (...states) => open(await buildEstimate(object, states.map((s) => ({ contract: s.contract, derived: s.derived() })), 'ООО «Проба»')).table
+
+  it('часть в другой валюте: нет в смете, шаблоне, КС-2, ПДЦ, материалах и заявке — и названа в них', async () => {
+    const usd = [section('t1', '1'), work('x', { name: 'Импортный подъёмник', materialPrice: 40, workPrice: 60 })]
+    const state = setup([{ rows: [section('s1', '1'), work('a', { materialPrice: 400, workPrice: 600 })] }, { rows: usd, currency: 'USD' }])
+    const d = state.derived()
+    const sent = present(state, 1, { a: '1' })
+    const q = { number: 1, state: 'draft', way: 'su10', fields: {}, files: [], input: { a: '1' } }
+    const built = {
+      смета: await buildEstimate(object, [{ contract: state.contract, derived: d }], 'ООО «Проба»'),
+      шаблон: await buildKs2Template(state.contract, d, null),
+      ПДЦ: await buildPdc(state.contract, d, d.parts.map((p) => p.ref.key)),
+      материалы: await buildMaterials([{ contract: state.contract, derived: d }], 'Дом'),
+      заявка: await buildRequest(state.contract, state.derived(), q, 'ООО «Проба»'),
+      'КС-2': await buildKs2(state.contract, state.derived(), sent, 'ООО «Проба»'),
+    }
+    for (const [name, file] of Object.entries(built)) {
+      const text = open(file).table.map((line) => line.join(' | ')).join('\n')
+      assert.doesNotMatch(text, /Импортный подъёмник|\$/, name)
+      if (['смета', 'ПДЦ'].includes(name)) assert.match(text, /ДС № 1 — ПДЦ в другой валюте \(USD\), в суммы не входит/, name)
+    }
+    assert.deepEqual([totalsOf(d, d.rows).own, d.rows.map((r) => r.id)], [100000, ['a']])
+  })
+
+  it('ДМ: в ПДЦ «не в цене», в смете — «ДМ» и материалы СУ-10 под итогами', async () => {
+    const state = two()
+    const pdc = open(await buildPdc(state.contract, state.derived(), ['c', 'e1'])).table
+    const header = headerRow(pdc, '№ п/п')
+    const at = pdc.findIndex((line) => line[0] === '1.1.1' && line[1] === 'ДМ')
+    assert.deepEqual([pdc[at][9], pdc[at + 1][9], header[9]], ['', 'не в цене', 'Стоимость материалов с НДС, ₽'])
+
+    const table = await estimate(state)
+    assert.equal(find(table, 'Монтаж плинтуса')[5], 'ДМ')
+    const line = find(table, 'Материалы СУ-10, в цену не входят (с НДС, ₽)')
+    assert.equal(line[5], 3600)
+    assert.ok(table.indexOf(line) > table.indexOf(find(table, 'Всего с НДС')))
+
+    const rowsDm = () => [section('s1', '1'), work('m', { materialPrice: 100, workPrice: 1, dm: true })]
+    const without = await estimate(setup([{ rows: rowsDm(), included: false }]))
+    assert.equal(find(without, 'Материалы СУ-10, в цену не входят (без НДС, ₽)')[5], 100)
+    const mixed = await estimate(state, setup([{ rows: rowsDm(), included: false }]))
+    assert.equal(find(mixed, 'Материалы СУ-10, в цену не входят (без НДС, ₽)')[5], 3050.82)
+    const none = await estimate(setup([{ rows: [section('s1', '1'), work('a', { materialPrice: 1 })] }]))
+    assert.equal(none.some((l) => String(l[2]).startsWith('Материалы СУ-10')), false)
   })
 })
 
