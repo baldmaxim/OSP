@@ -1088,6 +1088,66 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  // Карточка не прочиталась — это не «в карточке пусто»: ответы «Моей компании» на её поля не должны переписать анкету тендера.
+  it('карточка компании не читается: её поля в анкете не переписываются и КП не подтверждается; «Повторить» возвращает обычную работу', async () => {
+    const { page, errors, close } = await open('&cardFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await joinAndRead(page)
+      const formSaves = () => calls(page, 'bid_form_save')
+      // Ответ о компании без связи с карточкой («Наличие СРО») записывается в анкету как обычно — по этой записи видно, что сверка прошла.
+      await page.waitForFunction(() => window.__bidCalls.some((c) => c.fn === 'bid_form_save'), null, { timeout: 30000 })
+      assert.deepEqual((await formSaves()).map((c) => c.answers), [{ 'f-sro': 'да, 500 000 ₽' }])
+      const stored = () => page.evaluate(() => Object.fromEntries(Object.entries(window.__fakeDb.tender_bid_forms
+        .find((f) => f.tender_id === 't-open' && f.counterparty_id === 'cp-alpha').answers).map(([k, v]) => [k, v.value])))
+      const answers = await stored()
+      assert.deepEqual([answers['f-name'], answers['f-vat'], answers['f-site']], ['ООО Альфа', '22 %', undefined])
+
+      // Понятное состояние: плашка с повтором; подтвердить нельзя, а цены вводятся и пишутся.
+      const note = page.locator('.bid-ws .bid-note', { hasText: 'Сведения о компании не загрузились' })
+      await note.getByRole('button', { name: 'Повторить' }).waitFor()
+      const confirm = page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' })
+      await confirm.waitFor()
+      assert.equal(await confirm.isDisabled(), true)
+      assert.equal(await page.locator('.kp-confirm').getAttribute('title'), 'Сведения о компании не загрузились')
+      await bidTab(page, 'Материалы').click()
+      const price = page.locator('.bid-vor tbody tr', { hasText: 'Бетон В25 W8' }).locator('.bid-money-input')
+      await retype(page, price, '1500')
+      await price.press('Tab')
+      await page.waitForFunction(() => window.__bidCalls.some((c) => c.fn === 'bid_rates_save' && c.rows.some((r) => r.price === 1500)), null, { timeout: 10000 })
+      assert.equal(await confirm.isDisabled(), true)
+      assert.equal((await calls(page, 'bid_kp_confirm')).length, 0)
+
+      // Связь восстановилась: «Повторить» читает карточку, в анкету дописывается её поле без значения в карточке — и КП подтверждается.
+      await page.evaluate(() => { window.__fakeRpc.contractor_org_card = window.__cardRpc })
+      await note.getByRole('button', { name: 'Повторить' }).click()
+      await page.waitForFunction(() => window.__bidCalls.filter((c) => c.fn === 'bid_form_save').length === 2, null, { timeout: 30000 })
+      assert.deepEqual((await formSaves()).at(-1).answers, { 'f-site': 'alpha.ru' })
+      await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.waitForFunction(() => window.__fakeKp['t-open'].reset_at === null, null, { timeout: 30000 })
+      assert.equal((await calls(page, 'bid_kp_confirm')).length, 1)
+      assert.equal(await note.count(), 0)
+      assert.equal((await stored())['f-vat'], '22 %')
+      assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Ни одно поле анкеты не связано с карточкой — её сбой расценке и подтверждению не мешает.
+  it('карточка компании не читается, а в анкете нет её полей: КП подтверждается как обычно', async () => {
+    const { page, errors, close } = await open('&cardFail=1&formDone=1')
+    try {
+      await joinAndRead(page)
+      await priceAll(page)
+      await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.waitForFunction(() => window.__fakeKp['t-open']?.confirmed_at, null, { timeout: 30000 })
+      assert.equal(await page.locator('.bid-ws .bid-note', { hasText: 'Сведения о компании не загрузились' }).count(), 0)
+      assert.deepEqual(errors.filter((m) => !/Сбой чтения карточки/.test(m)), [])
+    } finally {
+      await close()
+    }
+  })
+
   it('что изменилось в ВОР: отметки в строках и в сводке, убранное — списком, цену можно перенести; неподтверждённая версия — не в расценке', async () => {
     const { page, errors, close } = await open('&vorChanges=1&heldVor=1')
     try {

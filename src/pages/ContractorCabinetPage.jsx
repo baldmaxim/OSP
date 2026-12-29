@@ -236,6 +236,11 @@ function ContractorCabinetPage() {
   // Сведения о компании нужны вкладке «Моя компания» и расценке. undefined — ещё читаются.
   const [orgCard, setOrgCard] = useState(undefined)
   const [orgCardError, setOrgCardError] = useState('')
+  const [orgCardTry, setOrgCardTry] = useState(0)
+  // Расценке — карточка или отметка сбоя с повтором: «не прочиталась» — не то же, что «в карточке пусто» (BidWorkspace).
+  const bidCard = useMemo(
+    () => (orgCardError ? { loadFailed: true, retry: () => setOrgCardTry((n) => n + 1) } : orgCard),
+    [orgCard, orgCardError])
 
   useEffect(() => {
     if (!previewActive || !cpId) { setPreviewAccount(null); setPreviewAccountError(''); return undefined }
@@ -274,7 +279,7 @@ function ContractorCabinetPage() {
       .then((row) => { if (!cancelled) setOrgCard(row) })
       .catch((e) => { if (!cancelled) { setOrgCard(null); setOrgCardError(e.message || String(e)) } })
     return () => { cancelled = true }
-  }, [cpId, previewActive, previewAccount])
+  }, [cpId, previewActive, previewAccount, orgCardTry])
 
   // Ответы организации на поля анкеты о компании (миграция 20270115): общие для «Моей компании» и анкеты каждого тендера.
   // undefined — читаются; null — таблицы ещё нет (анкета — каждый тендер отдельно, как раньше); иначе { id поля: { label, value } }.
@@ -474,7 +479,7 @@ function ContractorCabinetPage() {
               previewCounterpartyId={previewActive ? cpId : null}
               previewAccountId={previewActive ? effectiveAccountId : null}
               tenderNumbers={tenderNumbers}
-              companyCard={orgCardError ? null : orgCard}
+              companyCard={bidCard}
               companyAnswers={companyAnswers}
               onCompanyAnswers={setCompanyAnswers}
               backTo={activeTender.isOpen === false ? '/contractor?list=done' : '/contractor'}
