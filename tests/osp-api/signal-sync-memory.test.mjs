@@ -25,6 +25,12 @@ const CPUS = /cpus:\s*([\d.]+)/.exec(apiBlock)[1]
 const FOLDERS = 30_000
 const BIG_ITEMS = 15_000
 const SMALL_FOLDERS = 1_000 // папки по 2 элемента
+// В дереве задачи node_modules — ссылка на главное дерево, а в контейнере её цели нет («не найден пакет pg»). Настоящий
+// каталог монтируется ровно туда, куда ссылка указывает изнутри /app (и для абсолютной, и для относительной цели).
+const DEPS = path.join(SERVER, 'node_modules')
+const DEPS_MOUNT = fs.lstatSync(DEPS, { throwIfNoEntry: false })?.isSymbolicLink()
+  ? ['-v', `${fs.realpathSync(DEPS)}:${path.posix.resolve('/app', fs.readlinkSync(DEPS))}:ro`]
+  : []
 // Потолок контейнера 384 МБ; холостой API ~103 МБ; остаётся ~250 МБ на обход (замер ревизии: 50 000 папок — пик 250 МБ вместе с
 // самим процессом замера). Пик процесса обхода — не больше 260 МБ.
 const PEAK_LIMIT_MB = 260
@@ -114,7 +120,7 @@ console.log(JSON.stringify({
 describe('SIGNAL: обход большого дерева в контейнере с потолками API (С-39)', { skip, timeout: 600_000 }, () => {
   it(`${FOLDERS} папок и папка в ${BIG_ITEMS} элементов: без нехватки памяти (${MEMORY}, ${CPUS} ядра), все строки в staging, пик < ${PEAK_LIMIT_MB} МБ`, () => {
     const res = spawnSync('docker', ['run', '--rm', '--memory', MEMORY, '--memory-swap', MEMORY, '--cpus', CPUS,
-      '-v', `${SERVER}:/app:ro`, '-w', '/app', IMAGE, 'node', '--input-type=module', '-e', SCRIPT],
+      '-v', `${SERVER}:/app:ro`, ...DEPS_MOUNT, '-w', '/app', IMAGE, 'node', '--input-type=module', '-e', SCRIPT],
     { encoding: 'utf8', timeout: 540_000 })
     assert.notEqual(res.status, 137, 'контейнер убит по памяти')
     assert.equal(res.status, 0, res.stdout + res.stderr)
