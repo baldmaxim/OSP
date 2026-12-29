@@ -1,10 +1,12 @@
 // КОПИЯ src/utils/contractNumbering.js — не править здесь: правка в оригинале, затем node scripts/sync-osp-api-shared.mjs
-// Нумерация договоров подряда по объектам (решение пользователя 10.11.2026, файл «Нумерация_договоров_по_объектам.xlsx»):
-//   КОД ОБЪЕКТА-ДП-ГГ-НОМЕР, например АЛИЯ-ДП-26-001 — код объекта, «ДП» — договор подряда, год регистрации, порядковый номер.
-//   • Счётчик — на объект и год, общий для всех подрядчиков: новый договор получает следующий номер, в том числе повторный
+// Нумерация договоров по объектам (решение пользователя 10.11.2026, файл «Нумерация_договоров_по_объектам.xlsx»):
+//   КОД ОБЪЕКТА-МЕТКА-ГГ-НОМЕР, например АЛИЯ-ДП-26-001 — код объекта, метка вида договора, год регистрации, порядковый номер.
+//   • Вид договора (contracts.contract_kind, миграция 20270431, решения владельца 29–30.12.2026): подряд — ДП, реализация — ДР,
+//     аренда — ДА, услуги — ДУ. Вид есть только у договора: у ДС его нет; пустой — «не указан».
+//   • Счётчик — на объект, вид и год, общий для всех подрядчиков: новый договор получает следующий номер, в том числе повторный
 //     договор с тем же подрядчиком. В новом году — снова с 001.
-//   • Номер присваивает база при сохранении (миграция 20270429, решения владельца 29.12.2026): в форме нового договора, договорам из
-//     заявок «Заключение ДП» и «Проверка ДП». Форма показывает следующий номер заранее; свой вписывает только администратор.
+//   • Номер присваивает база при сохранении (миграция 20270431): в форме нового договора и договорам из заявок на заключение и
+//     проверку. Форма показывает следующий номер заранее; свой вписывает только администратор.
 //   • Импорт из Excel — исключение: номера из файла.
 //   • Счётчик только растёт — номер удалённого договора снова не выдаётся (таблица contract_number_counters).
 //   • Полный номер, в том числе не по схеме, не повторяется: fullNumberKey ниже, в базе — contract_number_full_key.
@@ -14,7 +16,18 @@
 // сторожит tests/tender/contract-numbering-db.test.mjs: заглавные буквы, латиница-двойник = кириллица (С и C, А и A…),
 // ведущие нули номера не важны (АЛИЯ-ДП-26-1 = АЛИЯ-ДП-26-001). Меняете правило — меняйте обе стороны новой миграцией.
 
-export const NUMBER_MARK = 'ДП'
+export const CONTRACT_KINDS = [
+  { value: 'podryad', label: 'Подряд', mark: 'ДП' },
+  { value: 'sale', label: 'Реализация', mark: 'ДР' },
+  { value: 'lease', label: 'Аренда', mark: 'ДА' },
+  { value: 'service', label: 'Услуги', mark: 'ДУ' },
+]
+// Вид нового договора; его счётчик и ключ номера — прежние, без метки вида.
+export const DEFAULT_KIND = 'podryad'
+const KIND_BY_VALUE = new Map(CONTRACT_KINDS.map((k) => [k.value, k]))
+const KIND_BY_MARK = new Map(CONTRACT_KINDS.map((k) => [k.mark, k.value]))
+export const kindLabel = (kind) => KIND_BY_VALUE.get(kind)?.label || ''
+export const kindMark = (kind) => KIND_BY_VALUE.get(kind)?.mark || ''
 export const CODE_MAX_LENGTH = 20
 export const SEQ_DIGITS = 3
 
@@ -24,7 +37,7 @@ const EDGE_SPACES = /^[ \t\r\n\u00a0]+|[ \t\r\n\u00a0]+$/g
 const ALLOWED = /^[0-9A-Za-zА-Яа-яЁё.-]+$/
 // Код после приведения: с буквы или цифры, ими же заканчивается.
 const CODE_SHAPE = /^[0-9A-ZА-ЯЁ](?:[0-9A-ZА-ЯЁ.-]*[0-9A-ZА-ЯЁ])?$/
-const NUMBER_SHAPE = /^([0-9A-ZА-ЯЁ.-]+)-ДП-([0-9]{2})-([0-9]{1,6})$/
+const NUMBER_SHAPE = /^([0-9A-ZА-ЯЁ.-]+)-(ДП|ДР|ДА|ДУ)-([0-9]{2})-([0-9]{1,6})$/
 // Латинские буквы, неотличимые на глаз от кириллических: в ключе — кириллица.
 const LOOKALIKE = { A: 'А', B: 'В', C: 'С', E: 'Е', H: 'Н', K: 'К', M: 'М', O: 'О', P: 'Р', T: 'Т', X: 'Х', Y: 'У' }
 
@@ -59,21 +72,39 @@ export function codeProblem(code) {
   return null
 }
 
-// Разбор номера по схеме: { codeKey, year, seq } или null — номер не по схеме (старый вид, ДС, «№ 5» и т. п.).
-export function parseContractNumber(number) {
+// Разбор номера по схеме любого вида: { codeKey, kind, year, seq } или null — номер не по схеме (старый вид, ДС, «№ 5» и т. п.).
+export function parseSchemeNumber(number) {
   const n = normalize(number)
   const m = n && NUMBER_SHAPE.exec(n)
   if (!m) return null
   const key = codeKey(m[1])
-  const seq = Number(m[3])
+  const seq = Number(m[4])
   if (!key || seq < 1) return null
-  return { codeKey: key, year: 2000 + Number(m[2]), seq }
+  return { codeKey: key, kind: KIND_BY_MARK.get(m[2]), year: 2000 + Number(m[3]), seq }
 }
 
-// Ключ номера (= contract_number_key в базе): «КОД|ГГГГ|N»; по нему база не даёт двум договорам один номер.
+// Номер подряда (КОД-ДП-ГГ-NNN): { codeKey, year, seq } или null. Им пользуются сверка с Signal и уникальный индекс базы.
+export function parseContractNumber(number) {
+  const p = parseSchemeNumber(number)
+  return p?.kind === DEFAULT_KIND ? { codeKey: p.codeKey, year: p.year, seq: p.seq } : null
+}
+
+// Ключ номера подряда (= contract_number_key в базе): «КОД|ГГГГ|N»; по нему база не даёт двум договорам один номер.
 export function numberKey(number) {
   const p = parseContractNumber(number)
   return p ? `${p.codeKey}|${p.year}|${p.seq}` : null
+}
+
+// Ключ счётчика: у подряда — ключ кода, у остальных видов — «КОД/ДР», «КОД/ДА», «КОД/ДУ» («/» в кодах объектов запрещён).
+export function counterKey(key, kind = DEFAULT_KIND) {
+  if (!key || !kindMark(kind)) return null
+  return kind === DEFAULT_KIND ? key : `${key}/${kindMark(kind)}`
+}
+
+// Ключ номера по схеме любого вида — «СЧЁТЧИК|ГГГГ|N»; у подряда совпадает с numberKey.
+function schemeKey(number) {
+  const p = parseSchemeNumber(number)
+  return p ? `${counterKey(p.codeKey, p.kind)}|${p.year}|${p.seq}` : null
 }
 
 const HARD_SPACES = /[\u00a0\u2007\u202f]/g
@@ -81,19 +112,20 @@ const INVISIBLE = /\u200b|\u200c|\u200d|\u2060|\ufeff/g
 const NO_NUMBER = /^(?:Б[./\\-]?Н\.?|БЕЗНОМЕРА)$/
 
 // Ключ полного номера (= contract_number_full_key в базе): по нему номера сравниваются на повтор. Без пробелов, «№», кавычек и
-// регистра, латиница-двойник = кириллица; номер по схеме — «КОД|ГГГГ|N», как у numberKey. null — номера нет: пусто, «б/н»,
-// «без номера», прочерк. Совпадение с базой сторожит tests/tender/contract-number-auto-db.test.mjs.
+// регистра, латиница-двойник = кириллица; номер по схеме — «КОД|ГГГГ|N», как у numberKey (ДР, ДА, ДУ — «КОД/ДР|ГГГГ|N»).
+// null — номера нет: пусто, «б/н», «без номера», прочерк. Совпадение с базой сторожит tests/tender/contract-number-auto-db.test.mjs.
 export function fullNumberKey(number) {
   const key = String(number ?? '').replace(HARD_SPACES, ' ').replace(INVISIBLE, '').toUpperCase()
     .replace(/Ё/g, 'Е').replace(/[ABCEHKMOPTXY]/g, (ch) => LOOKALIKE[ch]).replace(/[\s№"«»']+/g, '')
   if (!/[0-9A-ZА-Я]/.test(key) || NO_NUMBER.test(key)) return null
-  return numberKey(number) ?? numberKey(key) ?? key
+  return schemeKey(number) ?? schemeKey(key) ?? key
 }
 
-export function formatContractNumber(code, year, seq) {
+export function formatContractNumber(code, year, seq, kind = DEFAULT_KIND) {
   const c = cleanCode(code)
-  if (!c || !Number.isInteger(year) || !Number.isInteger(seq) || seq < 1) return null
-  return `${c}-${NUMBER_MARK}-${String(year % 100).padStart(2, '0')}-${String(seq).padStart(SEQ_DIGITS, '0')}`
+  const mark = kindMark(kind)
+  if (!c || !mark || !Number.isInteger(year) || !Number.isInteger(seq) || seq < 1) return null
+  return `${c}-${mark}-${String(year % 100).padStart(2, '0')}-${String(seq).padStart(SEQ_DIGITS, '0')}`
 }
 
 // Год регистрации — по Москве (договор, заведённый 31 декабря в 23:30 по Москве, — ещё этого года).
@@ -108,28 +140,35 @@ export function lastIssued(counters, key, year) {
   return row ? Number(row.last_number) || 0 : 0
 }
 
-// Следующий номер объекта: { number, code, seq, year, last } или null — у объекта нет кода (или он недопустим).
-export function nextContractNumber(object, counters, year = moscowYear()) {
+// Следующий номер объекта по виду договора: { number, code, seq, year, last } или null — у объекта нет кода (или он
+// недопустим) либо вид не указан.
+export function nextContractNumber(object, counters, year = moscowYear(), kind = DEFAULT_KIND) {
   const code = cleanCode(object?.contract_code)
-  const key = codeKey(code)
+  const key = counterKey(codeKey(code), kind)
   if (!key) return null
   const last = lastIssued(counters, key, year)
-  return { number: formatContractNumber(code, year, last + 1), code, seq: last + 1, year, last }
+  return { number: formatContractNumber(code, year, last + 1, kind), code, seq: last + 1, year, last }
 }
 
 // Номер, введённый вручную, перед записью: что в нём не так по схеме (для одного окна подтверждения).
 // Номер не по схеме — свой номер человека, вопросов нет. ownNumber — номер, который у договора уже был (правка):
-// его не переспрашиваем.
-export function manualNumberWarnings({ number, object, counters, ownNumber = null }) {
-  const p = parseContractNumber(number)
+// его не переспрашиваем. kind не передан — видов в базе нет, по схеме только номера подряда; пустой — вид не указан.
+export function manualNumberWarnings({ number, object, counters, ownNumber = null, kind }) {
+  const kinds = kind !== undefined
+  const parse = (value) => (kinds || parseContractNumber(value) ? parseSchemeNumber(value) : null)
+  const p = parse(number)
   if (!p) return []
-  if (ownNumber != null && numberKey(ownNumber) === numberKey(number)) return []
+  const own = ownNumber == null ? null : parse(ownNumber)
+  if (own && own.codeKey === p.codeKey && own.kind === p.kind && own.year === p.year && own.seq === p.seq) return []
   const warnings = []
   const objectKey = codeKey(object?.contract_code)
   if (objectKey && objectKey !== p.codeKey) {
     warnings.push(`код в номере не совпадает с кодом объекта «${object.name}» — ${cleanCode(object.contract_code)}`)
   }
-  const last = lastIssued(counters, p.codeKey, p.year)
+  if (kind && p.kind !== kind) {
+    warnings.push(`вид в номере (${kindMark(p.kind)} — ${kindLabel(p.kind).toLowerCase()}) не совпадает с видом договора — ${kindLabel(kind).toLowerCase()}`)
+  }
+  const last = lastIssued(counters, counterKey(p.codeKey, p.kind), p.year)
   const pad = (n) => String(n).padStart(SEQ_DIGITS, '0')
   if (p.seq > last + 1) {
     const skipped = p.seq - last - 1
@@ -143,9 +182,12 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
   return warnings
 }
 
-// Номер присваивает база (миграция 20270429): колонка number_source есть, если её вернула выборка select('*') хотя бы у одного
+// Номер присваивает база (миграция 20270431): колонка number_source есть, если её вернула выборка select('*') хотя бы у одного
 // документа (как contractDivisionEnabled). Нет — форма и импорт работают, как до миграции.
 export const numberAutoEnabled = (docs) => (docs || []).some((d) => d && 'number_source' in d)
+
+// Вид договора есть в базе (миграция 20270431) — тем же способом: колонка contract_kind в выборке.
+export const contractKindEnabled = (docs) => (docs || []).some((d) => d && 'contract_kind' in d)
 
 // Номер, присвоенный базой, вписанный администратором или пришедший из заявки, меняет только администратор (проверяет база);
 // у договоров, внесённых раньше, и импортированных — все, кто правит реестр.
