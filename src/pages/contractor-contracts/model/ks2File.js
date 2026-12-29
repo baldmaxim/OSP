@@ -12,8 +12,13 @@ const HEAD_DEPTH = 3
 
 const NO_TABLE = 'В файле не нашлась таблица КС-2: нужны колонки с наименованием работ и количеством.'
 const NO_VOLUMES = 'В файле нет объёмов за период: заполните колонку с количеством и загрузите файл снова.'
-const manyColumns = (names) => `В файле несколько столбцов с количеством (${names.map((n) => `«${n}»`).join(', ')}), и не понять, какой из них за период. `
-  + 'Назовите нужный «Объём за период» или оставьте только его и загрузите файл снова.'
+// Отказ листа; начало «На листе «…»» добавляет readKs2File. unknown — столбцы с числами, о которых неизвестно, что в них.
+const unclear = (names, unknown) => {
+  const list = (items) => items.map((n) => `«${n}»`).join(', ')
+  return `несколько столбцов с количеством (${list(names)}), и не понять, какой из них за период. `
+    + (unknown.length ? `Не понят столбец с числами: ${list(unknown)}. ` : '')
+    + 'Назовите нужный «Объём за период» или оставьте только его и загрузите файл снова.'
+}
 
 const norm = (value) => String(value ?? '').toLowerCase().replace(/ё/g, 'е').replace(/²/g, '2').replace(/³/g, '3')
   .replace(/[^a-zа-я0-9]+/g, ' ').trim()
@@ -37,16 +42,38 @@ const COLUMNS = {
   id: /^id( строки)?$/, code: /позици.*пдц|^(номер )?позици/, name: /наименование/, unit: /ед.*изм|^ед( |$)|^единица/,
   own: /за (отчетный |текущий )?(период|месяц)( |$)/, qty: /количество|(^| )кол( во)?( |$)|^объем|выполнено/,
 }
-// Не объём за период: деньги и накопленные количества, а у «количества» — ещё и договорные. Только целыми словами:
-// иначе «рубероид» и «трубопровод» — деньги, а «оценка» — цена.
+// Слова для ролей колонок — только целиком: иначе «рубероид» и «трубопровод» — деньги, а «оценка» — цена.
 const CURRENCY_SIGN = /[₽$€¥]/
-const MONEY = /(^| )(руб|рубл[а-я]*|(себе)?стоимост[а-я]*|сумм(а|ы|е|у|ой)?|цен(а|ы|е|у|ой|ах)?)( |$)/
+const MONEY = /(^| )(руб|рубл[а-я]*|(себе)?стоимост[а-я]*|сумм(а|ы|е|у|ой)?|цен(а|ы|е|у|ой|ах)?|расценк[а-я]*|оплат[а-я]*|ндс)( |$)/
+const SHARE = /(^| )(процент|коэф)/
 const CUMULATIVE = /(^| )(ранее|с начала|нарастающ|остат)/
-const NOT_QTY = /(^| )(по пдц|по смете|по договору|по проекту|всего)( |$)/
+const NOT_QTY = /(^| )(по пдц|по смете|по договору|по проекту|на единицу|всего|итого)( |$)/
+// «Всего за месяц» без слова о количестве — сумма.
+const TOTAL_FOR = /(^| )(всего|итого) за( |$)/
+// Колонки, по которым строку опознают; пустая подпись — это «№».
+const IDENTITY = /^$|(^| )(п п|номер|шифр|код|обоснование|позици[а-я]*)( |$)/
 
 // У формулы без сохранённого значения (t: 'z') в v лежит ноль — это не текст.
 const cellText = (cell) => (cell?.t === 'z' ? '' : String(cell?.w ?? cell?.v ?? '').trim())
-const isMoney = (label) => CURRENCY_SIGN.test(label) || MONEY.test(norm(label))
+
+// Роль колонки по подписям ярусов сверху вниз: 'own' — объём за период, 'qty' — просто количество, 'other' — заведомо не
+// объём (номер, название, единица, деньги, доля, договорное и накопленное), 'unknown' — подписи ни о чём не говорят.
+function roleOf(labels) {
+  const texts = labels.map(norm)
+  const counted = texts.some((text) => COLUMNS.qty.test(text))
+  const money = labels.some((label) => CURRENCY_SIGN.test(label)) || texts.some((text) => MONEY.test(text))
+  const share = labels.some((label) => label.includes('%')) || texts.some((text) => SHARE.test(text))
+  if (money || share || (!counted && texts.some((text) => TOTAL_FOR.test(text)))) return 'other'
+  // Самая нижняя из пометок решает: «в т. ч. за период» под «с начала» — объём за период.
+  for (const text of [...texts].reverse()) {
+    if (CUMULATIVE.test(text)) return 'other'
+    if (COLUMNS.own.test(text)) return 'own'
+    if (NOT_QTY.test(text)) return 'other'
+  }
+  if (counted) return 'qty'
+  const identity = [IDENTITY, COLUMNS.id, COLUMNS.name, COLUMNS.unit]
+  return texts.some((text) => identity.some((re) => re.test(text))) ? 'other' : 'unknown'
+}
 
 // Строка заголовков → номера колонок; нет наименования или количества — это не заголовок.
 function headerOf(cells) {
@@ -56,8 +83,7 @@ function headerOf(cells) {
     const text = norm(cell.v)
     for (const [key, re] of Object.entries(COLUMNS)) {
       if (at[key] != null || !re.test(text)) continue
-      if ((key === 'own' || key === 'qty') && (isMoney(cell.v) || CUMULATIVE.test(text))) continue
-      if (key === 'qty' && NOT_QTY.test(text)) continue
+      if ((key === 'own' || key === 'qty') && roleOf([cell.v]) === 'other') continue
       at[key] = i
     }
   })
@@ -86,36 +112,6 @@ function labelAt([r, cells], column, merges, hasBelow) {
     if (cellText(cells[c])) return covering(c)?.e.c > c ? '' : cellText(cells[c])
   }
   return ''
-}
-
-// Что за колонка по подписям ярусов сверху вниз: 'own' — объём за период, 'qty' — просто количество, null — не объём.
-// Самая нижняя из пометок решает: «в т. ч. за период» под «с начала» — объём за период.
-function kindOf(labels) {
-  if (labels.some(isMoney)) return null
-  const texts = labels.map(norm)
-  for (const text of [...texts].reverse()) {
-    if (CUMULATIVE.test(text)) return null
-    if (COLUMNS.own.test(text)) return 'own'
-    if (NOT_QTY.test(text)) return null
-  }
-  return texts.some((text) => COLUMNS.qty.test(text)) ? 'qty' : null
-}
-
-// Колонки объёма в шапке из одного–трёх ярусов: [{ c, kind, labels }].
-function volumeColumns(block, merges) {
-  const width = Math.max(...block.map(([, cells]) => cells.length))
-  const columns = []
-  for (let c = 0; c < width; c += 1) {
-    // Объединённая подпись без своих подколонок — одна колонка, первая из накрытых.
-    const covered = block.some(([r]) => merges.some((m) => m.s.r <= r && r <= m.e.r && m.s.c < c && c <= m.e.c))
-    if (covered && !block.some(([, cells]) => cellText(cells[c]))) continue
-    const labels = block.map((row, level) => (
-      labelAt(row, c, merges, block.slice(level + 1).some(([, cells]) => cellText(cells[c]))).replace(/\s+/g, ' ')
-    )).filter(Boolean)
-    const kind = kindOf(labels)
-    if (kind) columns.push({ c, kind, labels })
-  }
-  return columns
 }
 
 // Только заполненные ячейки: объявленный размер листа бывает в миллион пустых строк. Пустая оформленная — тоже t: 'z',
@@ -149,28 +145,81 @@ function volumeOf(cell) {
   return { value: exact.toFixed(5).replace(/\.?0+$/, '').replace('.', ','), rounded: Math.abs(number - exact) > 1e-6 }
 }
 
+// Строки позиций под шапкой: не её повтор на следующей странице, не итоги, не номера колонок и не подписи сторон.
+function dataRows(rows, at, known) {
+  return rows.filter(([, cells]) => {
+    if (headerOf(cells)) return false
+    const text = (column) => (column == null ? '' : cellText(cells[column]))
+    if (known.has(text(at.id))) return true
+    const name = text(at.name)
+    const label = name || text(at.code)
+    return !!label && !/^(итого|ндс|всего)(?![а-я])/i.test(label) && !/^\d+$/.test(name)
+  })
+}
+
+// Колонки, где в строках позиций есть числа (и формулы без значения, и ошибки). Один текст — это исполнитель, примечание.
+function numericColumns(data) {
+  const found = new Set()
+  for (const [, cells] of data) {
+    cells.forEach((cell, c) => {
+      const volume = !found.has(c) && volumeOf(cell)
+      if (volume && !volume.words) found.add(c)
+    })
+  }
+  return found
+}
+
+// Колонки шапки и все колонки с числами: [{ c, labels, role }]. Объединённую подпись получают все накрытые колонки:
+// в какой из них объём, покажут числа.
+function columnsOf(block, merges, numeric) {
+  const found = new Set(numeric)
+  for (const [, cells] of block) cells.forEach((cell, c) => found.add(c))
+  return [...found].sort((a, b) => a - b).map((c) => {
+    const labels = block.map((row, level) => (
+      labelAt(row, c, merges, block.slice(level + 1).some(([, cells]) => cellText(cells[c]))).replace(/\s+/g, ' ')
+    )).filter(Boolean)
+    return { c, labels, role: roleOf(labels) }
+  })
+}
+
+// Подколонка, названная количеством или периодом, главнее соседок под той же подписью: «Материалы» или «Факт» рядом с
+// «Кол-во» — не объём. «Всего за месяц» периодом не называется: это сумма.
+function withoutBeaten(columns) {
+  const caption = (column) => column.labels.slice(0, -1).join('/')
+  const named = (column) => {
+    const text = norm(column.labels.at(-1))
+    return COLUMNS.qty.test(text) || (COLUMNS.own.test(text) && !TOTAL_FOR.test(text))
+  }
+  const winners = new Set(columns.filter((x) => (x.role === 'own' || x.role === 'qty') && named(x)).map(caption))
+  winners.delete('')
+  return columns.filter((column) => named(column) || !winners.has(caption(column)))
+}
+
+const letterOf = (c) => (c < 26 ? '' : letterOf(Math.floor(c / 26) - 1)) + String.fromCharCode(65 + (c % 26))
+// Названия столбцов для отказа; одинаковые и пустые различаются буквой столбца Excel.
+function namesOf(columns) {
+  const names = columns.map((column) => column.labels.join(' / ') || 'без названия')
+  return names.map((name, i) => (
+    !columns[i].labels.length || names.indexOf(name) !== names.lastIndexOf(name) ? `${name} (${letterOf(columns[i].c)})` : name
+  ))
+}
+
 // Строки с объёмом в колонке value.
-function linesOf(rows, at, value, known) {
+function linesOf(data, at, value, known) {
   const lines = []
-  for (const [r, cells] of rows) {
-    // Шапка, повторённая на следующей странице печатной формы.
-    if (headerOf(cells)) continue
+  for (const [r, cells] of data) {
     const volume = volumeOf(cells[value])
     if (!volume) continue
     const text = (column) => (column == null ? '' : cellText(cells[column]))
     const line = { id: text(at.id), code: text(at.code), name: text(at.name), unit: text(at.unit), sourceRow: r + 1 }
-    if (!known.has(line.id)) {
-      const label = line.name || line.code
-      // Итоги, строка номеров колонок, подписи сторон.
-      if (!label || /^(итого|ндс|всего)(?![а-я])/i.test(label) || /^\d+$/.test(line.name)) continue
-      if (volume.words && !/\d/.test(volume.value) && !line.unit) continue
-    }
+    if (!known.has(line.id) && volume.words && !/\d/.test(volume.value) && !line.unit) continue
     lines.push({ ...line, value: volume.value, rounded: volume.rounded })
   }
   return lines
 }
 
-// Таблица листа: null — не нашлась; { lines, own, column } — колонка объёма выбрана; { lines, error } — выбрать нельзя.
+// Таблица листа: null — не нашлась; { own, lines, column } — колонка объёма выбрана; { own, error } — выбрать нельзя.
+// Без вопроса читается только лист, где выбору ничто не противоречит.
 function tableOf(grid, merges, known) {
   const start = grid.findIndex(([, cells]) => headerOf(cells))
   if (start < 0) return null
@@ -179,15 +228,21 @@ function tableOf(grid, merges, known) {
   while (block.length < HEAD_DEPTH && grid[start + block.length] && isSubHead(grid[start + block.length], block.at(-1)[0], at, merges)) {
     block.push(grid[start + block.length])
   }
-  const columns = volumeColumns(block, merges)
-  if (!columns.length) return null
-  const rows = grid.slice(start + block.length)
-  // «За период» главнее просто количества; из нескольких лучших не выбираем — не угадываем.
-  const own = columns.some((column) => column.kind === 'own')
-  const best = columns.filter((column) => column.kind === (own ? 'own' : 'qty'))
-  const names = best.map((column) => column.labels.join(' / '))
-  const lines = best.flatMap((column) => linesOf(rows, at, column.c, known))
-  return best.length > 1 ? { lines, own, error: manyColumns(names) } : { lines, own, column: names[0] }
+  const data = dataRows(grid.slice(start + block.length), at, known)
+  const numeric = numericColumns(data)
+  const columns = withoutBeaten(columnsOf(block, merges, numeric))
+  // «За период» главнее просто количества.
+  const own = columns.some((column) => column.role === 'own')
+  const best = columns.filter((column) => column.role === (own ? 'own' : 'qty'))
+  if (!best.length) return null
+  const held = best.filter((column) => numeric.has(column.c))
+  const unknown = columns.filter((column) => column.role === 'unknown' && column.c > at.name && numeric.has(column.c))
+  const read = held.length ? held : best
+  if (held.length > 1 || unknown.length) {
+    const names = namesOf([...read, ...unknown])
+    return { own, error: unclear(names, names.slice(read.length)) }
+  }
+  return { own, column: read[0].labels.join(' / '), lines: read.flatMap((column) => linesOf(data, at, column.c, known)) }
 }
 
 // ── Сопоставление ───────────────────────────────────────────────────────────
@@ -269,8 +324,8 @@ export function matchRows(lines, rows) {
 }
 
 /**
- * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: первый с колонкой «за период», без такого — первый
- * с объёмами; скрытый — только когда на видимых объёмов нет. sheet и column — что прочитано, skipped — названия остальных
+ * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: из тех, где столбец объёма понятен, первый с колонкой
+ * «за период», без такого — первый с объёмами; скрытый — только когда на видимых объёмов нет. sheet и column — что прочитано, skipped — названия остальных
  * листов с объёмами.
  * lines: { code, name, unit, value (текст с запятой для setActInput), rounded, sourceRow, pick, how, candidates }.
  * Две строки файла на одну позицию остаются двумя строками: складывать их или нет, решает человек.
@@ -298,12 +353,13 @@ export async function readKs2File(file, rows) {
     const table = tableOf(gridOf(book.Sheets[sheet]), book.Sheets[sheet]['!merges'] || [], known)
     return table ? [{ sheet, hidden: !!book.Workbook?.Sheets?.[i]?.Hidden, ...table }] : []
   })
-  const filled = tables.filter((table) => table.lines.length)
+  const filled = tables.filter((table) => table.error || table.lines.length)
   if (!filled.length) throw new Error(tables.length ? NO_VOLUMES : NO_TABLE)
   const visible = filled.filter((table) => !table.hidden)
   const pool = visible.length ? visible : filled
-  const chosen = pool.find((table) => table.own) || pool[0]
-  if (chosen.error) throw new Error(chosen.error)
+  const readable = pool.filter((table) => !table.error)
+  const chosen = readable.find((table) => table.own) || readable[0]
+  if (!chosen) throw new Error(`На листе «${pool[0].sheet}» ${pool[0].error}`)
   const found = matchRows(chosen.lines, rows)
   return {
     // ID из файла наружу не идёт: позиция названа в pick.
