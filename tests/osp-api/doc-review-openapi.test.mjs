@@ -481,18 +481,20 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.deepEqual(dictionary('ContractStatus'), STATUS_OPTIONS.map((s) => s.value))
     const roles = read('src', 'contexts', 'roleConstants.js')
     assert.deepEqual(sorted(dictionary('ActorRole')), sorted([...roles.slice(roles.indexOf('export const ROLES'), roles.indexOf('}', roles.indexOf('export const ROLES'))).matchAll(/'([a-z_]+)'/g)].map((m) => m[1])))
-    // Категории: у заявки — две константы кода и «general» (загрузка без категории, умолчание колонки); у записи реестра — понятийное соглашение,
+    // Категории: у заявки — три константы кода и «general» (загрузка без категории, умолчание колонки); у записи реестра — понятийное соглашение,
     // шаблон договора и тот же «general».
     const helpers = read('src', 'utils', 'docCheckHelpers.js')
     const concept = /export const DOC_CHECK_CONCEPT_CATEGORY = '([a-z_]+)'/.exec(helpers)[1]
     const chat = /export const DOC_CHECK_CHAT_CATEGORY = '([a-z_]+)'/.exec(helpers)[1]
+    const chatMoved = /export const DOC_CHECK_CHAT_MOVED_CATEGORY = '([a-z_]+)'/.exec(helpers)[1]
     const contractConcept = /const CATEGORY = '([a-z_]+)'/.exec(read('src', 'components', 'ConceptAgreementCell.jsx'))[1]
     const template = /const TEMPLATE_CATEGORY = '([a-z_]+)'/.exec(read('src', 'components', 'ContractClausesTab.jsx'))[1]
     assert.match(read('migration', 'schema', 'prod-schema.sql'), /doc_category[^\n]*DEFAULT 'general'/)
     const dict = components.schemas.FileCategory['x-dictionary']
-    assert.deepEqual(sorted(dict.map((e) => e.value)), sorted(['general', concept, chat, contractConcept, template]))
+    assert.deepEqual(sorted(dict.map((e) => e.value)), sorted(['general', concept, chat, chatMoved, contractConcept, template]))
     const owners = Object.fromEntries(dict.map((e) => [e.value, e.owners]))
-    assert.deepEqual(owners, { general: ['doc_check_request', 'contract'], [concept]: ['doc_check_request'], [chat]: ['doc_check_request'], [contractConcept]: ['contract'], [template]: ['contract'] })
+    assert.deepEqual(owners, { general: ['doc_check_request', 'contract'], [concept]: ['doc_check_request'], [chat]: ['doc_check_request'], [chatMoved]: ['doc_check_request'],
+      [contractConcept]: ['contract'], [template]: ['contract'] })
   })
 
   it('словари: события и поля истории — те, что пишут миграции базы (журнал заявки), без цвета карточки', () => {

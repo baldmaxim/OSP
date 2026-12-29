@@ -23,8 +23,9 @@
 //            пустое снимает описание. У других файлов notes — служебные данные (строки счёта, паспорт ДГП): 400
 //   move     { document_id, category }              → { document } — файл заявки в другой раздел «Документов» (MOVE_PARTS). Проверка ДП/ДС:
 //            category = 'doc_check_concept_agreement' («Понятийное соглашение») или 'general' («Загружаемые документы»); заявка на ДС:
-//            'general' («Рабочие документы»), 'check_report' («Отчёт по документам»), 'final' («Итоговые документы»). Право — как у
-//            удаления; объект, имя и «.md» остаются. Файл из обсуждения и файлы других владельцев не переносятся (400)
+//            'general' («Рабочие документы»), 'check_report' («Отчёт по документам»), 'final' («Итоговые документы»). «Из обсуждения» —
+//            своя категория: у файла, отправленного в переписке, — категория обсуждения, у файла раздела — «…_moved» (в переписку он
+//            не попадает). Право — правка файлов заявки; объект, имя и «.md» остаются. Файлы других владельцев не переносятся (400)
 //   supply-notes { document_id, notes, only_if? }   → { ok, changed } — распознанные строки счёта или КП поставщика при файле
 //            расценки снабжения (категория supply_doc тендера; право — правка «Тендеров» или «Тендеров на материалы»).
 //            only_if: null — только если строк при файле ещё нет; строка — только если при файле ещё она (фоновое чтение
@@ -194,13 +195,15 @@ const SUPPLY_NOTES_RULES = [['tenders', 'edit'], ['tenders_materials', 'edit']]
 // Файлы обсуждения заявки на ДС (20270424).
 const DC_CHAT = 'dc_request_chat'
 // Разделы «Документов» заявки, между которыми переносят файл (action move): вид владельца → категории разделов и категория файлов
-// обсуждения (их не переносят). 'general' — «Загружаемые» / «Рабочие документы» (значение колонки по умолчанию): туда же относится
-// файл с любой другой категорией, как и на странице.
+// обсуждения. 'general' — «Загружаемые» / «Рабочие документы» (значение колонки по умолчанию): туда же относится файл с любой другой
+// категорией, как и на странице. «Из обсуждения» — две категории (20270428): chat — отправленный в переписке файл (это проверяет триггер
+// базы: без сообщения такая категория — черновик вложения), «…_moved» — файл раздела, перенесённый туда без сообщения.
 const MOVE_PARTS = {
-  doc_check_request: { parts: new Set(['general', 'doc_check_concept_agreement']), chat: 'doc_check_chat' },
-  dc_request: { parts: new Set(['general', 'check_report', 'final']), chat: DC_CHAT },
+  doc_check_request: { parts: new Set(['general', 'doc_check_concept_agreement', 'doc_check_chat_moved']), chat: 'doc_check_chat' },
+  dc_request: { parts: new Set(['general', 'check_report', 'final', 'dc_request_chat_moved']), chat: DC_CHAT },
 }
-const partOfDoc = (rule, category) => (rule.parts.has(category) ? category : 'general')
+const movesTo = (rule, category) => rule.parts.has(category) || category === rule.chat
+const partOfDoc = (rule, category) => (movesTo(rule, category) ? category : 'general')
 
 // Строки с владельцем вне списка (старые типы) удаляет только администратор.
 const UNKNOWN_OWNER_RULES = [['admin', 'edit']]
@@ -314,9 +317,11 @@ const isMissingTable = (err) => MISSING_TABLE.has(err?.code) || /Could not find 
 // «Колонки нет» (content_etag — миграция 20270216): чтение — 42703, запись — PGRST204.
 const MISSING_COLUMN = new Set(['42703', 'PGRST204'])
 // Чьи файлы при скачивании сверяются с отпечатком подтверждённой загрузки: заявки на проверку ДП/ДС — документы и файлы
-// переписки, подмена которых без ведома недопустима (решение пользователя 12.11.2026); заявки на ДС — только файлы переписки.
+// переписки, подмена которых без ведома недопустима (решение пользователя 12.11.2026); заявки на ДС — только файлы переписки, в том
+// числе перенесённые из неё в раздел «Документов» (sentInDcTalk).
 const CHECKED_OWNERS = new Set(['doc_check_request'])
 const isChecked = (doc) => CHECKED_OWNERS.has(doc.owner_type) || (doc.owner_type === 'dc_request' && doc.doc_category === DC_CHAT)
+const FILE_POSTED_TEXT = 'Файл отправлен в обсуждении — удалить его нельзя: переписка хранится как есть'
 const FILE_CHANGED_TEXT = 'Файл в хранилище изменён после загрузки — открыть его нельзя. Сообщите администратору.'
 
 // Файлы тендера, которые подрядчику открывает правило s3_documents (портал: свой тендер или заявка не отклонена).
@@ -601,6 +606,15 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
         throw e
       }
     }
+    // Файл заявки на ДС, отправленный в обсуждении и стоящий теперь в разделе «Документов» (20270428). Нет таблицы сообщений (прежняя
+    // база) — отправленных файлов нет.
+    const sentInDcTalk = async (doc) => {
+      if (doc.owner_type !== 'dc_request') return false
+      const { data, error } = await supabase.from('dc_request_comments').select('id')
+        .eq('request_id', doc.owner_id).contains('attachments', JSON.stringify([{ id: doc.id }])).limit(1)
+      if (error && !isMissingTable(error)) throw error
+      return !!data?.length
+    }
     const keyAllowed = async (data) => {
       if (!keyInOwnerFolder(data) || !Object.hasOwn(OWNER_TABLES, data.owner_type)) return !isContractor && allowed(UNKNOWN_OWNER_RULES)
       if (!isContractor) {
@@ -745,7 +759,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
           if (!s3Key) return reply.code(400).send({ error: 'Missing s3_key' })
           const doc = await assertKeyAllowed(s3Key)
           if (!doc) return reply.code(404).send({ error: 'Файл не найден' })
-          if (isChecked(doc)) {
+          if (isChecked(doc) || await sentInDcTalk(doc)) {
             const changed = await contentChanged(doc)
             if (changed === 'missing') return reply.code(404).send({ error: 'Файла нет в хранилище' })
             if (changed) {
@@ -792,7 +806,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
             .eq('id', doc.id)
             .select('id')
           if (deleteError) {
-            if (deleteError.code === '42501') return reply.code(403).send({ error: NO_RIGHT })
+            if (deleteError.code === '42501') return reply.code(403).send({ error: deleteError.hint === 'request_file_posted' ? FILE_POSTED_TEXT : NO_RIGHT })
             throw deleteError
           }
           if (!gone?.length) return { ok: true, already: true } // параллельный запрос удалил раньше
@@ -902,13 +916,14 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
           const id = String(body.document_id || '').toLowerCase()
           if (!UUID_RE.test(id)) return reply.code(400).send({ error: 'Missing document_id' })
           const category = optional(body.category)
-          if (!Object.values(MOVE_PARTS).some((r) => r.parts.has(category))) return reply.code(400).send({ error: 'Invalid category' })
+          if (!Object.values(MOVE_PARTS).some((r) => movesTo(r, category))) return reply.code(400).send({ error: 'Invalid category' })
           const doc = await findDocument(id)
           if (!doc) return reply.code(404).send({ error: 'Файл не найден' })
           const rule = Object.hasOwn(MOVE_PARTS, doc.owner_type) ? MOVE_PARTS[doc.owner_type] : null
-          if (!rule || doc.doc_category === rule.chat) return reply.code(400).send({ error: 'Этот файл нельзя перенести' })
-          if (!rule.parts.has(category)) return reply.code(400).send({ error: 'Invalid category' })
-          if (!await mayChangeDoc(doc)) return reply.code(403).send({ error: NO_RIGHT })
+          if (!rule) return reply.code(400).send({ error: 'Этот файл нельзя перенести' })
+          if (!movesTo(rule, category)) return reply.code(400).send({ error: 'Invalid category' })
+          // У файла обсуждения своё правило (прикладывает и тот, кто только смотрит) — для переноса нужна правка файлов заявки.
+          if (!await mayChangeDoc({ ...doc, doc_category: 'general' })) return reply.code(403).send({ error: NO_RIGHT })
           if (partOfDoc(rule, doc.doc_category) === category) return { document: doc }
           let moved
           try {
@@ -916,8 +931,8 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
               moved = await db.write(request.auth.who, async (tx) => {
                 await tx.mark('internal')
                 const r = await tx.query(
-                  `update public.s3_documents set doc_category = $1 where id = $2 and owner_type = $4 and doc_category is distinct from $3`,
-                  [category, doc.id, rule.chat, doc.owner_type])
+                  'update public.s3_documents set doc_category = $1 where id = $2 and owner_type = $3',
+                  [category, doc.id, doc.owner_type])
                 return r.rowCount
               })
             } else {

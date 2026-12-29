@@ -1,0 +1,242 @@
+/* Файлы заявки: строка файла (RequestDocChip) и блок «Документы» окон обеих досок (RequestDocs). */
+
+/* ── Строка файла ── */
+.dcr-doc-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.dcr-doc-chip {
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.dcr-doc-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  padding: 0.25rem 0.5rem;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 0.6875rem;
+  min-width: 0;
+  transition: background-color 0.12s ease;
+}
+
+.dcr-doc-chip-main:hover {
+  background: rgba(148, 163, 184, 0.10);
+}
+
+.dcr-doc-chip-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.dcr-doc-chip-desc {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
+.dcr-doc-chip-desc-empty {
+  font-style: normal;
+  color: var(--text-primary);
+}
+
+.dcr-doc-chip-action,
+.dcr-doc-chip-del {
+  width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--border-color);
+  cursor: pointer;
+  color: var(--text-tertiary);
+  line-height: 1;
+  padding: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+  flex-shrink: 0;
+}
+
+.dcr-doc-chip-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.dcr-doc-chip-action:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.dcr-doc-chip-del {
+  font-size: 0.875rem;
+}
+
+.dcr-doc-chip-del:hover {
+  background: rgba(220, 38, 38, 0.10);
+  color: #dc2626;
+}
+
+/* Правка надписи файла прямо в строке (RequestDocChip): поле на всю ширину, кнопки под ним. */
+.dcr-doc-chip.is-editing {
+  display: block;
+  width: 100%;
+  border-color: var(--primary-color);
+}
+
+.dcr-doc-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+}
+
+.dcr-doc-edit-field {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.dcr-doc-edit-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 0.125rem 0.375rem;
+  font: inherit;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.dcr-doc-edit-input[aria-invalid='true'] {
+  border-color: #dc2626;
+}
+
+.dcr-doc-edit-ext {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.dcr-doc-edit-btn {
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: var(--text-primary);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.dcr-doc-edit-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+}
+
+.dcr-doc-edit-btn.is-primary {
+  color: #fff;
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+}
+
+.dcr-doc-edit-btn.is-primary:hover:not(:disabled) {
+  background: var(--primary-color);
+  filter: brightness(0.92);
+}
+
+.dcr-doc-edit-error {
+  flex: 1 0 100%;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: #dc2626;
+  overflow-wrap: anywhere;
+}
+
+.dcr-doc-add {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px dashed rgba(148, 163, 184, 0.5);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.dcr-doc-add:hover {
+  color: var(--text-primary);
+  border-color: var(--text-secondary);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+/* ── «Документы» окна заявки: разделы, перенос, «.md» ── */
+.rq-part { border-radius: 6px; transition: background-color 0.12s ease; }
+.rq-part + .rq-part { margin-top: 0.625rem; padding-top: 0.5rem; border-top: 1px dashed var(--border-color); }
+/* Раздел принимает файл: строку из другого раздела или файл с компьютера. */
+.rq-part.is-over { background: color-mix(in srgb, var(--primary-color) 7%, var(--bg-secondary)); box-shadow: 0 0 0 2px var(--primary-color); }
+.rq-part-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 1.5rem; font-size: var(--ui-th); line-height: var(--ui-th-lh); font-weight: var(--ui-medium); color: var(--text-secondary); }
+.rq-part-head small { font-size: var(--ui-hint); font-weight: var(--ui-regular); color: var(--text-secondary); }
+.rq-part-head .dcr-doc-add { align-self: center; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.rq-part-head .dcr-doc-add:disabled { opacity: 0.6; cursor: default; }
+.rq-part-empty { margin: 0.125rem 0 0; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
+.rq-part .dcr-doc-chips { margin-top: 0.25rem; }
+/* Имя тянется и переносится, кнопки — у правого края. */
+.dc-detail-modal .rq-docs .rq-part .dcr-doc-chip { display: flex; align-items: center; }
+.dc-detail-modal .rq-docs .rq-part .dcr-doc-chip-main { flex: 1 1 auto; align-items: flex-start; min-width: 0; font-family: inherit; font-size: var(--ui-hint); text-align: left; }
+.dc-detail-modal .rq-docs .rq-part .dcr-doc-chip-desc { max-width: none; overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.dc-detail-modal .rq-docs .rq-part .dcr-doc-chip-icon { margin-top: 0.09375rem; }
+.dc-detail-modal .rq-docs .rq-part .dcr-doc-chip > :is(.dcr-doc-chip-action, .dcr-doc-chip-del, .rq-doc-sent) { align-self: center; display: inline-flex; align-items: center; justify-content: center; margin-top: 0; margin-bottom: 0; }
+.rq-part .dcr-doc-chip.is-editing { display: block !important; }
+.rq-part .dcr-doc-chip[data-movable], .rq-part .dcr-doc-chip[data-movable] .dcr-doc-chip-main { cursor: grab; }
+.rq-part .dcr-doc-chip[data-dragging] { opacity: 0.45; }
+.rq-part .dcr-doc-chip .dc-file-md { flex: none; align-self: center; margin: 0.125rem 0.25rem; height: 1.5rem; }
+.rq-doc-grip { flex: none; align-self: center; padding: 0 0.125rem 0 0.375rem; color: var(--text-tertiary); font-size: 0.75rem; line-height: 1; user-select: none; }
+/* Файл отправлен в обсуждении: вместо «×» — отметка. */
+.rq-doc-sent { flex: none; width: 24px; border-left: 1px solid var(--border-color); color: var(--text-tertiary); }
+/* «Перенести в…» — для сенсорного экрана и клавиатуры; с мышью кнопка скрыта, пока на неё не перешли Tab. */
+.rq-doc-move { flex: none; align-self: center; display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.rq-doc-move:focus-visible { outline: 2px solid var(--ui-link, #2563eb); outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) and (min-width: 641px) {
+  .rq-doc-move:not(:focus-visible, .is-open) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (pointer: coarse) { .rq-doc-grip { display: none; } }
+@media (pointer: coarse), (max-width: 640px) {
+  .rq-doc-move { width: 2.5rem; height: 2.5rem; }
+  .rq-part .dcr-doc-chip .dc-file-md { height: 2.5rem; }
+  .rq-part-head .dcr-doc-add { min-height: 2.5rem; }
+}
+/* Телефон: имя — во всю ширину, кнопки — второй строкой, размером под палец. */
+@media (max-width: 480px) {
+  .dc-detail-modal .rq-docs .rq-part .dcr-doc-chip { flex-wrap: wrap; justify-content: flex-end; }
+  .dc-detail-modal .rq-docs .rq-part .dcr-doc-chip-main { flex: 1 0 100%; padding-top: 0.375rem; }
+  .dc-detail-modal .rq-docs .rq-part .dcr-doc-chip > :is(.dcr-doc-chip-action, .dcr-doc-chip-del, .rq-doc-sent) { width: 2.5rem; height: 2.5rem; border-left: 0; }
+  .rq-part .dcr-doc-chip-action svg { width: 1rem; height: 1rem; }
+  .rq-part .dcr-doc-chip-del { font-size: 1.125rem; }
+}

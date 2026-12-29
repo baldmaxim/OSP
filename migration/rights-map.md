@@ -122,9 +122,9 @@ BSMContractorRatesPage, BSMRatesPage, BSMComparisonPage, BSMSelectionPage, Contr
 | object | E(objects) |
 | object, `doc_category` `cost_plan_direct_costs` / `cost_plan_kp_before_transfers` (документы «Расчёта ПЗ» объекта, 20261121) | **E(cost_plan_docs)** — администратор и экономист ОСП, 20261130 (osp-api `CATEGORY_RULES`: при ссылке на загрузку, подтверждении и удалении — вместо E(objects)); журнал `cost_plan_calc_file_log` — читает сотрудник, пишет только триггер |
 | counterparty | E(counterparties) |
-| dc_request | E(dc_requests); файл обсуждения (`dc_request_chat`, 20270424) — V(dc_requests) и заявка своего объекта: прикладывает и убирает свой неотправленный; отправленный не меняет и не удаляет никто, служебный ключ тоже (`s3_documents_dc_chat_guard`) |
+| dc_request | E(dc_requests); файл обсуждения (`dc_request_chat`, 20270424) — V(dc_requests) и заявка своего объекта: прикладывает и убирает свой неотправленный; отправленный не меняет и не удаляет никто, служебный ключ тоже (`s3_documents_dc_chat_guard`); перенести его между «Из обсуждения» и разделами (20270428) — E(dc_requests) и заявка своего объекта, удалить нельзя и в разделе (`s3_documents_request_posted_keep`) |
 | dp_request | E(dp_requests) или E(dp_requests_create) в osp-api; **какую заявку можно менять, решает триггер базы** `s3_documents_dp_request_guard`: E(dp_requests) — любую, автор — свою, пока статус «Новая» |
-| doc_check_request | E(doc_check_requests) или E(doc_check_requests_create) в osp-api; **какую заявку можно, решает триггер базы** `s3_documents_doc_check_guard` (20270102): E(doc_check_requests) — любую, автор с правом создания — свою, пока она в «Новых заявках» |
+| doc_check_request | E(doc_check_requests) или E(doc_check_requests_create) в osp-api; **какую заявку можно, решает триггер базы** `s3_documents_doc_check_guard` (20270102): E(doc_check_requests) — любую, автор с правом создания — свою, пока она в «Новых заявках»; те же — перенос файла между разделами и «Из обсуждения» (20270428); отправленный в переписке файл не удаляет никто |
 | general_document | E(general_documents) |
 | task | **любой зритель задачи** |
 | general (заявки на ВОР, ПСДЦ) | E(tenders\|vors); ПСДЦ — contracts |

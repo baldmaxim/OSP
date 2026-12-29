@@ -1,10 +1,13 @@
-// Перенос файла заявки на проверку ДП/ДС между частями «Понятийное соглашение» и «Загружаемые документы» (s3-presign, действие
+// Перенос файла заявки на проверку ДП/ДС и заявки на ДС между разделами «Документов», включая «Из обсуждения» (s3-presign, действие
 // move) на настоящем приложении (buildApp) и настоящем PostgreSQL с боевыми триггерами строк файлов. Проверяем:
 //   • прямую правку категории вошедшим база запрещает (s3_documents_user_guard), а действие move переносит — туда и обратно;
 //     меняется только doc_category, в истории заявки — «Файл перенесён» с автором, «.md» остаётся у файла;
-//   • право — как у удаления: просмотр раздела и чужой объект не переносят, автор с правом «только создавать» — только свою
-//     заявку в «Новых»; файл обсуждения, чужой владелец и лишняя категория — 400; барьер записи — 503;
+//   • право — правка файлов заявки: просмотр раздела и чужой объект не переносят, автор с правом «только создавать» — только свою
+//     заявку в «Новых»; чужой владелец и лишняя категория — 400; барьер записи — 503;
+//   • «Из обсуждения» (миграции 20270424 и 20270428): отправленный файл — в раздел и обратно, удалить его нельзя нигде; черновик
+//     вложения и файл раздела в категорию обсуждения не пускает база (403), файлу раздела — своя категория «…_moved»;
 //   • заявка на ДС: «Рабочие документы», «Отчёт по документам», «Итоговые документы»; право — правка раздела «Заявки на ДС»;
+//   • скачивание файла переписки ДС, стоящего в разделе, по-прежнему сверяет содержимое с подтверждённой загрузкой;
 //   • «.md» к файлу понятийного соглашения добавляется и заменяется ключом (PUT /api/doc-review/v1/files/:id/md).
 // Нужны зависимости сервера и PostgreSQL (PG_BIN или Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, after } from 'node:test'
@@ -51,7 +54,7 @@ function memoryS3() {
 }
 
 // PostgREST поверх той же базы: маршрут файлов читает им строку, владельца, роль и osp_can под правилами по строкам — здесь
-// тем же db.read по пользователю из внутреннего токена. Только запросы этого маршрута (фильтры eq, rpc osp_can).
+// тем же db.read по пользователю из внутреннего токена. Только запросы этого маршрута (фильтры eq и cs, rpc osp_can, удаление строки).
 function postgrest(sdb) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://pgrst')
@@ -67,11 +70,16 @@ function postgrest(sdb) {
         const args = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         return send(200, (await read('select public.osp_can($1, $2) as ok', [args.p_section, args.p_kind]))[0].ok)
       }
-      const filters = [...url.searchParams].filter(([, value]) => value.startsWith('eq.'))
-      const where = filters.map(([column], i) => `${column} = $${i + 1}`).join(' and ')
-      return send(200, await read(`select ${url.searchParams.get('select') || '*'} from public.${name} where ${where}`, filters.map(([, value]) => value.slice(3))))
+      const filters = [...url.searchParams].filter(([, value]) => /^(eq|cs)\./.test(value))
+      const where = filters.map(([column, value], i) => (value.startsWith('cs.') ? `${column} @> $${i + 1}::jsonb` : `${column} = $${i + 1}`)).join(' and ')
+      const values = filters.map(([, value]) => value.slice(3))
+      const columns = url.searchParams.get('select') || '*'
+      if (req.method === 'DELETE') {
+        return send(200, await sdb.write(who, async (tx) => (await tx.query(`delete from public.${name} where ${where} returning ${columns}`, values)).rows))
+      }
+      return send(200, await read(`select ${columns} from public.${name} where ${where}`, values))
     } catch (err) {
-      return send(400, { code: err.code || 'XX000', message: String(err.message) })
+      return send(err.code === '42501' ? 403 : 400, { code: err.code || 'XX000', message: String(err.message), hint: err.hint || null })
     }
   })
 }
@@ -92,6 +100,10 @@ describe('Перенос файла заявки между частями «Д�
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-check-move-'))
     db = await startDocCheckMdDb()
     db.sql(userGuard())
+    // Обсуждение заявок на ДС и перенос его файлов — настоящими миграциями; в стенде не хватает объекта заявки и даты учётки.
+    db.sql(`ALTER TABLE public.dc_requests ADD COLUMN object_id uuid;
+      ALTER TABLE public.user_roles ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()`)
+    for (const name of ['20270424_dc_request_talk.sql', '20270428_request_file_move_chat.sql']) db.sql(yandex(name))
     const seed = db.seed
     S.obj = seed.object({ name: 'Тест: ЖК Северный' })
     S.other = seed.object({ name: 'Тест: чужой объект' })
@@ -144,6 +156,11 @@ describe('Перенос файла заявки между частями «Д�
 
   const move = (userId, id, category) => app.inject({ method: 'POST', url: '/api/fn/s3-presign',
     headers: { authorization: `Bearer ${userToken(SUPABASE_URL, userId)}` }, payload: { action: 'move', document_id: id, category } })
+  const act = (userId, payload) => app.inject({ method: 'POST', url: '/api/fn/s3-presign',
+    headers: { authorization: `Bearer ${userToken(SUPABASE_URL, userId)}` }, payload })
+  // Сообщение с файлом — от вошедшего (у ДП/ДС в этом стенде триггер снимка выключен: пишется то, что передано).
+  const say = async (table, userId, request, file) => (await db.serverDb()).write({ userId, email: '' }, (tx) =>
+    tx.query(`insert into public.${table} (request_id, body, attachments) values ($1, 'Файл', $2::jsonb)`, [request, JSON.stringify([{ id: file }])]))
   const category = (id) => db.sql(`SELECT doc_category FROM public.s3_documents WHERE id = '${id}'`)
 
   it('прямую правку категории вошедшим база запрещает', async () => {
@@ -193,7 +210,7 @@ describe('Перенос файла заявки между частями «Д�
     assert.equal(category(S.ownFile), CONCEPT)
   })
 
-  it('заявка на ДС: три раздела; просмотр, обсуждение и чужие категории — отказ', async () => {
+  it('заявка на ДС: три раздела и «Из обсуждения»; просмотр и чужие категории — отказ', async () => {
     db.sql(`INSERT INTO public.role_permissions (role, section, can_view, can_edit) VALUES ('pto', 'dc_requests', true, true), ('estimator', 'dc_requests', true, false)`)
     const editor = db.seed.employee({ role: 'pto', fullName: 'Редактор ДС' })
     const viewer = db.seed.employee({ role: 'estimator', fullName: 'Зритель ДС' })
@@ -212,16 +229,66 @@ describe('Перенос файла заявки между частями «Д�
     assert.equal((await move(viewer, doc, 'final')).statusCode, 403)
     assert.equal((await move(editor, doc, CONCEPT)).statusCode, 400)
     assert.equal((await move(U.editor, S.file, 'final')).statusCode, 400)
-    const chat = file('Из переписки.xlsx', { category: 'dc_request_chat' })
-    assert.equal((await move(editor, chat, 'final')).statusCode, 400)
-    assert.equal(category(chat), 'dc_request_chat')
     assert.equal(category(doc), 'general')
+    assert.equal((await move(editor, doc, 'dc_request_chat')).statusCode, 403, 'в переписке его нет')
+    assert.equal((await move(editor, doc, 'dc_request_chat_moved')).json().document.doc_category, 'dc_request_chat_moved')
+    assert.equal((await move(editor, doc, 'final')).statusCode, 200)
+
+    const draft = file('Черновик.xlsx', { category: 'dc_request_chat', uploadedBy: viewer })
+    assert.equal((await move(editor, draft, 'final')).statusCode, 403, 'сообщение не отправлено')
+    assert.equal(category(draft), 'dc_request_chat')
+
+    const chat = file('Из переписки.xlsx', { category: 'dc_request_chat', uploadedBy: viewer })
+    await say('dc_request_comments', viewer, owner, chat)
+    assert.equal((await move(viewer, chat, 'final')).statusCode, 403, 'отправителю с одним просмотром — нет')
+    for (const part of ['final', 'dc_request_chat', 'check_report', 'general', 'dc_request_chat', 'final']) {
+      const res = await move(editor, chat, part)
+      assert.equal(res.statusCode, 200, res.body)
+      assert.equal(category(chat), part)
+    }
+    const s3Key = `dc-requests/${owner}/${chat}`
+    const removed = await act(editor, { action: 'delete', s3_key: s3Key })
+    assert.equal(removed.statusCode, 403)
+    assert.match(removed.json().error, /отправлен в обсуждении/)
+    assert.equal(category(chat), 'final', 'файл на месте')
+
+    // Подмена объекта в хранилище видна и у файла переписки, который стоит в разделе; у обычного файла раздела сверки нет, как раньше.
+    // Отпечаток отправленного файла база не меняет и служебной операции — в стенде ставим его в обход триггера.
+    db.sql(`ALTER TABLE public.s3_documents DISABLE TRIGGER s3_documents_request_posted_keep;
+      UPDATE public.s3_documents SET content_etag = '"прежний"' WHERE id IN ('${chat}', '${doc}');
+      ALTER TABLE public.s3_documents ENABLE TRIGGER s3_documents_request_posted_keep`)
+    for (const id of [chat, doc]) await s3.send({ constructor: { name: 'PutObjectCommand' }, input: { Key: `dc-requests/${owner}/${id}`, Body: 'другое' } })
+    const swapped = await act(editor, { action: 'download', s3_key: s3Key })
+    assert.equal(swapped.statusCode, 409, swapped.body)
+    assert.equal(swapped.json().code, 'OSP_FILE_CHANGED')
+    // Ссылку на скачивание хранилище стенда не подписывает (500) — важно, что это не отказ сверки.
+    assert.notEqual((await act(editor, { action: 'download', s3_key: `dc-requests/${owner}/${doc}` })).statusCode, 409)
   })
 
-  it('обсуждение, чужой владелец, лишняя категория и барьер записи', async () => {
-    assert.equal((await move(U.editor, S.chat, CONCEPT)).statusCode, 400)
+  it('ДП/ДС, «Из обсуждения»: отправленный — в разделы и обратно; черновик и файл раздела база не пускает; удалить нельзя', async () => {
+    assert.equal((await move(U.editor, S.chat, CONCEPT)).statusCode, 403, 'черновик вложения')
+    assert.equal((await move(U.editor, S.file, 'doc_check_chat')).statusCode, 403)
+    assert.equal((await move(U.editor, S.file, 'doc_check_chat_moved')).statusCode, 200)
+    assert.equal((await move(U.editor, S.file, 'general')).statusCode, 200)
+    const id = db.id('fil')
+    const s3Key = `doc-check-requests/${S.R1}/${id}`
+    db.seed.file({ id, owner: S.R1, name: 'Письмо.pdf', mime: 'application/pdf', key: s3Key, category: 'doc_check_chat', uploadedBy: U.viewer })
+    await say('doc_check_request_comments', U.viewer, S.R1, id)
+    for (const part of [CONCEPT, 'doc_check_chat', 'general']) {
+      const res = await move(U.editor, id, part)
+      assert.equal(res.statusCode, 200, res.body)
+      assert.equal(category(id), part)
+    }
+    assert.equal((await move(U.viewer, id, 'doc_check_chat')).statusCode, 403)
+    const removed = await act(U.editor, { action: 'delete', s3_key: s3Key })
+    assert.equal(removed.statusCode, 403)
+    assert.match(removed.json().error, /отправлен в обсуждении/)
+    assert.equal(category(id), 'general')
+  })
+
+  it('чужой владелец, лишняя категория и барьер записи', async () => {
     assert.equal((await move(U.editor, S.registry, CONCEPT)).statusCode, 400)
-    assert.equal((await move(U.editor, S.file, 'doc_check_chat')).statusCode, 400)
+    assert.equal((await move(U.editor, S.file, 'dc_request_chat')).statusCode, 400)
     assert.equal((await move(U.editor, S.file, null)).statusCode, 400)
     assert.equal(category(S.chat), 'doc_check_chat')
     // Барьер читает файл не чаще раза в секунду.

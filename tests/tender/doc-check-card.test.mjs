@@ -116,7 +116,7 @@ describe('Окно заявки: правила без браузера', () => 
 
   it('стили окна — у самой страницы: она ленивая, чужой CSS может не загрузиться', () => {
     const css = fs.readFileSync(path.join(REPO, 'src', 'pages', 'DocCheckRequestsPage.css'), 'utf8')
-    for (const cls of ['.dc-general-talk', '.dc-talk-list', '.dc-talk-msg', '.dc-inline-add', '.dc-chip--mail', '.dc-files-part', '.dc-file-name', '.dc-assign']) {
+    for (const cls of ['.dc-general-talk', '.dc-talk-list', '.dc-talk-msg', '.dc-inline-add', '.dc-chip--mail', '.dc-files', '.dc-assign']) {
       assert.ok(css.includes(cls), cls)
     }
     assert.doesNotMatch(css, /\.dc-steps?\b|\.dc-step-/, 'стилей шагов не осталось')
@@ -165,8 +165,13 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
   const filesOf = (page, id) => page.evaluate((key) => window.__fakeDb.s3_documents
     .filter((d) => d.owner_type === 'doc_check_request' && d.owner_id === key)
     .map((d) => [d.file_name, d.doc_category ?? null]).sort((a, b) => a[0].localeCompare(b[0])), id)
-  const part = (modal, key) => modal.locator(`.dc-files-part[data-part="${key}"]`)
-  const fileNames = (modal, key) => part(modal, key).locator('.dc-file-name').allTextContents()
+  const part = (modal, key) => modal.locator(`.rq-part[data-section="${key}"]`)
+  const fileNames = (modal, key) => part(modal, key).locator('.dcr-doc-chip-desc').allTextContents()
+  const pick = async (page, modal, title, files) => {
+    const chooser = page.waitForEvent('filechooser')
+    await modal.getByRole('button', { name: `Добавить файл: ${title}` }).click()
+    await (await chooser).setFiles(files)
+  }
   const stepReads = (page) => page.evaluate(() => window.__supabaseStats.requests.filter((r) => r.table === 'doc_check_request_steps').length)
 
   // Сколько карточек доски заново отрисовал React: тем же способом, что React DevTools (флаг PerformedWork, обход только
@@ -323,7 +328,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const other = await openPage('&dcRegistry=1&noView=contracts')
     try {
       const modal = await openCard(other.page, 'dcr-2')
-      await modal.locator('.dc-file-name').first().waitFor()
+      await modal.locator('.dcr-doc-chip').first().waitFor()
       assert.equal(await modal.locator('.dc-detail-registry').count(), 0)
       assert.equal(await other.page.evaluate(() => window.__supabaseStats.requests.filter((r) => r.table === 'contracts').length), 0,
         'без права «Договоры» договор не запрашивается')
@@ -338,11 +343,12 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       await page.waitForTimeout(300)
       const start = await reads()
       let modal = await openCard(page, 'dcr-2')
-      await modal.locator('.dc-file-name').first().waitFor()
-      assert.deepEqual(await modal.locator('.dc-files-title').allTextContents(), ['Понятийное соглашение', 'Загружаемые документы'])
+      await modal.locator('.dcr-doc-chip').first().waitFor()
+      assert.deepEqual((await modal.locator('.rq-part-head > span').allTextContents()).map((t) => t.trim()),
+        ['Понятийное соглашение 1', 'Загружаемые документы 1', 'Из обсуждения'])
       assert.deepEqual(await fileNames(modal, 'concept'), ['Понятийное соглашение СУ2.pdf'])
       assert.deepEqual(await fileNames(modal, 'files'), ['ДП СУ2-001.pdf'])
-      assert.match(await part(modal, 'files').locator('.dc-file-meta').innerText(), /21\.10\.2026, \d\d:\d\d · 1,0 КБ/)
+      assert.match(await part(modal, 'files').locator('.dcr-doc-chip-main').getAttribute('title'), /21\.10\.2026, \d\d:\d\d · 1,0 КБ/)
       assert.equal(await reads(), start + 1, 'обе части — одним запросом')
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
@@ -350,13 +356,13 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.equal(await reads(), start + 1, 'файлы не меняли — число файлов доски не перечитывается')
 
       modal = await openCard(page, 'dcr-2')
-      await modal.locator('.dc-file-name').first().waitFor()
-      await modal.getByLabel('Загрузить: Понятийное соглашение').setInputFiles(PDF('Соглашение подписанное.pdf'))
+      await modal.locator('.dcr-doc-chip').first().waitFor()
+      await pick(page, modal, 'Понятийное соглашение', PDF('Соглашение подписанное.pdf'))
       await part(modal, 'concept').getByText('Соглашение подписанное.pdf').waitFor()
-      await modal.getByLabel('Загрузить: Загружаемые документы').setInputFiles([PDF('ДС № 1.pdf'), PDF('Приложение.pdf')])
+      await pick(page, modal, 'Загружаемые документы', [PDF('ДС № 1.pdf'), PDF('Приложение.pdf')])
       await part(modal, 'files').getByText('Приложение.pdf').waitFor()
       assert.deepEqual((await fileNames(modal, 'concept')).sort(), ['Понятийное соглашение СУ2.pdf', 'Соглашение подписанное.pdf'])
-      assert.equal(await part(modal, 'files').locator('.dc-files-count').textContent(), '3')
+      assert.equal(await part(modal, 'files').locator('.rq-part-head small').textContent(), '3')
       assert.deepEqual(await filesOf(page, 'dcr-2'), [
         ['ДП СУ2-001.pdf', null], ['ДС № 1.pdf', null], ['Понятийное соглашение СУ2.pdf', DOC_CHECK_CONCEPT_CATEGORY],
         ['Приложение.pdf', null], ['Соглашение подписанное.pdf', DOC_CHECK_CONCEPT_CATEGORY],
@@ -380,9 +386,9 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const { page, errors, close } = await openPage()
     try {
       const modal = await openCard(page, 'dcr-4')
-      await modal.locator('.dc-files-empty').first().waitFor()
-      assert.deepEqual(await modal.locator('.dc-files-empty').allTextContents(),
-        ['Не загружено · можно перетащить файл сюда', 'Документы не загружены · можно перетащить файл сюда'])
+      await modal.locator('.rq-part-empty').first().waitFor()
+      assert.deepEqual(await modal.locator('.rq-part-empty').allTextContents(),
+        Array(3).fill('Файлов нет · можно перетащить сюда'))
       const target = part(modal, 'concept')
       const data = await page.evaluateHandle(() => {
         const dt = new DataTransfer()
@@ -842,12 +848,12 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const { page, errors, close } = await openPage('&canEdit=0&asUser=user-9')
     try {
       const modal = await openCard(page, 'dcr-2')
-      await modal.locator('.dc-file-name').first().waitFor()
-      assert.equal(await modal.locator('.dc-files-add, .dc-file-del, .dc-docs input[type="file"], .dc-assign').count(), 0)
+      await modal.locator('.dcr-doc-chip').first().waitFor()
+      assert.equal(await modal.locator('.dcr-doc-add, .dcr-doc-chip-del, .dc-docs input[type="file"], .dc-assign').count(), 0)
       // Файл в переписку прикладывает и просмотр (как пишет сообщение, 20270216).
       assert.equal(await modal.getByRole('button', { name: 'Прикрепить файл' }).count(), 1)
       assert.equal(await modal.getByRole('button', { name: /^Скачать / }).count(), 2)
-      assert.deepEqual(await modal.locator('.dc-files-empty').count(), 0)
+      assert.deepEqual(await modal.locator('.rq-part-empty').count(), 0)
       await modal.locator('.modal-close').click()
 
       const talk = await openCard(page, 'dcr-3')
@@ -876,8 +882,8 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       await page.locator('.dc-table tbody tr', { hasText: '№ 9' }).click()
       const modal = page.locator('.dc-detail-modal')
       await modal.locator('.dc-talk-msg').nth(1).waitFor()
-      await modal.locator('.dc-file-name').nth(1).waitFor()
-      assert.equal(await modal.locator('.dc-talk-add, .dc-files-add, .dc-file-del, .dc-assign').count(), 0)
+      await modal.locator('.dcr-doc-chip').nth(1).waitFor()
+      assert.equal(await modal.locator('.dc-talk-add, .dcr-doc-add, .dcr-doc-chip-del, .dc-assign').count(), 0)
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -918,7 +924,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       const modal = await openCard(page, 'dcr-3')
       assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
       assert.equal(await modal.locator('.dc-assign, .dc-general-talk').count(), 0)
-      await modal.locator('.dc-files-part').nth(1).waitFor()
+      await modal.locator('.rq-part').nth(1).waitFor()
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -929,7 +935,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const { page, errors, close } = await openPage('&shell=1&dcComments=30', { width: 390, height: 780 })
     try {
       const modal = await openCard(page, 'dcr-2')
-      await modal.locator('.dc-file-name').first().waitFor()
+      await modal.locator('.dcr-doc-chip').first().waitFor()
       const tabs = await modal.locator('.dc-detail-tab').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
       assert.equal(new Set(tabs.map(Math.round)).size, 1, 'вкладки — в один ряд')
       const close1 = await modal.locator('.modal-close').boundingBox()
@@ -937,7 +943,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.equal(hit, true, 'полоса меню не закрывает «×»')
       const overflow = await page.evaluate(() => document.querySelector('.dc-detail-modal').scrollWidth - document.querySelector('.dc-detail-modal').clientWidth)
       assert.ok(overflow <= 0, `окно не шире экрана (лишних ${overflow}px)`)
-      for (const sel of ['.dc-file-btn', '.dc-files-add', '.dc-assign .fdrop-trigger']) {
+      for (const sel of ['.dcr-doc-chip-action', '.dcr-doc-chip-del', '.dcr-doc-add', '.dc-assign .fdrop-trigger']) {
         const b = await modal.locator(sel).first().boundingBox()
         assert.ok(b.height >= 40, `${sel}: можно нажать пальцем (${b.height}px)`)
       }

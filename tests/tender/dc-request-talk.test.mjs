@@ -82,7 +82,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
   }
   const field = modal => modal.getByRole('textbox', { name: 'Новое сообщение' })
   const attach = (modal, files) => modal.getByLabel('Файлы к сообщению', { exact: true }).setInputFiles(files)
-  const fromTalk = modal => modal.locator('.dcb-docs').filter({ hasText: 'Из обсуждения' })
+  const fromTalk = modal => modal.locator('.rq-part').filter({ hasText: 'Из обсуждения' })
   const chatFilesOf = (page, id) => page.evaluate(key => window.__fakeDb.s3_documents
     .filter(d => d.owner_id === key && d.doc_category === 'dc_request_chat').map(d => d.file_name).sort(), id)
   const isOpen = page => win(page).count().then(n => n === 1)
@@ -107,7 +107,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
     })
   })
 
-  it('окно — размером с окно ДП/ДС, обсуждение справа; «Из обсуждения» — только просмотр и скачивание', async () => {
+  it('окно — размером с окно ДП/ДС, обсуждение справа; в «Из обсуждения» файлы не удаляют и не добавляют', async () => {
     for (const [viewport, want] of [[{ width: 1700, height: 950 }, [1664, 918]], [{ width: 1280, height: 800 }, [1248, 768]]]) {
       await run(TALK, viewport, async ({ page }) => {
         const modal = await open(page, 'd2')
@@ -120,7 +120,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
         assert.deepEqual(await fromTalk(modal).locator('.dcr-doc-chip-desc').allInnerTexts(),
           ['Замечания к расчёту.pdf', 'Скриншот 01.12.2026 10-00-00.png'])
         assert.equal(await fromTalk(modal).locator('.dcr-doc-chip-del, .dcr-doc-add').count(), 0)
-        const work = modal.locator('.dcb-docs').filter({ hasText: 'Рабочие документы' })
+        const work = modal.locator('.rq-part').filter({ hasText: 'Рабочие документы' })
         assert.equal(await work.locator('.dcr-doc-chip').count(), 2, 'к рабочим документам файлы обсуждения не примешаны')
         await fromTalk(modal).getByRole('button', { name: 'Просмотр' }).nth(1).click()
         await page.locator('.s3-doc-preview').waitFor()
@@ -132,7 +132,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
     await run(TALK, {}, async ({ page, dialogs }) => {
       const modal = await open(page, 'd3')
       await modal.getByText('Сообщений пока нет.').waitFor()
-      assert.equal(await fromTalk(modal).count(), 0, 'файлов обсуждения нет — нет и подраздела')
+      assert.equal(await fromTalk(modal).locator('.dcr-doc-chip').count(), 0, 'файлов обсуждения нет — раздел пуст, в него можно перенести')
       await attach(modal, [PDF('Протокол.pdf'), PDF('Лишний.pdf')])
       await modal.getByRole('button', { name: 'Убрать Лишний.pdf' }).click()
       await field(modal).fill('Протокол — во вложении')
@@ -271,7 +271,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
       const modal = await open(page, 'd2')
       await modal.getByText('Не удалось загрузить.').waitFor()
       assert.equal(await field(modal).count(), 0)
-      assert.equal(await modal.locator('.dcb-docs').first().locator('.dcr-doc-chip').count(), 2)
+      assert.equal(await modal.locator('.rq-part').first().locator('.dcr-doc-chip').count(), 2)
       await page.evaluate(() => { window.__fakeHold = null })
       await modal.getByRole('button', { name: 'Повторить' }).click()
       await modal.locator('.dc-talk-msg').nth(2).waitFor()
@@ -429,7 +429,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
       await modal.locator('.dc-talk-msg').nth(11).waitFor()
       const box = await modal.boundingBox()
       assert.deepEqual([box.x, box.y, box.width, box.height], [0, 0, 390, 844])
-      const docs = await modal.locator('.dcb-docs').first().boundingBox()
+      const docs = await modal.locator('.rq-part').first().boundingBox()
       const talk = await modal.locator('.dc-general-talk').boundingBox()
       assert.ok(talk.y > docs.y + docs.height && talk.width === 390, 'обсуждение — под сведениями, во всю ширину')
       assert.equal(await modal.locator('.dc-talk-list').evaluate(el => el.scrollHeight - el.clientHeight), 0, 'своей прокрутки у переписки нет')

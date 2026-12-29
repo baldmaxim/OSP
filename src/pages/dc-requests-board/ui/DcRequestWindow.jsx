@@ -36,7 +36,7 @@ function keepTab(e, node) {
 // реестре. layer — какие окна страницы открыты поверх (правка, итог проверки, история, файл): пока они есть, это окно выключено (inert), а
 // клавиши и фокус — у верхнего. popover — открыто окошко срока: клавиши его. cardId — заявка окна: закрытое, оно возвращает фокус на карточку.
 // talk — обсуждение справа, как в окне ДП/ДС: { currentUserId, readMark, refreshKey, onCounts, onSeen, onOpenFile, onFilesSent }; null — его
-// нет в базе, и окно прежнего размера. left(files) получает файлы, отправленные в обсуждении. Пока в нём есть неотправленное (текст,
+// нет в базе, и окно прежнего размера. left({ chatFiles, talkReady }) получает файлы, отправленные в обсуждении, и прочитано ли оно. Пока в нём есть неотправленное (текст,
 // выбранные файлы, идёт отправка), щелчок мимо и Escape окно не закрывают, «×» переспрашивает.
 export default function DcRequestWindow({ cardId, title, sub, layer, popover, onEdit, onHistory, onClose, left, right, talk = null }) {
   const ref = useRef(null)
@@ -122,7 +122,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, popover, on
           </div>
           <div className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`}>
             <div className={talk ? 'dc-general-main' : undefined}>
-              <div className="dc-info"><div className="dc-info-col">{left(chatFiles)}</div><div className="dc-info-col">{right}</div></div>
+              <div className="dc-info"><div className="dc-info-col">{left({ chatFiles, talkReady: !!talk && state === 'ready' })}</div><div className="dc-info-col">{right}</div></div>
             </div>
             {talk && (
               <aside className="dc-general-talk">

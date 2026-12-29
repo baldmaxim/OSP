@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { describeDocument, renameDocument } from '../services/s3'
-import { composeFileName, fileNameProblem, splitFileName } from '../utils/fileRename'
-import { previewKind } from '../utils/filePreview'
+import { describeDocument, renameDocument } from '../../services/s3'
+import { composeFileName, fileNameProblem, splitFileName } from '../../utils/fileRename'
+import { previewKind } from '../../utils/filePreview'
+import './requestDocs.css'
 
-// Строка файла в «Заявках на ДС». Надпись — описание файла, а его нет — имя (решение пользователя 03.11: на копии прода
-// 15.10 описание есть у 804 файлов из 892). Нажатие правит то, что написано в строке; двойное нажатие скачивает файл.
-// Без права правки нажатие открывает просмотр PDF, картинки, Word и Excel. Ввод — состояние этой строки, не страницы: набор текста
-// не перерисовывает реестр.
-// details — размер и кто загрузил (для подсказки); onChanged(строка s3_documents) — родитель обновляет файл у себя. lead — перед именем
-// (захват), extra — кнопки перед «Просмотром», rootProps — свойства строки (перетаскивание в окне заявки); пока правится надпись, их нет: в поле выделяют текст мышью.
+// Строка файла заявки: реестр и окна «Заявок на ДС», «Документы» окон обеих досок (RequestDocs). Надпись — описание файла, а его нет —
+// имя (решение пользователя 03.11: на копии прода 15.10 описание есть у 804 файлов из 892). Нажатие правит то, что написано в строке;
+// двойное нажатие скачивает файл. Без права правки нажатие открывает просмотр PDF, картинки, Word и Excel. Ввод — состояние этой строки,
+// не страницы: набор текста не перерисовывает реестр.
+// details — автор, дата и размер (для подсказки); onChanged(строка s3_documents) — родитель обновляет файл у себя. lead — перед именем
+// (захват), extra — кнопки перед «Просмотром», tail — после «×»; onDelete = null — удалить нельзя. rootProps — свойства строки
+// (перетаскивание в окне заявки); пока правится надпись, их нет: в поле выделяют текст мышью.
 
 // Первое нажатие ждёт второго: иначе двойное успело бы открыть правку или просмотр.
 const DOUBLE_CLICK_MS = 300
@@ -19,7 +21,7 @@ function pressHint(canEdit, previewable) {
   return previewable ? 'Нажмите — просмотр, дважды — скачать' : 'Дважды нажмите — скачать'
 }
 
-export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onDownload, onDelete, onChanged, lead = null, extra = null, rootProps }) {
+export default function RequestDocChip({ doc, details, canEdit, onPreview, onDownload, onDelete, onChanged, lead = null, extra = null, tail = null, rootProps }) {
   const [draft, setDraft] = useState(null) // введённая надпись; null — не правится
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState(null)
@@ -152,7 +154,7 @@ export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onD
           className="dcr-doc-chip-action"
           onClick={() => onPreview(doc)}
           title="Просмотр"
-          aria-label="Просмотр"
+          aria-label={`Просмотр ${doc.file_name}`}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
@@ -165,7 +167,7 @@ export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onD
         className="dcr-doc-chip-action"
         onClick={() => onDownload(doc)}
         title="Скачать"
-        aria-label="Скачать"
+        aria-label={`Скачать ${doc.file_name}`}
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -173,15 +175,16 @@ export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onD
           <line x1="12" y1="15" x2="12" y2="3" />
         </svg>
       </button>
-      {canEdit && (
+      {canEdit && onDelete && (
         <button
           type="button"
           className="dcr-doc-chip-del"
           onClick={() => onDelete(doc)}
           title="Удалить"
-          aria-label="Удалить"
+          aria-label={`Удалить ${doc.file_name}`}
         >×</button>
       )}
+      {tail}
     </div>
   )
 }

@@ -50,10 +50,10 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
     await page.locator(`.dc-column .dc-card[data-id="${id}"]`).first().dispatchEvent('click')
     const modal = page.locator('.dc-detail-modal')
     await modal.waitFor()
-    await modal.locator('.dc-file').first().waitFor()
+    await modal.locator('.dcr-doc-chip').first().waitFor()
     return modal
   }
-  const row = (modal, name) => modal.locator('.dc-file').filter({ has: modal.page().locator(`.dc-file-name[title="Открыть: ${name}"]`) })
+  const row = (modal, name) => modal.locator('.dcr-doc-chip').filter({ has: modal.page().getByText(name, { exact: true }) })
   const uploadBtn = (modal, name) => modal.getByRole('button', { name: `Загрузить файл .md: ${name}`, exact: true })
   const hasBtn = (modal, name) => modal.getByRole('button', { name: `Файл .md есть: ${name}`, exact: true })
   const input = (modal, name) => modal.locator(`input[aria-label="Файл .md: ${name}"]`)
@@ -70,9 +70,9 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
       // У понятийного соглашения .md уже есть (загрузил бот), у договора — нет.
       assert.equal(await uploadBtn(modal, CONCEPT).count(), 0)
       assert.match(await hasBtn(modal, CONCEPT).getAttribute('title'), /Понятийное соглашение СУ2\.pdf\.md — ключ API: Бот распознавания · \d{2}\.\d{2}\.\d{4}/)
-      // Порядок кнопок строки: перенести (с мышью скрыта), .md, скачать, удалить.
-      assert.deepEqual(await row(modal, DP).locator('.dc-file-actions > button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label').split(' ')[0])),
-        ['Перенести', 'Загрузить', 'Скачать', 'Удалить'])
+      // Порядок кнопок строки: имя, .md, перенести (с мышью скрыта), просмотр, скачать, удалить.
+      assert.deepEqual(await row(modal, DP).locator('button[aria-label]').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label').split(' ')[0])),
+        ['Загрузить', 'Перенести', 'Просмотр', 'Скачать', 'Удалить'])
 
       const chooser = page.waitForEvent('filechooser')
       await uploadBtn(modal, DP).click()
@@ -120,7 +120,7 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
       assert.equal(await page.evaluate(() => window.__docMd.items.has('dcr-file-1')), false)
       assert.equal((await calls(page, 'DELETE'))[0].body, '{}', 'DELETE с телом-объектом')
       // Сами файлы заявки не менялись, .md в их список не попал.
-      assert.equal(await modal.locator('.dc-file').count(), 2)
+      assert.equal(await modal.locator('.dcr-doc-chip').count(), 2)
       assert.deepEqual(alerts, [])
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -165,12 +165,11 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
         file_name: 'Протокол.docx', mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         s3_key: 'doc-check-requests/dcr-3/p.docx', size_bytes: 10, created_at: '2026-10-21T10:00:00Z' }))
       const modal = await openCard(page, 'dcr-3')
-      const chat = modal.locator('.dc-files-part[data-part="chat"]')
+      const chat = modal.locator('.rq-part[data-section="chat"]')
       await chat.getByText('Замечания юриста.pdf').waitFor()
       await uploadBtn(modal, 'Замечания юриста.pdf').waitFor()
       assert.equal(await row(modal, 'Протокол.docx').locator('.dc-file-md').count(), 0)
-      assert.equal(await row(modal, 'Протокол.docx').evaluate((el) => el.classList.contains('has-md')), false)
-      assert.equal(await chat.locator('.dc-file-del').count(), 0, 'сам файл переписки не удалить')
+      assert.equal(await chat.locator('.dcr-doc-chip-del').count(), 0, 'сам файл переписки не удалить')
       await input(modal, 'Замечания юриста.pdf').setInputFiles(mdFile('# Замечания'))
       await hasBtn(modal, 'Замечания юриста.pdf').waitFor()
       assert.deepEqual(errors, [])
@@ -199,7 +198,7 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
       try {
         const modal = await openCard(page)
         await page.waitForTimeout(500)
-        assert.equal(await modal.locator('.dc-file-md, .dc-file.has-md, input[aria-label^="Файл .md"]').count(), 0, extra)
+        assert.equal(await modal.locator('.dc-file-md, input[aria-label^="Файл .md"]').count(), 0, extra)
         assert.equal(await modal.getByRole('button', { name: `Скачать ${DP}`, exact: true }).count(), 1, extra)
         assert.equal(await modal.getByRole('button', { name: `Удалить ${DP}`, exact: true }).count(), 1, extra)
         assert.deepEqual(alerts, [], extra)
@@ -217,7 +216,7 @@ describe('«.md» у файла заявки в браузере', { skip: !laun
         await uploadBtn(modal, DP).waitFor()
         const line = row(modal, DP)
         if (process.env.DOC_MD_SHOTS) await line.screenshot({ path: `${process.env.DOC_MD_SHOTS}/row-empty-${width}.png` })
-        const name = await line.locator('.dc-file-main').boundingBox()
+        const name = await line.locator('.dcr-doc-chip-main').boundingBox()
         const button = await uploadBtn(modal, DP).boundingBox()
         if (phone) {
           assert.ok(button.height >= 40 && button.width >= 40, `кнопка под палец: ${button.width}×${button.height}`)

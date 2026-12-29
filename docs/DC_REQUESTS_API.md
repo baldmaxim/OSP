@@ -460,7 +460,8 @@ Post a message: `POST /api/db/dc_request_comments`:
 - A file can be attached only if it belongs to the same request, has the category `dc_request_chat`, was uploaded with a key and
   has not been sent yet. Errors: `403` `42501` (another request, category or author), `409` `23505` with the hint
   `dc_request_chat_file_posted` (already sent), `409` `23503` (no such file).
-- After sending, the file cannot be renamed, described or deleted. An unsent file can be deleted with the action `delete`.
+- After sending, the file cannot be renamed, described or deleted. An employee can move it to another section of «Документы»: its
+  `category` changes, the message keeps it, and it still cannot be deleted (`403`). An unsent file can be deleted with the action `delete`.
 - Requests in «Удаленные» are read-only: `403` `42501` with the hint `dc_request_deleted`.
 - For a message with files the database writes one history row `file_attached`: `new_value` is
   `{ "category": "dc_request_chat", "comment_id": …, "count": … }`, without file names. Do not write it yourself.
@@ -476,6 +477,7 @@ Post a message: `POST /api/db/dc_request_comments`:
 | `check_report` | «Отчёт по документам» |
 | `final` | «Итоговые документы» |
 | `dc_request_chat` | file of a message in «Обсуждение» (section 6.8); after sending also «Документы» → «Из обсуждения» |
+| `dc_request_chat_moved` | «Документы» → «Из обсуждения»: a section file that an employee moved there; no message has it. Set by the portal only |
 
 Do not use other category values: the server accepts them, but the portal shows such files under «Документы».
 
