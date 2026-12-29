@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS contracts (
   -- Откуда номер договора (20270431): scheme — присвоен базой, manual — вписал администратор, request — из заявки «Проверка ДП»,
   -- import — из Excel; NULL — внесён до миграции или ДС.
   number_source TEXT CONSTRAINT contracts_number_source_check CHECK (number_source IN ('scheme', 'manual', 'request', 'import')),
+  -- Вид договора (20270431): podryad — подряд (ДП в номере), sale — реализация (ДР), lease — аренда (ДА), service — услуги (ДУ);
+  -- NULL — не указан (договоры, внесённые до миграции) или это ДС.
+  contract_kind TEXT CONSTRAINT contracts_contract_kind_check CHECK (contract_kind IN ('podryad', 'sale', 'lease', 'service')),
   -- Ключ полного номера для сравнения на повтор, вычисляет база.
   number_key TEXT GENERATED ALWAYS AS (contract_number_full_key(contract_number)) STORED,
   contract_date DATE,                       -- необязательна (можно завести договор без даты)

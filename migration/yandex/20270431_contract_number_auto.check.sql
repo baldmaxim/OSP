@@ -1,10 +1,10 @@
--- После 20270431_contract_number_auto: номер договора присваивает база, полный номер не повторяется.
+-- После 20270431_contract_number_auto: номер договора присваивает база по виду договора, полный номер не повторяется.
 -- Строки «OK …» / «FAIL …»; выполняется в транзакции миграции (migrate.sh), с отметкой служебной операции.
 -- Две последние строки — числа для отчёта: документы «В работе» по отменённым заявкам, договоры без номера и сколько номеров уже повторяется (их миграция не меняет).
 with
 fns as (
   select p.oid, p.proname, p.prosecdef, p.provolatile, coalesce(array_to_string(p.proconfig, ','), '') as cfg, p.prosrc from pg_proc p
-  where p.oid in (to_regprocedure('public.contract_number_issue(uuid)'), to_regprocedure('public.contracts_number_assign()'),
+  where p.oid in (to_regprocedure('public.contract_number_issue(uuid, text)'), to_regprocedure('public.contracts_number_assign()'),
                   to_regprocedure('public.dp_conclusion_contract_create(uuid, text)'),
                   to_regprocedure('public.doc_check_registry_doc_create(uuid, text)'),
                   to_regprocedure('public.doc_check_dp_conclusion_contract()'),
@@ -15,19 +15,26 @@ checks(n, ok, what) as (
   select 1, exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'number_key' and attgenerated = 's')
             and exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'number_source' and not attisdropped)
             and exists (select 1 from pg_constraint where conrelid = 'public.contracts'::regclass and conname = 'contracts_number_source_check')
-            and to_regclass('public.contracts_number_key_idx') is not null,
-         'договор: откуда номер (number_source) и ключ номера (number_key, вычисляется базой) с индексом'
+            and to_regclass('public.contracts_number_key_idx') is not null
+            and exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'contract_kind' and not attisdropped)
+            and coalesce((select pg_get_constraintdef(oid) like '%podryad%sale%lease%service%' from pg_constraint
+                          where conrelid = 'public.contracts'::regclass and conname = 'contracts_contract_kind_check'), false),
+         'договор: вид (contract_kind), откуда номер (number_source) и ключ номера (number_key, вычисляется базой) с индексом'
   union all
   select 2, public.contract_number_full_key('АЛИЯ-ДП-26-001') = 'АЛИЯ|2026|1'
             and public.contract_number_full_key('№ алия - дп-26-1') = 'АЛИЯ|2026|1'
+            and public.contract_number_full_key('АЛИЯ-ДР-26-001') = 'АЛИЯ/ДР|2026|1'
+            and public.contract_number_full_key('№ алия - дa-26-2') = 'АЛИЯ/ДА|2026|2'
+            and public.contract_number_full_key('АЛИЯ-ДУ-26-012') = 'АЛИЯ/ДУ|2026|12'
+            and public.contract_number_key('АЛИЯ-ДР-26-001') is null
             and public.contract_number_full_key('СУ10-ВЭЙВ «5»') = public.contract_number_full_key('cу10-вэйв5')
             and public.contract_number_full_key('б/н') is null and public.contract_number_full_key('Без номера') is null
             and public.contract_number_full_key(' — ') is null and public.contract_number_full_key(null) is null,
          'ключ номера: пробелы, «№», кавычки, регистр и латиница-двойник не важны; «б/н» и прочерк — номера нет'
   union all
   select 3, exists (select 1 from pg_trigger where tgrelid = 'public.contracts'::regclass and not tgisinternal
-                      and tgname = 'contracts_number_assign' and tgenabled = 'O' and pg_get_triggerdef(oid) like '%BEFORE INSERT OR UPDATE OF%deleted_at%'),
-         'триггер договоров: номер при записи, смене номера и восстановлении'
+                      and tgname = 'contracts_number_assign' and tgenabled = 'O' and pg_get_triggerdef(oid) like '%BEFORE INSERT OR UPDATE OF%deleted_at, contract_kind%'),
+         'триггер договоров: номер при записи, смене номера и восстановлении; у ДС нет вида'
   union all
   select 4, (select count(*) = 5 and bool_and(prosecdef and cfg like '%application_name=osp:internal%') from fns where proname <> 'contract_number_full_key')
             and exists (select 1 from fns where proname = 'contract_number_full_key' and not prosecdef and provolatile = 'i'),
@@ -46,6 +53,14 @@ checks(n, ok, what) as (
   select 7, (select count(*) = 3 and bool_and(prosrc like '%no_iv_visa%' and prosrc like '%cancelled%') from fns
              where proname in ('dp_conclusion_contract_create', 'doc_check_registry_doc_create', 'doc_check_dp_conclusion_contract')),
          'отмена заявки и «Нет визы ИВ» не переводят документ реестра в «В работе»'
+  union all
+  select 8, coalesce((select pg_get_constraintdef(oid) like '%ДР|ДА|ДУ%' from pg_constraint
+                      where conrelid = to_regclass('public.contract_number_counters') and conname = 'contract_number_counters_code_key_check'), false),
+         'счётчики по видам: «КОД», «КОД/ДР», «КОД/ДА», «КОД/ДУ»'
+  union all
+  select 9, (select count(*) = 3 and bool_and(prosrc like '%doc_check_type_base%' and prosrc like '%contract_kind_of_request%') from fns
+             where proname in ('dp_conclusion_contract_create', 'doc_check_registry_doc_create', 'doc_check_dp_conclusion_contract')),
+         'функции заявок — поверх 20270430 (шесть типов) и проставляют вид договора по типу'
 )
 select case when ok then 'OK' else 'FAIL' end || ' ' || what from checks
 union all

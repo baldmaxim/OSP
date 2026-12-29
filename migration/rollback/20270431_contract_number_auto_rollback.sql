@@ -1,15 +1,28 @@
--- АВАРИЙНЫЙ ОТКАТ 20270431_contract_number_auto: номер снова подставляет страница, договоры из заявок — как в 20270226 и 20270228 (без
--- номера по схеме), свой номер вписывает любой, кто правит реестр, номера не по схеме снова могут повторяться; отмена заявки снова переводит её договор в «В работе».
--- Номера договоров НЕ меняются: присвоенные базой остаются, счётчики — тоже (20270110 продолжает работать).
--- ВНИМАНИЕ: теряется признак «откуда номер» (contracts.number_source). При нужде снимите его выгрузкой перед откатом:
---   select id, display_id, contract_number, number_source from public.contracts where number_source is not null;
--- Страницу откатывать не обязательно: без колонки number_source она работает как до миграции.
--- Если после этой миграции применена другая, которая тоже меняет dp_conclusion_contract_create, doc_check_registry_doc_create
--- или doc_check_dp_conclusion_contract (20270430 — виды заявок), сначала откатить её. Одной транзакцией, повтор безопасен. Подходит обеим базам (Supabase и Яндекса).
+-- АВАРИЙНЫЙ ОТКАТ 20270431_contract_number_auto: номер снова подставляет страница, договоры из заявок — как в 20270430 (без номера по
+-- схеме и без вида), свой номер вписывает любой, кто правит реестр, номера не по схеме снова могут повторяться; отмена заявки снова
+-- переводит её договор в «В работе».
+-- Номера договоров НЕ меняются: присвоенные базой остаются, счётчики — тоже, в том числе «КОД/ДР», «КОД/ДА», «КОД/ДУ».
+-- ВНИМАНИЕ: теряются вид договора (contracts.contract_kind) и признак «откуда номер» (contracts.number_source). Перед откатом снимите их
+-- выгрузкой:
+--   select id, display_id, contract_number, contract_kind, number_source from public.contracts
+--   where contract_kind is not null or number_source is not null;
+-- Страницу откатывать не обязательно: без этих колонок она работает как до миграции.
+-- Откатывать РАНЬШЕ 20270430_doc_check_doc_types. Если после этой миграции применена другая, которая тоже меняет
+-- dp_conclusion_contract_create, doc_check_registry_doc_create или doc_check_dp_conclusion_contract, сначала откатить её.
+-- Одной транзакцией, повтор безопасен. Подходит обеим базам (Supabase и Яндекса). Затем на базе Яндекса удалить запись миграции:
+--   DELETE FROM osp_meta.schema_migrations WHERE name = '20270431_contract_number_auto';
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 
--- Как в 20270226_registry_osp_lawyers.sql.
+DO $$
+BEGIN
+  IF to_regprocedure('public.doc_check_type_base(text)') IS NULL THEN
+    RAISE EXCEPTION 'Типы документа уже откачены: функции этого отката стоят на 20270430_doc_check_doc_types — сначала применить её снова';
+  END IF;
+END
+$$;
+
+-- Как в 20270430_doc_check_doc_types.sql.
 CREATE OR REPLACE FUNCTION public.dp_conclusion_contract_create(p_request uuid, p_reason text) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
@@ -27,7 +40,7 @@ DECLARE
   v_role text;
 BEGIN
   SELECT * INTO r FROM public.doc_check_requests WHERE id = p_request;
-  IF NOT FOUND OR r.doc_type IS DISTINCT FROM 'dp_conclusion' OR r.deleted_at IS NOT NULL THEN
+  IF NOT FOUND OR public.doc_check_type_base(r.doc_type) IS DISTINCT FROM 'dp_conclusion' OR r.deleted_at IS NOT NULL THEN
     RETURN NULL;
   END IF;
   IF EXISTS (SELECT 1 FROM public.contracts c WHERE c.doc_check_request_id = r.id) THEN RETURN NULL; END IF;
@@ -41,7 +54,7 @@ BEGIN
                                 responsible_user_id)
   VALUES ('dp', CASE WHEN v_new THEN 'new_request' ELSE 'in_work' END, r.object_id, r.counterparty_id, v_tender,
           CASE WHEN v_new THEN NULL ELSE (now() AT TIME ZONE 'Europe/Moscow')::date END,
-          concat_ws(E'\n', 'Из заявки «Заключение ДП» ID ' || v_number, nullif(btrim(r.notes), '')), r.id, v_lawyer)
+          concat_ws(E'\n', 'Из заявки «' || public.doc_check_type_title(r.doc_type) || '» ID ' || v_number, nullif(btrim(r.notes), '')), r.id, v_lawyer)
   ON CONFLICT (doc_check_request_id) WHERE doc_check_request_id IS NOT NULL DO NOTHING
   RETURNING id, display_id INTO v_id, v_display;
   IF v_id IS NULL THEN RETURN NULL; END IF;
@@ -70,7 +83,7 @@ BEGIN
 END
 $$;
 
--- Как в 20270228_doc_check_registry_docs.sql.
+-- Как в 20270430_doc_check_doc_types.sql.
 CREATE OR REPLACE FUNCTION public.doc_check_registry_doc_create(p_request uuid, p_reason text) RETURNS uuid
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
@@ -80,6 +93,7 @@ DECLARE
   r public.doc_check_requests%ROWTYPE;
   p public.contracts%ROWTYPE;
   v_title text;
+  v_base text; -- dp или ds: по нему решается, договор это или ДС
   v_num text;
   v_number text;
   v_key text;
@@ -103,7 +117,9 @@ DECLARE
   v_word text;
 BEGIN
   SELECT * INTO r FROM public.doc_check_requests WHERE id = p_request;
-  IF NOT FOUND OR r.doc_type NOT IN ('dp', 'ds') OR r.deleted_at IS NOT NULL THEN RETURN NULL; END IF;
+  IF NOT FOUND OR r.deleted_at IS NOT NULL THEN RETURN NULL; END IF;
+  v_base := public.doc_check_type_base(r.doc_type);
+  IF v_base IS NULL OR v_base NOT IN ('dp', 'ds') THEN RETURN NULL; END IF;
   IF EXISTS (SELECT 1 FROM public.contracts c WHERE c.doc_check_request_id = r.id) THEN RETURN NULL; END IF;
 
   v_title := public.doc_check_type_title(r.doc_type);
@@ -115,7 +131,7 @@ BEGIN
   v_lawyer := public.osp_first_lawyer(r.assignee_ids);
   v_notes := concat_ws(E'\n', 'Из заявки «' || v_title || '» ID ' || v_num, nullif(btrim(r.notes), ''));
 
-  IF r.doc_type = 'dp' THEN
+  IF v_base = 'dp' THEN
     v_word := 'Договор';
     IF r.object_id IS NOT NULL THEN
       SELECT c.id, c.display_id INTO v_dup_id, v_dup_display FROM public.contracts c
@@ -244,15 +260,15 @@ BEGIN
   VALUES (v_id, 'created',
           jsonb_build_object('doc_check_request_id', r.id, 'request_number', v_num, 'responsible_user_id', v_lawyer,
                              'parent_contract_id', p.id),
-          CASE WHEN r.doc_type = 'dp' THEN 'Создан договор ' ELSE 'Создано ДС на дополнительные работы к договору ID ' || p.display_id || ' ' END
+          CASE WHEN v_base = 'dp' THEN 'Создан договор ' ELSE 'Создано ДС на дополнительные работы к договору ID ' || p.display_id || ' ' END
             || p_reason
             || coalesce('; ответственный юрист — ' || public.osp_user_display_name(v_lawyer) || ' (исполнитель заявки)', ''),
           v_role, v_name);
 
   PERFORM public.doc_check_registry_note(r.id, 'contract_created',
-    jsonb_build_object('contract_id', v_id, 'display_id', v_display, 'record_type', CASE WHEN r.doc_type = 'dp' THEN 'dp' ELSE 'ds_extra' END),
-    CASE WHEN r.doc_type = 'dp' THEN 'Договор создан' ELSE 'ДС создано' END || ' в «Реестре по договорам»: ID ' || v_display
-      || CASE WHEN r.doc_type = 'ds' THEN ' (к договору ID ' || p.display_id || ')' ELSE '' END);
+    jsonb_build_object('contract_id', v_id, 'display_id', v_display, 'record_type', CASE WHEN v_base = 'dp' THEN 'dp' ELSE 'ds_extra' END),
+    CASE WHEN v_base = 'dp' THEN 'Договор создан' ELSE 'ДС создано' END || ' в «Реестре по договорам»: ID ' || v_display
+      || CASE WHEN v_base = 'ds' THEN ' (к договору ID ' || p.display_id || ')' ELSE '' END);
   RETURN v_id;
 EXCEPTION WHEN OTHERS THEN
   -- Отказ базы (проверки договоров, длина поля, сбой) заявку не роняет: она сохраняется, причина — в «Истории».
@@ -262,6 +278,7 @@ EXCEPTION WHEN OTHERS THEN
 END
 $$;
 
+-- Как в 20270430_doc_check_doc_types.sql.
 CREATE OR REPLACE FUNCTION public.doc_check_dp_conclusion_contract() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
@@ -271,6 +288,8 @@ DECLARE
   k public.contracts%ROWTYPE;
   v_has boolean;
   v_title text := public.doc_check_type_title(NEW.doc_type);
+  v_base text := public.doc_check_type_base(NEW.doc_type);
+  v_rebased boolean := false; -- сменилось поведение вида, а не только название (архивный → такой же новый — не смена)
   v_num text := coalesce(to_jsonb(NEW) ->> 'request_number', '—');
   v_what text;
   v_name text;
@@ -280,14 +299,15 @@ DECLARE
 BEGIN
   SELECT * INTO k FROM public.contracts c WHERE c.doc_check_request_id = NEW.id;
   v_has := FOUND;
+  IF TG_OP = 'UPDATE' THEN v_rebased := v_base IS DISTINCT FROM public.doc_check_type_base(OLD.doc_type); END IF;
 
   SELECT coalesce(nullif(btrim(ur.full_name), ''), nullif(btrim(ur.email), '')), ur.role INTO v_name, v_role
   FROM public.user_roles ur WHERE ur.user_id = auth.uid() LIMIT 1;
   v_name := coalesce(v_name, 'Автоматически');
 
   -- Вид сменили между ДП и ДС: документ другого вида, с которым ещё не работали, — в «Удалённые» и отвязан.
-  IF v_has AND TG_OP = 'UPDATE' AND NEW.doc_type IS DISTINCT FROM OLD.doc_type
-     AND (k.record_type = 'dp') <> (NEW.doc_type <> 'ds') AND k.status = 'new_request' THEN
+  IF v_has AND v_rebased
+     AND (k.record_type = 'dp') <> (v_base <> 'ds') AND k.status = 'new_request' THEN
     BEGIN
       UPDATE public.contracts SET deleted_at = coalesce(deleted_at, now()), doc_check_request_id = NULL WHERE id = k.id;
       INSERT INTO public.contract_audit_log (contract_id, event_type, new_value, description, changed_by_role, changed_by_name)
@@ -304,18 +324,18 @@ BEGIN
 
   IF NOT v_has THEN
     IF NEW.deleted_at IS NOT NULL THEN RETURN NULL; END IF;
-    IF NEW.doc_type = 'dp_conclusion' THEN
-      IF TG_OP = 'INSERT' OR NEW.doc_type IS DISTINCT FROM OLD.doc_type OR OLD.deleted_at IS NOT NULL THEN
+    IF v_base = 'dp_conclusion' THEN
+      IF TG_OP = 'INSERT' OR v_rebased OR OLD.deleted_at IS NOT NULL THEN
         BEGIN
           PERFORM public.dp_conclusion_contract_create(NEW.id, 'автоматически: '
-            || CASE WHEN TG_OP = 'INSERT' THEN 'подана' ELSE 'на доске' END || ' заявка «Заключение ДП» ID ' || v_num);
+            || CASE WHEN TG_OP = 'INSERT' THEN 'подана' ELSE 'на доске' END || ' заявка «' || v_title || '» ID ' || v_num);
         EXCEPTION WHEN OTHERS THEN
           PERFORM public.doc_check_registry_note(NEW.id, 'registry_skipped', jsonb_build_object('reason', 'error', 'error', SQLERRM),
             'В «Реестр по договорам» не внесена: ' || SQLERRM);
         END;
       END IF;
     ELSIF TG_OP = 'INSERT'
-          OR (NEW.status = 'new' AND (NEW.doc_type IS DISTINCT FROM OLD.doc_type OR OLD.deleted_at IS NOT NULL
+          OR (NEW.status = 'new' AND (v_rebased OR OLD.deleted_at IS NOT NULL
                                       OR NEW.object_id IS DISTINCT FROM OLD.object_id
                                       OR NEW.counterparty_id IS DISTINCT FROM OLD.counterparty_id
                                       OR NEW.doc_number IS DISTINCT FROM OLD.doc_number)) THEN
@@ -406,14 +426,24 @@ $$;
 
 DROP TRIGGER IF EXISTS contracts_number_assign ON public.contracts;
 DROP FUNCTION IF EXISTS public.contracts_number_assign();
-DROP FUNCTION IF EXISTS public.contract_number_issue(uuid);
-DROP FUNCTION IF EXISTS public.contract_number_note(text, uuid, text);
+DROP FUNCTION IF EXISTS public.contract_number_issue(uuid, text);
+DROP FUNCTION IF EXISTS public.contract_number_note(text, uuid, text, text);
 DROP FUNCTION IF EXISTS public.contract_number_year(timestamptz);
 DROP INDEX IF EXISTS public.contracts_number_key_idx;
 ALTER TABLE public.contracts DROP COLUMN IF EXISTS number_key;
 ALTER TABLE public.contracts DROP CONSTRAINT IF EXISTS contracts_number_source_check;
 ALTER TABLE public.contracts DROP COLUMN IF EXISTS number_source;
+ALTER TABLE public.contracts DROP CONSTRAINT IF EXISTS contracts_contract_kind_check;
+ALTER TABLE public.contracts DROP COLUMN IF EXISTS contract_kind;
 DROP FUNCTION IF EXISTS public.contract_number_full_key(text);
+DROP FUNCTION IF EXISTS public.contract_kind_of_request(text);
+DROP FUNCTION IF EXISTS public.contract_kind_mark(text);
+
+-- Проверка колонки — как в 20270110; строки «КОД/ДР» она пропускает (contract_code_key отвечает на них NULL) — счётчики остаются.
+ALTER TABLE public.contract_number_counters DROP CONSTRAINT IF EXISTS contract_number_counters_code_key_check;
+ALTER TABLE public.contract_number_counters ADD CONSTRAINT contract_number_counters_code_key_check
+  CHECK (code_key = public.contract_code_key(code_key));
+COMMENT ON COLUMN public.contract_number_counters.code_key IS NULL;
 
 DO $$
 BEGIN
