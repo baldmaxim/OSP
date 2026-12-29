@@ -53,8 +53,9 @@
 }
 /* Спрятанная вкладка: без этого правила display сетки «Общей» сильнее атрибута hidden. */
 .doc-check-page .dcb-window .dc-detail-body[hidden] { display: none; }
-/* «ОКС» и «История» берут фокус клавиатуры. Рамку даёт общий стиль портала (workUi.css); здесь она внутрь — иначе окно её обрезает. */
-.doc-check-page .dcb-window.modal .dc-detail-body:focus-visible { outline-offset: -2px; }
+/* «ОКС» и «История» берут фокус клавиатуры. Рамку даёт общий стиль портала (workUi.css); здесь она внутрь — иначе окно её обрезает,
+   а нижние углы скруглены, как у самого окна. */
+.doc-check-page .dcb-window.modal .dc-detail-body:focus-visible { outline-offset: -2px; border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
 /* «Общая»: справа расчётная часть — колонки поровну, переписка чуть уже, чем у ДП/ДС: сумма, отклонение и процент — в одну строку.
    Столбцом (описание, документы, заявка, расчётная часть — как в разметке), когда двум колонкам тесно. */
 @media (min-width: 769px) {
