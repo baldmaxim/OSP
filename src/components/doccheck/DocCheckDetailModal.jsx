@@ -3,6 +3,8 @@ import { db, signal } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
 import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 import FilterDropdown from '../FilterDropdown'
+import { blockStrayDrop } from '../discussion/blockStrayDrop'
+import useDiscussion from '../discussion/useDiscussion'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
 import DocCheckLarix from './DocCheckLarix'
@@ -10,11 +12,9 @@ import DocCheckAiAnalysis from './DocCheckAiAnalysis'
 import { IconCheck, IconLink } from '../icons/ActionIcons'
 import { IconUser } from '../icons/ToolbarIcons'
 import { employeeName } from '../../services/employees'
-import { fetchComments, fetchRequestAuthor, takePrefetched } from '../../services/docCheckCard'
+import { docCheckTalk, fetchRequestAuthor, takePrefetched } from '../../services/docCheckCard'
 import { safeHttpUrl } from '../../utils/publicTenders'
-import { talkTimes } from '../../utils/docCheckTalkRead'
 import {
-  NO_CARD_COUNTS,
   DOC_CHECK_COLOR_LABEL,
   DOC_CHECK_PRIORITY_LABEL,
   DOC_CHECK_STATUS_CLASS,
@@ -26,7 +26,6 @@ import {
   assigneeStaffOptions,
   availableStatuses,
   avatarTone,
-  cardCountsById,
   cardTitle,
   dueState,
   fmtDocDate,
@@ -94,13 +93,6 @@ const EVENT_LABEL = {
 }
 const FILE_EVENTS = new Set(['file_attached', 'file_removed', 'file_renamed', 'file_moved', 'file_replaced'])
 
-// Файл, брошенный мимо частей окна (документы, переписка), браузер не открывает вместо заявки: недописанное не теряется.
-const withFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
-const blockStrayDrop = {
-  onDragOver: (e) => { if (withFiles(e) && !e.defaultPrevented) { e.preventDefault(); e.dataTransfer.dropEffect = 'none' } },
-  onDrop: (e) => { if (withFiles(e) && !e.defaultPrevented) e.preventDefault() },
-}
-
 // Строка истории о файле: что и где (описание пишет база), размер — если он есть.
 function fileHistoryText(h) {
   const file = h.new_value || h.old_value || {}
@@ -157,9 +149,6 @@ export default function DocCheckDetailModal({
   // «ИИ-анализ» — юристу и администратору; сам доступ проверяет сервер.
   const canAi = isAdmin || isSuperAdmin || role === 'lawyer'
   const [tab, setTab] = useState('general')
-  // Граница «прочитано» на момент открытия окна (окно у каждой заявки своё — key в DocCheckRequestsPage): сообщения коллег
-  // позже неё подсвечены, пока окно открыто, хотя заявка уже отмечена прочитанной. Ответил сам — всё до ответа прочитано.
-  const [openReadMark] = useState(talkReadMark)
   // Файлы меняли — после закрытия окна перечитать, сколько их у заявки (скрепка на карточке доски).
   const filesChanged = useRef(false)
   const markFilesChanged = useCallback(() => { filesChanged.current = true }, [])
@@ -181,8 +170,6 @@ export default function DocCheckDetailModal({
   const authorFiles = authorCandidate && authorId === currentUserId
   const [history, setHistory] = useState([])
   const [historyLoaded, setHistoryLoaded] = useState(false)
-  const [comments, setComments] = useState([])
-  const [cardState, setCardState] = useState('loading') // loading | ready | error
 
   // Документ «Реестра по договорам» из этой заявки (contracts.doc_check_request_id: «Заключение ДП» — 20270225, «Проверка ДП/ДС» —
   // 20270228) — для «Открыть в реестре» (решение пользователя 24.11.2026). Читает только право «Договоры» — шлюз остальным договоры
@@ -219,41 +206,13 @@ export default function DocCheckDetailModal({
     return () => { cancelled = true }
   }, [canSeeRegistry, request.id, request.doc_type, request.object_id, request.counterparty_id, request.doc_number, request.deleted_at, refreshKey])
 
-  // Сообщения — сразу: переписка стоит на «Общей». Перечитываются и при возврате на вкладку браузера (refreshKey): сообщения
-  // коллег. Ответ, прочитанный до своего сообщения, отбрасывается — иначе вернул бы прежний список.
-  const loadSeq = useRef(0)
-  const loadCard = useCallback(async () => {
-    const seq = ++loadSeq.current
-    try {
-      // Нажали на карточку — переписка уже читается (prefetchCard); иначе — свой запрос.
-      const rows = await (takePrefetched(request.id, 'comments') || fetchComments(request.id))
-      if (seq !== loadSeq.current) return
-      setComments(rows)
-      setCardState('ready')
-    } catch (err) {
-      if (seq !== loadSeq.current) return
-      console.warn('Не удалось загрузить обсуждение заявки:', err.message)
-      setCardState(prev => (prev === 'ready' ? prev : 'error'))
-    }
-  }, [request.id])
-  const retryCard = useCallback(() => { setCardState('loading'); loadCard() }, [loadCard])
-  useEffect(() => { if (hasCardFields) loadCard() }, [hasCardFields, loadCard, refreshKey])
-
-  const changeComments = useCallback((update) => { loadSeq.current += 1; setComments(update) }, [])
-
-  // Число сообщений на карточке доски — сразу, без перечитывания всей доски.
-  useEffect(() => {
-    if (cardState !== 'ready') return
-    onCardCounts(request.id, cardCountsById(comments, currentUserId).get(request.id) || NO_CARD_COUNTS)
-  }, [cardState, comments, request.id, currentUserId, onCardCounts])
-
-  // Переписка на экране (вкладка «Общая») — сообщения коллег прочитаны: подсветка на карточке доски гаснет.
-  const times = useMemo(() => talkTimes(comments, currentUserId), [comments, currentUserId])
-  useEffect(() => {
-    if (cardState !== 'ready' || tab !== 'general' || !times.lastOther || !onTalkSeen) return
-    onTalkSeen(request.id, times.lastOther)
-  }, [cardState, tab, times, request.id, onTalkSeen])
-  const unreadAfter = Math.max(openReadMark, times.lastMine)
+  // Сообщения — сразу: переписка стоит на «Общей». Нажали на карточку — она уже читается (prefetchCard); иначе — свой запрос.
+  // Перечитываются и при возврате на вкладку браузера (refreshKey).
+  const loadComments = useCallback(() => takePrefetched(request.id, 'comments') || docCheckTalk.fetchComments(request.id), [request.id])
+  const { comments, state: cardState, retry: retryCard, change: changeComments, unreadAfter } = useDiscussion({
+    requestId: request.id, currentUserId, load: loadComments, enabled: hasCardFields, refreshKey, shown: tab === 'general',
+    readMark: talkReadMark, onCounts: onCardCounts, onSeen: onTalkSeen,
+  })
 
   // История — при каждом переходе на свою вкладку (и при возврате на вкладку браузера): её пишет база (20270216), и сделанное
   // в окне — файлы, исполнители, ответственный за ПСДЦ — видно сразу. Пока читается — прежний список. Постранично: потолок

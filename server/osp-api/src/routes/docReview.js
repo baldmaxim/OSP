@@ -1,7 +1,7 @@
 // GET /api/doc-review/v1/{me,index,requests/:id,contracts/:id,files/:id} и HEAD …/files/:id — API выгрузки заявок ДП/ДС для программы
 // на ПК (ТЗ «API выгрузки заявок ДП/ДС», раздел 4): чтение, по ключу API портала с разделом doc_review, в заголовке X-API-Key. Тот же ключ
 // пишет и читает журнал обработки ИИ корпуса документов заявки (п. 4.10, docs/DOC_REVIEW_API.md, разд. 7), пишет сообщения в
-// обсуждение (разд. 8) и прикладывает «.md» к PDF заявки (разд. 5.1) — больше ничего этим доступом изменить нельзя; поля заявок,
+// обсуждение (разд. 8) и прикладывает «.md» к файлу заявки (разд. 5.1) — больше ничего этим доступом изменить нельзя; поля заявок,
 // сами файлы и реестр не меняются.
 // Проверка ключа и журнал вызовов — src/lib/docReviewGuard.js, пакеты и индекс — src/lib/docReviewData.js (один снимок базы),
 // Range, If-Range и заголовки файла — src/lib/docReviewFiles.js, журнал обработки — src/lib/docReviewProcessing.js.
@@ -17,7 +17,7 @@
 //                                              инструкции), ID сообщения — UUID клиента, повтор безопасен (lib/docReviewMessages.js);
 //   PUT /requests/:id/files/:fileId          — черновик вложения для сообщения: тело — байты файла (до 25 МиБ), имя — заголовок
 //                                              X-File-Name (UTF-8, кодирование процентами), ID файла — UUID клиента;
-//   PUT /files/:id/md                        — приложить или заменить «.md» (распознанный текст) у PDF заявки: тело — байты
+//   PUT /files/:id/md                        — приложить или заменить «.md» (распознанный текст) у файла заявки: тело — байты
 //                                              text/markdown или text/plain, UTF-8, до 5 МиБ (разд. 5.1, lib/docCheckMd.js).
 //   /analysis/*                              — «ИИ-анализ»: очередь, захват, файлы, результат и сбой (routes/docReviewAnalysis.js).
 // Нет заявки, записи, файла или они вне охвата → 404 OSP_NOT_FOUND одинаково для «нет», «удалено» и «вне охвата». ID не UUID → 400
@@ -103,7 +103,7 @@ export const DOC_REVIEW_PROCESSING_GET_REASON = reasonOf('журнал обра�
 export const DOC_REVIEW_PROCESSING_LIST_REASON = reasonOf('сводка журнала обработки ИИ по всем заявкам', 'п. 4.10')
 // Загрузка черновика вложения и сообщение в обсуждение карточки заявки — записи ключа выгрузки: заявка и реестр не меняются.
 export const DOC_REVIEW_MESSAGE_FILE_REASON = `Выгрузка заявок ДП/ДС: загрузка черновика вложения (файл до 25 МиБ, категория обсуждения) для сообщения в обсуждение карточки заявки от имени ключа; до отправки сообщением файл в выгрузку не входит, заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
-export const DOC_REVIEW_MD_PUT_REASON = `Выгрузка заявок ДП/ДС: приложить или заменить «.md» (распознанный текст) у PDF заявки от имени ключа; не больше одного на файл, сами файлы заявки, её поля и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (docs/DOC_REVIEW_API.md, разд. 5.1)`
+export const DOC_REVIEW_MD_PUT_REASON = `Выгрузка заявок ДП/ДС: приложить или заменить «.md» (распознанный текст) у файла заявки от имени ключа; не больше одного на файл, сами файлы заявки, её поля и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (docs/DOC_REVIEW_API.md, разд. 5.1)`
 export const DOC_REVIEW_MESSAGE_PUT_REASON = `Выгрузка заявок ДП/ДС: сообщение (текст и вложения — свои загруженные черновики) в обсуждение карточки заявки от имени ключа; заявка и реестр не меняются; межсистемный ключ API портала с разделом ${DOC_REVIEW_SCOPE} в заголовке X-API-Key (ТЗ «API выгрузки заявок ДП/ДС», п. 4.11)`
 
 // Ошибки схемы базы (нет таблицы, схемы, колонки, функции — миграции не применены) для клиента то же, что «база недоступна»: повтор
@@ -166,7 +166,7 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   // Сообщения в обсуждение: options.messages — крючки тестов (beforeCommit, afterKeyCheck).
   const messages = db ? createDocReviewMessages({ db, isReadOnly, getS3, bucket: config.s3?.bucket || '',
     options: { dbOptions: options.dbOptions, ...options.messages } }) : null
-  // «.md» к PDF: options.md — крючки тестов (afterPut, beforeCommit).
+  // «.md» к файлу: options.md — крючки тестов (afterPut, beforeCommit).
   const md = db ? createDocCheckMd({ db, isReadOnly, getS3, bucket: config.s3?.bucket || '', options: { dbOptions: options.dbOptions, ...options.md } }) : null
   app.decorateRequest('docReviewUpload', null)
   // Тесты сбрасывают кеш хешей индекса (до 60 с, ТЗ, п. 4.2) и читают данные напрямую.
@@ -604,9 +604,9 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
     reply.raw.once('close', () => { all(); mine() })
     return true
   }
-  // ── «.md» к PDF: PUT /files/:id/md ──────────────────────────────────────────────────────────────────────
+  // ── «.md» к файлу: PUT /files/:id/md ────────────────────────────────────────────────────────────────────
   // До тела: ключ, UUID файла, тип (text/markdown или text/plain), размер, место в очереди. Дальше — lib/docCheckMd.js: байты
-  // (UTF-8, не пустые) → 400; барьер → 503 OSP_READONLY; файл вне выгрузки → 404; не PDF или файл записи реестра → 409
+  // (UTF-8, не пустые) → 400; барьер → 503 OSP_READONLY; файл вне выгрузки → 404; текстовый файл или файл записи реестра → 409
   // OSP_MD_SOURCE; заявка удалена → 409 OSP_REQUEST_DELETED. 201 — создан, 200 — заменён или повтор тех же байтов (changed:false).
   const checkMd = guard.check('md_put')
   const mdFailed = (request, reply, err) => {
@@ -733,14 +733,14 @@ export const FILE_UPLOAD_TEXT = Object.freeze({
   busy: 'Слишком много одновременных загрузок файлов по этому ключу или на сервере — повторите позже',
 })
 
-// ── «.md» к PDF: вход ───────────────────────────────────────────────────────────────────────────────────
+// ── «.md» к файлу: вход ─────────────────────────────────────────────────────────────────────────────────
 const MD_TYPES = new Set(['text/markdown', 'text/plain'])
 export const MD_TEXT = Object.freeze({
   empty: 'Тело — текст .md: пустой файл не принимается',
   encoding: 'Тело — текст в кодировке UTF-8 без нулевых байтов',
   tooLarge: `Файл .md больше ${MD_MAX_BYTES / 1024 / 1024} МиБ`,
   mediaType: 'Заголовок Content-Type: text/markdown или text/plain',
-  source: 'Текст .md прикладывается только к PDF-файлу заявки',
+  source: 'Текст .md прикладывается к файлу заявки, кроме текстовых (md, txt, Word, rtf)',
   deleted: 'Заявка удалена: файлы только для чтения',
 })
 

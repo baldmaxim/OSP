@@ -1,9 +1,14 @@
-import { useEffect, useId, useRef } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef } from 'react'
+import Discussion from '../../../components/discussion/Discussion'
+import { blockStrayDrop } from '../../../components/discussion/blockStrayDrop'
+import useDiscussion from '../../../components/discussion/useDiscussion'
 import { IconHistory, IconPencil } from '../../../components/icons/ActionIcons'
+import { dcRequestTalk } from '../../../services/dcRequestTalk'
+import { postedChatFiles } from '../../../utils/discussion'
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
 // Что лежит поверх окна и закрывается по Escape раньше него.
-const ABOVE = '.fdrop-panel, .dcr-deadline-popover, .dcr-status-popover'
+const ABOVE = '.fdrop-panel, .dcr-deadline-popover, .dcr-status-popover, .doc-md-menu'
 
 export function WinBox({ title, aside, children }) {
   return <section className="dc-box"><h4 className="dc-box-head">{title}{aside != null && <span className="dc-box-aside">{aside}</span>}</h4>{children}</section>
@@ -30,11 +35,27 @@ function keepTab(e, node) {
 // Окно заявки на ДС: слева описание, суммы и документы, справа этап, СТО, ОКС и примечание — всё правится на месте теми же действиями, что в
 // реестре. layer — какие окна страницы открыты поверх (правка, итог проверки, история, файл): пока они есть, это окно выключено (inert), а
 // клавиши и фокус — у верхнего. popover — открыто окошко срока: клавиши его. cardId — заявка окна: закрытое, оно возвращает фокус на карточку.
-export default function DcRequestWindow({ cardId, title, sub, layer, popover, onEdit, onHistory, onClose, left, right }) {
+// talk — обсуждение справа, как в окне ДП/ДС: { currentUserId, readMark, refreshKey, onCounts, onSeen, onOpenFile, onFilesSent }; null — его
+// нет в базе, и окно прежнего размера. left(files) получает файлы, отправленные в обсуждении. Пока в нём есть неотправленное (текст,
+// выбранные файлы, идёт отправка), щелчок мимо и Escape окно не закрывают, «×» переспрашивает.
+export default function DcRequestWindow({ cardId, title, sub, layer, popover, onEdit, onHistory, onClose, left, right, talk = null }) {
   const ref = useRef(null)
   const titleId = useId()
+  const load = useCallback(() => dcRequestTalk.fetchComments(cardId), [cardId])
+  const { comments, state, retry, change, unreadAfter } = useDiscussion({
+    requestId: cardId, currentUserId: talk?.currentUserId, load, enabled: !!talk, refreshKey: talk?.refreshKey, shown: !!talk && !layer,
+    readMark: talk?.readMark ?? null, onCounts: talk?.onCounts, onSeen: talk?.onSeen,
+  })
+  const chatFiles = useMemo(() => postedChatFiles(comments), [comments])
+  const hasDraft = useRef(false)
+  const onDraftChange = useCallback((value) => { hasDraft.current = value }, [])
+  const closeQuietly = () => { if (!hasDraft.current) onClose() }
+  const closeByButton = () => {
+    if (hasDraft.current && !window.confirm('Сообщение в обсуждении не отправлено. Закрыть окно без него?')) return
+    onClose()
+  }
   const latest = useRef(null)
-  latest.current = { layer, popover, onClose }
+  latest.current = { layer, popover, onClose: closeQuietly }
   // Где был фокус в этом окне — туда он вернётся, когда закроется окно поверх.
   const inside = useRef(null)
 
@@ -86,20 +107,33 @@ export default function DcRequestWindow({ cardId, title, sub, layer, popover, on
 
   return (
     <div className="doc-check-page dcb-window-host">
-      <div className="modal-overlay" inert={layer ? '' : undefined} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="modal-overlay" inert={layer ? '' : undefined} onMouseDown={e => { if (e.target === e.currentTarget) closeQuietly() }}>
         <div
-          ref={ref} className="modal dc-detail-modal dcb-window" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
-          onFocus={(e) => { inside.current = e.target }}
+          ref={ref} className={`modal dc-detail-modal dcb-window${talk ? ' has-talk' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
+          onFocus={(e) => { inside.current = e.target }} {...(talk ? blockStrayDrop : null)}
         >
           <div className="modal-header dc-detail-head">
             <div className="dc-detail-heading"><h3 id={titleId}>{title}</h3><p className="dc-detail-sub">{sub}</p></div>
             <div className="dcb-win-actions">
               {onEdit && <button type="button" className="dc-mode-toggle" onClick={onEdit}><IconPencil size={14} /><span>Изменить</span></button>}
               <button type="button" className="dc-mode-toggle" onClick={onHistory}><IconHistory size={14} /><span>История</span></button>
-              <button type="button" className="modal-close" aria-label="Закрыть" onClick={onClose}>×</button>
+              <button type="button" className="modal-close" aria-label="Закрыть" onClick={closeByButton}>×</button>
             </div>
           </div>
-          <div className="dc-detail-body"><div className="dc-info"><div className="dc-info-col">{left}</div><div className="dc-info-col">{right}</div></div></div>
+          <div className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`}>
+            <div className={talk ? 'dc-general-main' : undefined}>
+              <div className="dc-info"><div className="dc-info-col">{left(chatFiles)}</div><div className="dc-info-col">{right}</div></div>
+            </div>
+            {talk && (
+              <aside className="dc-general-talk">
+                <Discussion
+                  service={dcRequestTalk} requestId={cardId} comments={comments} onCommentsChange={change} currentUserId={talk.currentUserId}
+                  unreadAfter={unreadAfter} canWrite state={state} onRetry={retry} chatFiles onFilesSent={talk.onFilesSent}
+                  onOpenFile={talk.onOpenFile} active={!layer} onDraftChange={onDraftChange}
+                />
+              </aside>
+            )}
+          </div>
         </div>
       </div>
     </div>

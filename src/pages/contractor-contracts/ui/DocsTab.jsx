@@ -9,8 +9,9 @@ import { LoadingState } from '../../../shared/ui/loading-state'
 import { fetchFileBytes } from '../../../services/s3'
 import { amendmentLabel } from '../../../utils/dcRequestContracts'
 import { pluralRu } from '../../../utils/tenderScreenModel'
+import { scanMarks } from '../model/contracts'
 import { useFiles } from '../model/data'
-import { Block, EmptyBlock, Files, LoadError, agreementsOf } from './parts'
+import { Block, EmptyBlock, Files, LoadError, agreementsOf, asFileRow } from './parts'
 
 const filesCount = (n) => `${n} ${pluralRu(n, 'файл', 'файла', 'файлов')}`
 
@@ -89,8 +90,10 @@ export default function DocsTab({ contract, drafts }) {
     id: 'docs-acts',
     title: 'Акты КС',
     empty: 'в предъявленных актах файлов нет',
-    files: drafts.acts.filter((a) => a.state === 'presented').reverse()
-      .flatMap((a) => a.files.map((f) => ({ id: `act-${a.number}-${f.id}`, file_name: `Акт № ${a.number} — ${f.name}`, file: f.file }))),
+    files: drafts.acts.filter((a) => a.state === 'presented').reverse().flatMap((a) => {
+      const marks = scanMarks(a)
+      return a.files.map((f, i) => ({ ...asFileRow(f, undefined, marks[i]), id: `act-${a.number}-${f.id}`, file_name: `Акт № ${a.number} — ${f.name}` }))
+    }),
   }
   const blocks = status === 'ready' ? [...documents, acts] : [acts]
   const total = blocks.reduce((sum, b) => sum + b.files.length, 0)

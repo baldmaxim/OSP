@@ -478,3 +478,34 @@ export function periodsFor(contract, derived, act, today = todayIso()) {
 export const actTitle = (act) => `Акт № ${act.number}`
 export const requestTitle = (request) => `Заявка № ${request.number}`
 export const formName = (kind, act) => `${kind} № ${act.number}.xlsx`
+
+// ── Сканы после правки ──────────────────────────────────────────────────────
+
+// Тот же объём, записанный иначе («5» и «5,0», пусто и «0»), — не отличие. Совпавшие строки не разбираются: их тысячи.
+const sameQty = (a, b) => a === b || Object.is(parseQty(a), parseQty(b))
+const sameInput = (signed, now) => signed === now
+  || (Object.keys(now).every((id) => sameQty(signed[id], now[id])) && Object.keys(signed).every((id) => id in now || sameQty(signed[id], now[id])))
+
+/**
+ * Чем черновик акта отличается от подписанного — по каждому скану, в порядке act.files: [{ volumes, period }]. Вернули подписанное —
+ * отличия нет. Приложенные при одном состоянии держат одни и те же объёмы и сравниваются один раз. У предъявленного акта — то, что
+ * было при предъявлении.
+ */
+export function scanMarks(act) {
+  const same = new Map() // подписанные объёмы → совпадают ли с нынешними
+  return act.files.map(({ signed, changed }) => {
+    if (!signed) return changed
+    if (!same.has(signed.input)) same.set(signed.input, sameInput(signed.input, act.input))
+    return { volumes: !same.get(signed.input), period: signed.periodFrom !== act.periodFrom }
+  })
+}
+
+/** Отметка словами — по отличиям из scanMarks; пусто — отличий нет. short — без «после подписания». */
+export function signedChange(marks, short = false) {
+  const volumes = marks.some((mark) => mark.volumes)
+  const period = marks.some((mark) => mark.period)
+  if (!volumes && !period) return ''
+  let what = volumes ? 'объёмы изменены' : 'период изменён'
+  if (volumes && period) what = 'объёмы и период изменены'
+  return short ? what : `${what} после подписания`
+}

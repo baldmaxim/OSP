@@ -1287,6 +1287,58 @@ if (params.get('dcStats') === '1') {
     'dc_requests/d2/dcf-1-Было-стало.pdf': 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK',
     'dc_requests/d2/dcf-2-Письмо.docx': 'data:application/octet-stream;base64,UEsDBA==',
   }
+  // ?dcTalk=1 — обсуждение заявок (миграция 20270424): «база» ставит автора, время и снимок файлов сообщения, пишет файлы в «Историю»,
+  // «прочитано» — своё у каждого (asUser), граница — dcTalkSince (по умолчанию новое всё, что позже создания учётки). У d2 — сообщение
+  // коллеги, своё и ещё одно коллеги с PDF и картинкой; у d1 — dcTalkMany=N сообщений (по умолчанию одно). Без параметра таблицы нет.
+  if (params.get('dcTalk') !== '1') {
+    window.__fakeErrors = { ...(window.__fakeErrors || {}), dc_request_comments: { code: 'PGRST205',
+      message: "Could not find the table 'public.dc_request_comments' in the schema cache" } }
+  } else {
+    const fdb = window.__fakeDb
+    const me = params.get('asUser') || 'user-1'
+    const snapshot = (d) => ({ id: d.id, file_name: d.file_name, mime_type: d.mime_type ?? null, size_bytes: d.size_bytes ?? null,
+      sha256: d.sha256 ?? null, s3_key: d.s3_key })
+    const files = [dcDoc('dct-1', 'd2', 'Замечания к расчёту.pdf', { doc_category: 'dc_request_chat', uploaded_by: 'user-3' }),
+      dcDoc('dct-2', 'd2', 'Скриншот 01.12.2026 10-00-00.png', { doc_category: 'dc_request_chat', uploaded_by: 'user-3', mime_type: 'image/png' })]
+    fdb.s3_documents.push(...files)
+    window.__fakeFiles = { ...window.__fakeFiles, [files[0].s3_key]: 'data:application/pdf;base64,JVBERi0xLjQKJSVFT0YK',
+      [files[1].s3_key]: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' }
+    const other = { author_user_id: 'user-3', author_name: 'Юристова Мария Андреевна' }
+    const message = (id, requestId, body, at, over) => ({ id, request_id: requestId, ...other, body, attachments: [], created_at: iso(at), ...over })
+    fdb.dc_request_comments = [
+      message('dcm-1', 'd2', 'Проверьте расценки по бетону', -3),
+      message('dcm-2', 'd2', 'Проверил, отправляю на согласование', -2, { author_user_id: 'user-1', author_name: 'Тест' }),
+      message('dcm-3', 'd2', 'Есть замечания, файл приложила', -1, { attachments: files.map(snapshot) }),
+      ...Array.from({ length: Number(params.get('dcTalkMany') || 1) }, (_, i) => message(`dcm-d1-${i + 1}`, 'd1', `Сообщение ${i + 1}`, -5 + i / 1000)),
+    ]
+    window.__fakeTriggers = { ...(window.__fakeTriggers || {}), dc_request_comments: (row) => {
+      Object.assign(row, { author_user_id: me, author_name: 'Тест', created_at: new Date().toISOString() })
+      row.attachments = (row.attachments || []).map((id) => fdb.s3_documents.find((d) => d.id === id)).filter(Boolean).map(snapshot)
+    } }
+    const prevAfter = window.__fakeAfter || {}
+    window.__fakeAfter = { ...prevAfter,
+      dc_request_comments: (op, row) => {
+        if (op !== 'insert' || !row.attachments.length) return
+        const count = row.attachments.length
+        fdb.dc_request_audit_log.push({ id: `dct-h-${row.id}`, dc_request_id: row.request_id, event_type: 'file_attached', field_name: 'file',
+          old_value: null, new_value: { category: 'dc_request_chat', comment_id: row.id, count }, description: `В обсуждении, файлов: ${count}`,
+          changed_at: row.created_at, changed_by_name: row.author_name, changed_by_role: 'lawyer' })
+      },
+      dc_requests: (op, row, old) => {
+        prevAfter.dc_requests?.(op, row, old)
+        if (op === 'delete') fdb.dc_request_comments = fdb.dc_request_comments.filter((c) => c.request_id !== (row || old).id)
+      },
+    }
+    const reads = (fdb.dc_request_talk_reads ||= {})
+    const mine = () => (reads[me] ||= { since: Number(params.get('dcTalkSince') || 0), seen: {} })
+    window.__fakeRpc = { ...(window.__fakeRpc || {}),
+      dc_request_talk_state: () => ({ data: { since: mine().since, seen: { ...mine().seen } }, error: null }),
+      dc_request_talk_mark: ({ p_request, p_at }) => {
+        mine().seen[p_request] = Math.max(mine().seen[p_request] || 0, Math.min(p_at, Date.now()))
+        return { data: mine().seen[p_request], error: null }
+      },
+    }
+  }
 }
 
 // ── «Отчёты → Договоры → Заключение ДП / Проверка ДП/ДС» (?route=/reports&contractStats=1) ─────────────────────

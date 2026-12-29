@@ -97,6 +97,8 @@ BSMContractorRatesPage, BSMRatesPage, BSMComparisonPage, BSMSelectionPage, Contr
 | Таблица | Пишут | Гейт записи |
 |---|---|---|
 | dc_requests, dc_request_tasks, dc_request_audit_log | DcRequestsPage | E(dc_requests); выход из «проверки по договору» — admin/суперадмин/lawyer; **окончательное удаление — isAdmin только в интерфейсе** |
+| dc_request_comments (20270424) | DcRequestWindow → «Обсуждение» | **в базе:** читает и пишет `osp_can('dc_requests', 'view')`, с привязкой к объектам — по заявкам своих объектов (`dc_request_scope()`); автор, время и снимок файлов — триггер; правки и удаления нет (ни правила, ни выдачи). Служебный ключ API «Заявки на ДС» читает и пишет (решение владельца 29.12.2026), подпись — «API: …» |
+| dc_request_talk_reads (20270424) | DcRequestsPage: «прочитано» | вошедшим не выдана: своя строка через `dc_request_talk_state` и `dc_request_talk_mark` (V(dc_requests), заявка в охвате); ключу API — отказ |
 | dp_requests (20261227, 20261231) | DpRequestsPage | **в базе:** читает V(dp_requests) в пределах своих объектов (`dp_request_scope`), заявку без объекта — E(dp_requests) и автор, черновик — только автор; создаёт E(dp_requests_create), с объектом — только своим; правит E(dp_requests), автор с E(dp_requests_create) — в своей заявке, пока статус «Новая», только примечание (объект, договор, сумму и ответственного держит триггер, `dp_work_fields`); статус — E(dp_requests); насовсем удаляется только свой черновик; подача без файла понятийного соглашения — отказ триггера |
 | dp_request_alert_recipients (20261227) | DpRecipientsModal | **в базе:** читает сам получатель и E(admin); добавляет и убирает E(admin); UPDATE не выдан |
 | dp_request_alerts (20261227) | DpRequestAlert | вошедшим не выдана: заводит триггер при подаче заявки, читает и гасит только сам получатель через `dp_request_my_alerts` и `dp_request_alerts_ack` |
@@ -119,7 +121,7 @@ BSMContractorRatesPage, BSMRatesPage, BSMComparisonPage, BSMSelectionPage, Contr
 | object | E(objects) |
 | object, `doc_category` `cost_plan_direct_costs` / `cost_plan_kp_before_transfers` (документы «Расчёта ПЗ» объекта, 20261121) | **E(cost_plan_docs)** — администратор и экономист ОСП, 20261130 (osp-api `CATEGORY_RULES`: при ссылке на загрузку, подтверждении и удалении — вместо E(objects)); журнал `cost_plan_calc_file_log` — читает сотрудник, пишет только триггер |
 | counterparty | E(counterparties) |
-| dc_request | E(dc_requests) |
+| dc_request | E(dc_requests); файл обсуждения (`dc_request_chat`, 20270424) — V(dc_requests) и заявка своего объекта: прикладывает и убирает свой неотправленный; отправленный не меняет и не удаляет никто, служебный ключ тоже (`s3_documents_dc_chat_guard`) |
 | dp_request | E(dp_requests) или E(dp_requests_create) в osp-api; **какую заявку можно менять, решает триггер базы** `s3_documents_dp_request_guard`: E(dp_requests) — любую, автор — свою, пока статус «Новая» |
 | doc_check_request | E(doc_check_requests) или E(doc_check_requests_create) в osp-api; **какую заявку можно, решает триггер базы** `s3_documents_doc_check_guard` (20270102): E(doc_check_requests) — любую, автор с правом создания — свою, пока она в «Новых заявках» |
 | general_document | E(general_documents) |

@@ -78,6 +78,21 @@ const workbook = (rows) => {
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })
 }
 const upload = (name, buffer) => ({ name, mimeType: 'application/octet-stream', buffer })
+// Подвал окна «КС-2» сразу после смены вида (выбор столбца ↔ сопоставление) касаний и щелчков не принимает — человек их и не
+// делает. Ждём кадр, в котором вид показан, и дольше паузы.
+const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => setTimeout(done, 600)))))
+// Середина элемента — для касания по координатам: что бы там ни оказалось к этому времени.
+const middle = async (locator) => {
+  const box = await locator.boundingBox()
+  return [box.x + box.width / 2, box.y + box.height / 2]
+}
+const underPoint = (page, point) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, point)
+// Отметки времени самих нажатий — по ним, а не по часам теста, видно, сколько прошло между касаниями.
+const watchClicks = (page) => page.evaluate(() => {
+  window.__clicks = []
+  addEventListener('click', (event) => window.__clicks.push(event.timeStamp), true)
+})
+const clickGap = (page) => page.evaluate(() => window.__clicks[1] - window.__clicks[0])
 const scan = (name, body) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from(body) })
 
 describe('Раздел «Договоры»: акты КС', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
@@ -526,6 +541,302 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  // Столбец объёма по подписям не понять: его выбирает человек.
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    it(`загрузка КС-2, ${width} px: спорные столбцы на выбор, смена столбца, другой файл и перенос`, async () => {
+      const { page, done } = await open('c-twins', { extra: TWINS, viewport: { width, height }, touch: width < 768 })
+      await newAct(page, 1)
+      const head2 = ['Наименование', 'Ед. изм.', 'Количество', 'Факт']
+      const disputed = upload('Две колонки.xlsx', workbook([head2, ['Монтаж перегородок', 'м2', 5, 2.5], ['Окраска стен водоэмульсионная', 'м2', 9, 4]]))
+      const radios = () => dialog(page).getByRole('radio')
+      const radio = (name) => dialog(page).getByRole('radio', { name, exact: true })
+      const checked = () => radios().evaluateAll((list) => list.map((el) => el.checked))
+      const next = () => button(dialog(page), 'Сопоставить строки')
+      const step = () => dialog(page).locator('.kp-steps li[data-step="file"]')
+      const source = () => dialog(page).locator('.ccn-import-source')
+      const volumes = () => dialog(page).locator('.ccn-match-qty b').allInnerTexts().then((list) => list.map(plain))
+      const focused = () => page.evaluate(() => {
+        const el = document.activeElement
+        return el.type === 'radio' ? `radio:${document.getElementById(el.getAttribute('aria-labelledby')).textContent}` : el.className
+      })
+      // Окно и его содержимое не шире экрана.
+      const fits = async () => assert.deepEqual(
+        await dialog(page).evaluate((el) => [el, el.querySelector('.sh-dialog__body')].map((box) => box.scrollWidth - box.clientWidth)), [0, 0])
+
+      await openImport(page, disputed)
+      await radios().first().waitFor({ timeout: WAIT })
+      await has(dialog(page), 'Лист «КС-2»')
+      await has(dialog(page).getByRole('group'), 'По заголовкам не понять, в каком столбце объём за период, — выберите его.')
+      assert.equal(await radios().count(), 2)
+      assert.deepEqual(await checked(), [false, false])
+      const described = await radio('Факт').getAttribute('aria-describedby')
+      assert.equal(plain(await page.locator(`[id="${described}"]`).innerText()), 'первые значения: 2,5; 4')
+      assert.equal(await next().isDisabled(), true)
+      assert.equal(await transfer(page).count(), 0)
+      assert.equal(await dialog(page).locator('.ccn-match').count(), 0)
+      assert.match(await step().getAttribute('class'), /is-warn/)
+      await has(step(), 'выберите столбец')
+      await fits()
+      await settle(page)
+
+      // Клавиатура: фокус на первом столбце, стрелки отмечают, Enter без отметки ничего не делает, с отметкой — читает.
+      assert.equal(await focused(), 'radio:Количество')
+      await page.keyboard.press('Enter')
+      assert.equal(await dialog(page).locator('.ccn-match').count(), 0)
+      await page.keyboard.press('ArrowDown')
+      assert.deepEqual(await checked(), [false, true])
+      await page.keyboard.press('Enter')
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+      assert.equal(plain(await source().innerText()), 'Лист «КС-2», столбец «Факт» — выбран вами')
+      assert.match(await focused(), /ccn-import-source/)
+      assert.deepEqual(await volumes(), ['2,5 м2', '4 м2'])
+      await has(step(), 'строк: 2')
+      assert.doesNotMatch(await step().getAttribute('class'), /is-warn/)
+      await fits()
+
+      // Назад к выбору без файла: отмечен прежний столбец; он же — строки и решения по ним на месте.
+      await picker(page, 3).click()
+      await option(page, 3, 'skip').click()
+      await button(dialog(page), 'Другой столбец').click()
+      assert.deepEqual(await checked(), [false, true])
+      assert.equal(await focused(), 'radio:Факт')
+      assert.equal(await transfer(page).count(), 0)
+      await settle(page)
+      await next().click()
+      assert.equal(await picker(page, 3).inputValue(), 'Не переносить')
+      // Другой столбец строит строки заново.
+      await button(dialog(page), 'Другой столбец').click()
+      await radio('Количество').check()
+      await settle(page)
+      await next().click()
+      await source().filter({ hasText: '«Количество»' }).waitFor({ timeout: WAIT })
+      assert.deepEqual(await volumes(), ['5 м2', '9 м2'])
+      assert.notEqual(await picker(page, 3).inputValue(), 'Не переносить')
+
+      // Другой файл: понятный — без выбора, спорный — снова без отметки. Длинные названия переносятся.
+      const another = (file) => dialog(page).getByLabel('Файл КС-2').setInputFiles(file)
+      await another(upload('Понятный.xlsx', workbook([['Наименование', 'Количество'], ['Монтаж перегородок', 1]])))
+      await dialog(page).locator('.ccn-import-file b', { hasText: 'Понятный.xlsx' }).waitFor({ timeout: WAIT })
+      assert.equal(plain(await source().innerText()), 'Лист «КС-2», столбец «Количество»')
+      assert.equal(await button(dialog(page), 'Другой столбец').count(), 0)
+      const long = `Факт_${'оченьдлинноеназваниестолбца'.repeat(4)}`
+      // «Объём за период» пуст, рядом непонятный столбец с числами.
+      await another(upload('Пустой период.xlsx', workbook([['Наименование', 'Объём за период', long], ['Монтаж перегородок', '', 7]])))
+      await radios().first().waitFor({ timeout: WAIT })
+      assert.deepEqual(await checked(), [false, false])
+      assert.equal(await next().isDisabled(), true)
+      await fits()
+      // Выбранный столбец без объёмов: сказано об этом, выбор остаётся открыт.
+      await radio('Объём за период').check()
+      await settle(page)
+      await next().click()
+      await has(dialog(page).getByRole('alert'), 'В столбце «Объём за период» на листе «КС-2» нет объёмов за период')
+      assert.equal(await radios().count(), 2)
+      await radio(long).check()
+      assert.equal(await dialog(page).getByRole('alert').count(), 0)
+      await next().click()
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+      assert.deepEqual(await volumes(), ['7'])
+      await fits()
+
+      // Escape и крестик закрывают окно; открытое заново — пустое, черновик не тронут.
+      await button(dialog(page), 'Другой столбец').click()
+      await page.keyboard.press('Escape')
+      await dialog(page).waitFor({ state: 'detached', timeout: WAIT })
+      await button(page, 'Загрузить КС-2').click()
+      await button(dialog(page), 'Выбрать файл').waitFor({ timeout: WAIT })
+      assert.equal(await radios().count(), 0)
+      await another(disputed)
+      await radios().first().waitFor({ timeout: WAIT })
+      await dialog(page).getByRole('button', { name: 'Закрыть' }).click()
+      await dialog(page).waitFor({ state: 'detached', timeout: WAIT })
+
+      await openImport(page, disputed)
+      await radio('Факт').check()
+      await settle(page)
+      await next().click()
+      await settle(page)
+      await transfer(page).click()
+      // На телефоне позиции — карточки, на компьютере — строки ведомости.
+      for (const [id, name, value] of [['t-3', 'Монтаж перегородок', '2,5'], ['t-2', 'Окраска стен водоэмульсионная', '4']]) {
+        const input = width < 768 ? page.locator('.ccn-card', { hasText: name }).locator('input.ccn-qty') : field(page, id)
+        assert.equal(await input.inputValue(), value, id)
+      }
+      assert.ok(await sideways(page) <= 0)
+      await done()
+    })
+  }
+
+  // Двойное нажатие на телефоне: после первого на месте «Сопоставить строки» уже стоит другая кнопка подвала.
+  // Открытое на телефоне окно выбора с отмеченным «Факт», готовое к касанию «Сопоставить строки».
+  async function disputedOnPhone(columns) {
+    const { page, done } = await open('c-twins', { extra: TWINS, viewport: { width: 390, height: 664 }, touch: true })
+    await newAct(page, 1)
+    await openImport(page, upload('Колонки.xlsx', workbook([['Наименование', ...columns],
+      ['Монтаж перегородок', ...columns.map((_, i) => i + 2)], ['Окраска стен водоэмульсионная', ...columns.map((_, i) => i + 5)]])))
+    await dialog(page).getByRole('radio', { name: 'Факт', exact: true }).tap()
+    await settle(page)
+    const point = await middle(button(dialog(page), 'Сопоставить строки'))
+    await watchClicks(page)
+    const volume = page.locator('.ccn-card', { hasText: 'Монтаж перегородок' }).locator('input.ccn-qty')
+    return { page, done, point, volume, source: dialog(page).locator('.ccn-import-source') }
+  }
+
+  for (const [columns, under] of [[['Количество', 'Факт', 'Отметка', 'Бригада'], 'Перенести в акт'], [['Количество', 'Факт', 'Отметка'], 'Отмена']]) {
+    it(`загрузка КС-2, 390×664: второе касание двойного нажатия не задевает «${under}», обычное после паузы работает`, async () => {
+      let run
+      let gap
+      // Между касаниями — около 300 мс. Если медленная машина сама растянула их до паузы подвала, попытка ничего не говорит.
+      for (let attempt = 1; !run; attempt += 1) {
+        const found = await disputedOnPhone(columns)
+        const started = Date.now()
+        await found.page.touchscreen.tap(...found.point)
+        assert.equal(await underPoint(found.page, found.point), under)
+        await found.page.waitForTimeout(Math.max(0, 300 - (Date.now() - started)))
+        await found.page.touchscreen.tap(...found.point)
+        gap = await clickGap(found.page)
+        if (gap < 500 || attempt === 3) run = found
+        else await found.page.context().close()
+      }
+      const { page, done, volume, source } = run
+      assert.ok(gap >= 250 && gap < 500, `между касаниями ${gap} мс`)
+      await has(source, 'столбец «Факт» — выбран вами')
+      assert.equal(await volume.inputValue(), '')
+      // То же в обратную сторону: сразу после «Другой столбец» подвал не слушает.
+      await settle(page)
+      await button(dialog(page), 'Другой столбец').tap()
+      await button(dialog(page), 'Сопоставить строки').tap()
+      await button(dialog(page), 'Отмена').tap()
+      assert.equal(await dialog(page).getByRole('radio').count(), columns.length)
+      await settle(page)
+      await button(dialog(page), 'Сопоставить строки').tap()
+      await source.filter({ hasText: 'выбран вами' }).waitFor({ timeout: WAIT })
+      await settle(page)
+      await button(dialog(page), under).tap()
+      await dialog(page).waitFor({ state: 'detached', timeout: WAIT })
+      assert.equal(await volume.inputValue(), under === 'Отмена' ? '' : '3')
+      await done()
+    })
+  }
+
+  it('загрузка КС-2, 390×664: пауза подвала считается от показанного вида — долгая отрисовка её не съедает', async () => {
+    const { page, done, point, volume, source } = await disputedOnPhone(['Количество', 'Факт', 'Отметка', 'Бригада'])
+    // Показ сопоставления задержан на 1,5 с: поток занят уже после изменения страницы, как при раскладке тысяч строк.
+    await page.evaluate(() => {
+      new MutationObserver((_, observer) => {
+        if (!document.querySelector('.ccn-match')) return
+        observer.disconnect()
+        const until = performance.now() + 1500
+        while (performance.now() < until);
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    // Второе касание — пока первое ещё не отработано: человек не видит перемен и нажимает снова.
+    const first = page.touchscreen.tap(...point)
+    await page.waitForTimeout(800)
+    await Promise.all([first, page.touchscreen.tap(...point)])
+    const gap = await clickGap(page)
+    assert.ok(gap > 600 && gap < 1400, `между касаниями ${gap} мс: второе — позже паузы, но до показа`)
+    assert.equal(await underPoint(page, point), 'Перенести в акт')
+    await has(source, 'столбец «Факт» — выбран вами')
+    assert.equal(await volume.inputValue(), '')
+    await done()
+  })
+
+  it('загрузка КС-2: пауза подвала клавиатуры не касается — Enter сразу после смены вида читает отмеченный столбец', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    await openImport(page, upload('Колонки.xlsx', workbook([['Наименование', 'Количество', 'Факт'], ['Монтаж перегородок', 2, 3]])))
+    const source = dialog(page).locator('.ccn-import-source')
+    const read = async (column, value) => {
+      await source.filter({ hasText: `столбец «${column}» — выбран вами` }).waitFor({ timeout: 5000 })
+      assert.deepEqual(await dialog(page).locator('.ccn-match-qty b').allInnerTexts(), [value])
+    }
+    await dialog(page).getByRole('radio').first().waitFor({ timeout: WAIT })
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await read('Факт', '3')
+    await button(dialog(page), 'Другой столбец').focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await read('Количество', '2')
+    await done()
+  })
+
+  it('загрузка КС-2: файл изменён на диске после загрузки — выбранный столбец читается из загруженного', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ks2-'))
+    const file = path.join(folder, 'КС-2.xlsx')
+    const content = (...values) => workbook([['Наименование', 'Количество', 'Факт'], ['Монтаж перегородок', ...values]])
+    try {
+      fs.writeFileSync(file, content(2, 3))
+      const { page, done } = await open('c-twins', { extra: TWINS })
+      await newAct(page, 1)
+      await openImport(page, file)
+      await dialog(page).getByRole('radio', { name: 'Факт', exact: true }).check()
+      fs.writeFileSync(file, content(8, 9))
+      await settle(page)
+      await button(dialog(page), 'Сопоставить строки').click()
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+      assert.deepEqual(await dialog(page).locator('.ccn-match-qty b').allInnerTexts(), ['3'])
+      await done()
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('загрузка КС-2: прежний файл, прочитанный позже, не заменяет взятый после него; у другого спорного файла фокус на первом столбце', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    // Файлы «Медленный…» читаются только по команде теста.
+    await page.evaluate(() => {
+      window.__held = []
+      File.prototype.arrayBuffer = async function arrayBuffer() {
+        if (this.name.startsWith('Медленный')) await new Promise((resolve) => window.__held.push(resolve))
+        return Blob.prototype.arrayBuffer.call(this)
+      }
+    })
+    const file = (name, heads) => upload(name, workbook([['Наименование', ...heads], ['Монтаж перегородок', ...heads.map((_, i) => i + 2)]]))
+    const another = (picked) => dialog(page).getByLabel('Файл КС-2').setInputFiles(picked)
+    const taken = () => dialog(page).locator('.ccn-import-file b').innerText()
+    await openImport(page, file('Медленный.xlsx', ['Количество']))
+    await another(upload('Медленный битый.xlsx', Buffer.from('PK это не архив, а просто текст подлиннее')))
+    await another(file('Быстрый.xlsx', ['Количество']))
+    await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+    assert.equal(await page.evaluate(() => window.__held.length), 2)
+    await page.evaluate(() => window.__held.splice(0).forEach((release) => release()))
+    await page.waitForTimeout(1500)
+    assert.equal(await taken(), 'Быстрый.xlsx')
+    assert.equal(await dialog(page).getByRole('alert').count(), 0)
+
+    const focused = (name) => page.waitForFunction((text) => {
+      const id = document.activeElement?.getAttribute('aria-labelledby')
+      return !!id && document.getElementById(id)?.textContent === text
+    }, name, { timeout: 5000 })
+    await another(file('Спорный.xlsx', ['Количество', 'Факт']))
+    await focused('Количество')
+    await page.keyboard.press('ArrowDown')
+    await focused('Факт')
+    await another(file('Другой спорный.xlsx', ['Количество', 'Отметка']))
+    await dialog(page).getByRole('radio', { name: 'Отметка', exact: true }).waitFor({ timeout: WAIT })
+    await focused('Количество')
+
+    // Тот же по номеру столбец в следующем файле читается из него, а не берётся из прочитанного в прежнем.
+    const volumes = () => dialog(page).locator('.ccn-match-qty b').allInnerTexts()
+    const chooseFirst = async () => {
+      await dialog(page).getByRole('radio', { name: 'Количество', exact: true }).check()
+      await settle(page)
+      await button(dialog(page), 'Сопоставить строки').click()
+      await dialog(page).locator('.ccn-match').waitFor({ timeout: WAIT })
+    }
+    await chooseFirst()
+    assert.deepEqual(await volumes(), ['2'])
+    await another(upload('Ещё один.xlsx', workbook([['Наименование', 'Количество', 'Факт'], ['Монтаж перегородок', 9, 8]])))
+    await dialog(page).getByRole('radio', { name: 'Факт', exact: true }).waitFor({ timeout: WAIT })
+    await chooseFirst()
+    assert.deepEqual(await volumes(), ['9'])
+    await done()
+  })
+
   it('загрузка КС-2: другая единица, формула без значения, прочитанные лист и столбец, объёмы на других листах', async () => {
     const { page, done } = await open('c-twins', { extra: TWINS })
     await newAct(page, 1)
@@ -778,6 +1089,149 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await page.getByRole('link', { name: 'Смета по объекту' }).click()
     await page.locator('.vor-grid tbody tr.bid-kp-section', { hasText: 'Стяжка' }).getByRole('button').click()
     assert.equal(await hint(), 'Предъявлено 3 из 12 × 100 м3')
+    await done()
+  })
+
+  // ── Сканы после правки ────────────────────────────────────────────────────
+
+  for (const phone of [false, true]) {
+    const where = phone ? '390' : '1440'
+    it(`${where}: объёмы и период изменены после подписания — отметка у скана, в шаге, перед предъявлением и в акте`, async () => {
+      const viewport = phone ? { width: 390, height: 800 } : { width: 1440, height: 900 }
+      const { page, done } = await open('c-twins', { extra: TWINS, viewport, touch: phone })
+      await newAct(page, 1)
+      const input = phone ? page.locator('.ccn-card', { hasText: 'Монтаж перегородок' }).locator('input.ccn-qty') : field(page, 't-3')
+      // Пока поле в фокусе, нижняя панель телефона скрыта.
+      const type = async (value) => {
+        await input.fill(value)
+        await input.blur()
+      }
+      // Набор по клавише поверх выделенного: «10» поверх «10» проходит через «1».
+      const retype = async (value) => {
+        await input.selectText()
+        await input.pressSequentially(value)
+        await input.blur()
+      }
+      const act = phone ? page.locator('.kp-bar .sh-action-button') : page.locator('.bid-vs-wrap .kp-confirm .sh-action-button').first()
+      // Скан из блока файлов («Добавить скан»), на первом разе — кнопкой шага: поле выбора файла у них одно и то же по подписи.
+      const attach = (name) => scanInput(page).setInputFiles(scan(name, name))
+      // Имя скана → отметка под ним.
+      const marks = (id) => block(page, id).locator('.ctp-files tr').evaluateAll((rows) => rows
+        .map((row) => [row.querySelector('.ctp-fname-text').textContent, row.querySelector('.ccn-scan-mark')?.textContent || ''])
+        .filter(([name]) => name.endsWith('.pdf')))
+      // Шаг «Приложить подписанные сканы»: на телефоне он в окне нижней панели.
+      const step = async () => {
+        if (phone) await page.locator('.kp-bar-main').click()
+        const item = page.locator('.kp-steps li[data-step="scans"]')
+        const found = { cls: await item.getAttribute('class') || '', note: await text(item.locator('small')) }
+        if (phone) {
+          await page.keyboard.press('Escape')
+          await dialog(page).waitFor({ state: 'detached' })
+        }
+        return found
+      }
+      // Отметка переносится внутри своей ячейки, страница не расширяется.
+      const fits = async () => {
+        const out = await page.locator('.ccn-scan-mark').evaluateAll((list) => list.filter((el) => {
+          const [mark, cell] = [el, el.closest('td')].map((node) => node.getBoundingClientRect())
+          return mark.left < cell.left - 0.5 || mark.right > cell.right + 0.5
+        }).map((el) => el.textContent))
+        assert.deepEqual(out, [], 'отметка вышла за ячейку')
+        assert.equal(await sideways(page), 0)
+      }
+
+      const scansStep = async () => {
+        const found = await step()
+        return [found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note]
+      }
+      const VOLUMES = 'объёмы изменены после подписания'
+      const PERIOD = 'период изменён после подписания'
+      const BOTH = 'объёмы и период изменены после подписания'
+
+      await type('10')
+      await act.click()
+      await attach('Первый.pdf')
+      await block(page, 'act-files').getByText('Первый.pdf').waitFor()
+      const clean = [['Первый.pdf', '']]
+      assert.deepEqual(await marks('act-files'), clean)
+      assert.deepEqual(await scansStep(), [true, false, 'файлов: 1'])
+
+      // Тот же объём, набранный заново, — не изменение.
+      await retype('10')
+      assert.deepEqual(await marks('act-files'), clean)
+
+      // Объём изменён: скан остаётся, шаг выполнен и предупреждает, кнопка шага — прежняя «Сформировать».
+      await retype('12')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES]])
+      assert.deepEqual(await scansStep(), [true, true, 'объёмы изменены'])
+      await has(act, 'Сформировать')
+      assert.equal(await act.isDisabled(), false)
+
+      // Вернули подписанное — отметки нет; КС-2 и КС-3 всё равно нужно сформировать заново.
+      await retype('10')
+      assert.deepEqual(await marks('act-files'), clean)
+      assert.deepEqual(await scansStep(), [false, false, 'файлов: 1'])
+      await has(act, 'Сформировать')
+
+      await period(page).selectOption('2026-04')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', PERIOD]])
+      await period(page).selectOption('2026-03')
+      assert.deepEqual(await marks('act-files'), clean)
+
+      // Второй скан приложен при другом объёме: у каждого своё отличие.
+      await type('11')
+      await attach('Второй.pdf')
+      await block(page, 'act-files').getByText('Второй.pdf').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES], ['Второй.pdf', '']])
+      await act.click()
+      await block(page, 'act-files').getByText('КС-2 № 1.xlsx').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES], ['Второй.pdf', '']])
+      await type('10')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', ''], ['Второй.pdf', VOLUMES]])
+
+      await type('12')
+      await period(page).selectOption('2026-04')
+      const both = [['Первый.pdf', BOTH], ['Второй.pdf', BOTH]]
+      assert.deepEqual(await marks('act-files'), both)
+      await type('11')
+      const own = [['Первый.pdf', BOTH], ['Второй.pdf', PERIOD]]
+      assert.deepEqual(await marks('act-files'), own)
+      assert.deepEqual((await scansStep()).slice(1), [true, 'объёмы и период изменены'])
+      await fits()
+
+      await act.click()
+      await has(act, 'Предъявить')
+      await act.click()
+      for (const [name, mark] of own) await has(dialog(page).getByRole('note'), `${name} — ${mark}.`)
+      assert.equal(await button(dialog(page), 'Предъявить').isDisabled(), false)
+      await button(dialog(page), 'Предъявить').click()
+      await head(page).getByText('Предъявлен', { exact: true }).waitFor({ timeout: WAIT })
+      assert.deepEqual(await marks('scans'), own)
+      await fits()
+      // Та же отметка — у файлов акта во вкладке «Документы».
+      await page.locator('#tsc-tab-docs').click()
+      await block(page, 'docs-acts').waitFor({ timeout: WAIT })
+      assert.deepEqual(await marks('docs-acts'), own.map(([name, mark]) => [`Акт № 1 — ${name}`, mark]))
+      await fits()
+      await done()
+    })
+  }
+
+  it('без правок после подписания окно «Предъявить» не предупреждает, удалённый скан уносит отметку', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    await field(page, 't-3').fill('3')
+    await formButton(page).click()
+    await scanInput(page).setInputFiles(scan('Старый.pdf', 'старый'))
+    await field(page, 't-3').fill('4')
+    await scanInput(page).setInputFiles(scan('Новый.pdf', 'новый'))
+    await formButton(page).click()
+    await block(page, 'act-files').getByRole('button', { name: 'Убрать «Старый.pdf»' }).click()
+    assert.equal(await page.locator('.ccn-scan-mark').count(), 0)
+    await hasNot(page.locator('.kp-steps li[data-step="scans"]'), 'изменены')
+    await button(page, 'Предъявить').click()
+    await has(dialog(page), 'Новый.pdf')
+    assert.equal(await dialog(page).getByRole('note').count(), 0)
     await done()
   })
 

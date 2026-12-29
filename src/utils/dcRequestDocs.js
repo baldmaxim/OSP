@@ -5,6 +5,21 @@
 // «Итог проверки». Всё остальное — рабочие файлы.
 export const SPECIAL_DOC_CATEGORIES = new Set(['final', 'check_report'])
 
+// Файлы обсуждения (миграция 20270424). К документам заявки не относятся: в окне — подразделом «Из обсуждения», в реестр и выгрузку не
+// попадают. Страница отделяет их сразу после чтения (splitChatFiles), до разделов ниже они не доходят.
+export const DC_CHAT_CATEGORY = 'dc_request_chat'
+
+// Строки s3_documents → { docs: документы заявок, chatCounts: Map(заявка → сколько у неё файлов обсуждения) }.
+export function splitChatFiles(rows) {
+  const docs = []
+  const chatCounts = new Map()
+  for (const d of rows || []) {
+    if (d.doc_category === DC_CHAT_CATEGORY) chatCounts.set(d.owner_id, (chatCounts.get(d.owner_id) || 0) + 1)
+    else docs.push(d)
+  }
+  return { docs, chatCounts }
+}
+
 // Разделы — в том же порядке и с теми же подписями, что счётчики основного листа выгрузки.
 export const DOC_SECTIONS = [
   { key: 'general', label: 'Документы', has: d => !SPECIAL_DOC_CATEGORIES.has(d.doc_category) },

@@ -235,6 +235,12 @@
         "update"
       ]
     },
+    "dc_request_comments": {
+      "authenticated": [
+        "insert",
+        "select"
+      ]
+    },
     "dc_request_tasks": {
       "authenticated": [
         "delete",
@@ -1037,6 +1043,12 @@
       "authenticated"
     ],
     "current_counterparty_id": [
+      "authenticated"
+    ],
+    "dc_request_talk_mark": [
+      "authenticated"
+    ],
+    "dc_request_talk_state": [
       "authenticated"
     ],
     "doc_check_assign_alerts_ack": [

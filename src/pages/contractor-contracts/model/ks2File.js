@@ -9,18 +9,11 @@ const SIMILAR_SAME_CODE = 0.45
 
 // Шапка печатной формы — до трёх ярусов.
 const HEAD_DEPTH = 3
+const SAMPLE_CHARS = 40
 
 const NO_TABLE = 'В файле не нашлась таблица КС-2: нужны колонка с наименованием работ и колонка «Объём за период».'
 // Начало — «В файле» или «На листе «…»».
 const NO_VOLUMES = 'нет объёмов за период: заполните колонку с количеством и загрузите файл снова.'
-// Отказ листа; начало «На листе «…»» добавляет readKs2File. unknown — те из названных, о которых неизвестно, что в них.
-const unclear = (names, unknown) => {
-  const list = (items) => items.map((n) => `«${n}»`).join(', ')
-  return `не понять, в каком столбце объём за период: ${list(names)}. `
-    + (unknown.length ? `Не понят столбец с числами: ${list(unknown)}. ` : '')
-    + 'Оставьте один столбец с объёмом за период под заголовком «Объём за период», остальные названные удалите и загрузите файл снова.'
-}
-
 const norm = (value) => String(value ?? '').toLowerCase().replace(/ё/g, 'е').replace(/²/g, '2').replace(/³/g, '3')
   .replace(/[^a-zа-я0-9]+/g, ' ').trim()
 // Разные написания одной единицы — только бесспорные.
@@ -213,12 +206,27 @@ function withoutBeaten(columns) {
 }
 
 const letterOf = (c) => (c < 26 ? '' : letterOf(Math.floor(c / 26) - 1)) + String.fromCharCode(65 + (c % 26))
-// Названия столбцов для отказа; одинаковые и пустые различаются буквой столбца Excel.
+// Названия спорных столбцов; одинаковые и пустые различаются буквой столбца Excel.
 function namesOf(columns) {
   const names = columns.map((column) => column.labels.join(' / ') || 'без названия')
   return names.map((name, i) => (
     !columns[i].labels.length || names.indexOf(name) !== names.lastIndexOf(name) ? `${name} (${letterOf(columns[i].c)})` : name
   ))
+}
+
+// Значение ячейки для окна выбора — не длиннее SAMPLE_CHARS знаков.
+const clipped = (text) => (text.length > SAMPLE_CHARS ? `${text.slice(0, SAMPLE_CHARS)}…` : text)
+
+// Первые значения колонки в строках позиций — чтобы человек узнал её в своём файле. Доли и даты — как в Excel.
+function samplesOf(data, value) {
+  const found = []
+  for (const [, cells] of data) {
+    const cell = cells[value]
+    const volume = volumeOf(cell)
+    if (volume) found.push(clipped(cell.t === 'n' && /[%/]|\d\.\d\d\.\d/.test(cell.w) ? cell.w : volume.value))
+    if (found.length === 3) break
+  }
+  return found
 }
 
 // Строки с объёмом в колонке value.
@@ -235,8 +243,8 @@ function linesOf(data, at, value, known) {
   return lines
 }
 
-// Таблица листа: null — не нашлась; { own, lines, column } — колонка объёма выбрана; { own, error } — выбрать нельзя.
-// Без вопроса читается только лист, где выбору ничто не противоречит. units — единицы позиций ПДЦ.
+// Таблица листа: null — не нашлась; { own, lines, column } — колонка объёма ясна; { own, choose, linesAt } — её выбирает
+// человек из спорных. Без вопроса читается только лист, где выбору ничто не противоречит. units — единицы позиций ПДЦ.
 function tableOf(grid, merges, known, units) {
   const start = grid.findIndex(([, cells]) => headerOf(cells))
   if (start < 0) return null
@@ -261,11 +269,14 @@ function tableOf(grid, merges, known, units) {
   let doubt = []
   if (!best.length) doubt = rivals.filter((column) => column.role !== 'other' || column.labels.some((label) => COLUMNS.qty.test(norm(label))))
   else if (held.length > 1 || unknown.length || progress.length) doubt = [...read, ...unknown, ...progress]
+  const linesAt = (c) => linesOf(data, at, c, known)
   if (doubt.length) {
     const names = namesOf(doubt)
-    return { own, error: unclear(names, names.filter((_, i) => doubt[i].role === 'unknown')) }
+    const choose = doubt.map((column, i) => ({ column: column.c, name: names[i], values: samplesOf(data, column.c) }))
+    // В окне столбцы идут, как в файле.
+    return { own, choose: choose.sort((a, b) => a.column - b.column), linesAt }
   }
-  return { own, column: read[0]?.labels.join(' / '), lines: read.flatMap((column) => linesOf(data, at, column.c, known)) }
+  return { own, column: read[0]?.labels.join(' / '), lines: read.flatMap((column) => linesAt(column.c)) }
 }
 
 // ── Сопоставление ───────────────────────────────────────────────────────────
@@ -348,9 +359,11 @@ export function matchRows(lines, rows) {
 
 /**
  * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: с колонкой «за период», затем названный «КС-2» или
- * «Акт…», затем заполненный, затем тот, где столбец понятен, затем первый по порядку. Если выбранный лист пуст или прочитать
- * его нельзя, другой его не подменяет: отказ называет этот. Скрытый лист — только когда на видимых нет ни объёмов, ни листа
- * «за период» или «КС-2». sheet и column — что прочитано, skipped — названия остальных листов с объёмами.
+ * «Акт…», затем заполненный, затем тот, где столбец понятен, затем первый по порядку. Другой лист выбранный не подменяет:
+ * о пустом говорит отказ, а где по подписям не понять, в каком столбце объём, — ответ { sheet, choose, read }: спорные столбцы
+ * { column, name, values } (values — первые значения) и read(column) → { lines, sheet, column, skipped } по выбранному из уже
+ * прочитанной таблицы (файл заново не читается). Скрытый лист — только когда на видимых нет ни объёмов, ни листа «за период»
+ * или «КС-2». sheet и column — что прочитано, skipped — названия остальных листов с объёмами.
  * lines: { code, name, unit, value (текст с запятой для setActInput), rounded, sourceRow, pick, how, candidates }.
  * Две строки файла на одну позицию остаются двумя строками: складывать их или нет, решает человек.
  */
@@ -378,22 +391,35 @@ export async function readKs2File(file, rows) {
     const table = tableOf(gridOf(book.Sheets[sheet]), book.Sheets[sheet]['!merges'] || [], known, units)
     return table ? [{ sheet, hidden: !!book.Workbook?.Sheets?.[i]?.Hidden, ...table }] : []
   })
-  const filled = (table) => !!(table.error || table.lines.length)
+  const filled = (table) => !!(table.choose || table.lines.length)
   // Вид листа: с колонкой «за период» и названный актом важнее простого, даже пустые.
   const kind = (table) => (table.own ? 2 : 0) + (/^акты?( |\d|$)|(^| )кс ?2( |$)/.test(norm(table.sheet)) ? 1 : 0)
-  const rank = (table) => kind(table) * 4 + (filled(table) ? 2 : 0) + (filled(table) && !table.error ? 1 : 0)
+  const rank = (table) => kind(table) * 4 + (filled(table) ? 2 : 0) + (filled(table) && !table.choose ? 1 : 0)
   const visible = tables.filter((table) => !table.hidden)
   const pool = visible.some((table) => filled(table) || kind(table)) ? visible : tables
   const [chosen] = [...pool].sort((a, b) => rank(b) - rank(a))
   if (!chosen) throw new Error(NO_TABLE)
   if (!filled(chosen)) throw new Error(`${kind(chosen) ? `На листе «${chosen.sheet}»` : 'В файле'} ${NO_VOLUMES}`)
-  if (chosen.error) throw new Error(`На листе «${chosen.sheet}» ${chosen.error}`)
-  const found = matchRows(chosen.lines, rows)
+  const skipped = tables.filter((table) => table !== chosen && filled(table)).map((table) => table.sheet)
+  const answer = (lines, column) => {
+    const found = matchRows(lines, rows)
+    return {
+      // ID из файла наружу не идёт: позиция названа в pick.
+      lines: lines.map(({ code, name, unit, value, rounded, sourceRow }, i) => ({ code, name, unit, value, rounded, sourceRow, ...found[i] })),
+      sheet: chosen.sheet,
+      column,
+      skipped,
+    }
+  }
+  if (!chosen.choose) return answer(chosen.lines, chosen.column)
   return {
-    // ID из файла наружу не идёт: позиция названа в pick.
-    lines: chosen.lines.map(({ code, name, unit, value, rounded, sourceRow }, i) => ({ code, name, unit, value, rounded, sourceRow, ...found[i] })),
     sheet: chosen.sheet,
-    column: chosen.column,
-    skipped: tables.filter((table) => table !== chosen && filled(table)).map((table) => table.sheet),
+    choose: chosen.choose,
+    read(column) {
+      const { name } = chosen.choose.find((option) => option.column === column)
+      const lines = chosen.linesAt(column)
+      if (!lines.length) throw new Error(`В столбце «${name}» на листе «${chosen.sheet}» нет объёмов за период: выберите другой столбец.`)
+      return answer(lines, name)
+    },
   }
 }

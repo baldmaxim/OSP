@@ -1,3 +1,5 @@
+import { toMs } from './discussion.js'
+
 // Непрочитанные сообщения обсуждения заявок на проверку ДП/ДС (11.11.2026, просьба пользователя: «чтобы непрочитанное
 // сообщение в обсуждении подсвечивалось цветом»).
 //
@@ -12,17 +14,16 @@
 //   • своё последнее сообщение в заявке — ответил, значит прочитал всё, что было до ответа.
 // Время сообщения — от базы (created_at ставит триггер), сравниваем время базы со временем базы; since — часы браузера,
 // расхождение в минуты здесь не важно.
+//
+// Сами правила (что непрочитано, граница, отметка только растёт) — общие с «Заявками на ДС»: utils/discussion.js. Здесь — отметки
+// в браузере, они есть только у этого раздела.
+export { isUnreadMessage, normalizeTalkReads, readMarkOf, talkTimes, unreadTalkCount, withSeen } from './discussion.js'
 
 const VERSION = 'v1'
 // Отметок не больше, чем заявок на доске с запасом: на 11.11 их ~870. Лишние — самые давние.
 const MAX_SEEN = 3000
 
 export const talkReadKey = (userId) => `docCheckTalkRead:${VERSION}:${userId}`
-
-const toMs = (value) => {
-  const ms = typeof value === 'number' ? value : Date.parse(value)
-  return Number.isFinite(ms) ? ms : 0
-}
 
 function parse(raw) {
   try {
@@ -67,31 +68,6 @@ export function dropLocalTalkReads(userId) {
   try { localStorage.removeItem(talkReadKey(userId)) } catch { /* приватный режим */ }
 }
 
-// Ответ базы → { since, seen } с числами; испорченное — null (непрочитанных нет, лучше, чем подсветить всё).
-export function normalizeTalkReads(raw) {
-  const since = Number(raw?.since)
-  if (!Number.isFinite(since)) return null
-  const seen = {}
-  for (const [id, ms] of Object.entries(raw?.seen && typeof raw.seen === 'object' ? raw.seen : {})) {
-    const n = Number(ms)
-    if (Number.isFinite(n)) seen[id] = n
-  }
-  return { since, seen }
-}
-
-// Новая отметка заявки поверх прежних (растёт, назад не идёт); без изменений — тот же объект.
-export function withSeen(reads, requestId, at) {
-  const ms = toMs(at)
-  if (!reads || ms <= (reads.seen[requestId] || 0)) return reads
-  return { ...reads, seen: { ...reads.seen, [requestId]: ms } }
-}
-
-// Граница «прочитано» заявки без учёта своих сообщений.
-export function readMarkOf(reads, requestId) {
-  if (!reads) return Number.POSITIVE_INFINITY
-  return Math.max(reads.since, reads.seen[requestId] || 0)
-}
-
 // Сообщения коллег заявки показаны до at включительно. Сливаем с тем, что уже записано (другая вкладка могла отметить
 // другие заявки), берём большее и пишем. Возвращает новые отметки.
 export function markTalkRead(userId, requestId, at, base) {
@@ -109,32 +85,4 @@ export function markTalkRead(userId, requestId, at, base) {
   const next = { since: Number.isFinite(since) ? since : Date.now(), seen }
   storageSet(key, next)
   return next
-}
-
-// Сколько непрочитанных: counts — из cardCountsById (время чужих сообщений и своего последнего).
-export function unreadTalkCount(counts, mark) {
-  const others = counts?.otherAts
-  if (!others || !others.length) return 0
-  const after = Math.max(mark, counts.lastMineAt || 0)
-  let n = 0
-  for (const at of others) if (at > after) n += 1
-  return n
-}
-
-// Своё последнее и самое позднее чужое сообщение в списке переписки (окно заявки).
-export function talkTimes(comments, userId) {
-  let lastMine = 0
-  let lastOther = 0
-  for (const c of comments || []) {
-    const at = toMs(c.created_at)
-    if (userId && c.author_user_id === userId) lastMine = Math.max(lastMine, at)
-    else lastOther = Math.max(lastOther, at)
-  }
-  return { lastMine, lastOther }
-}
-
-// Сообщение подсвечивается в окне: чужое и позже границы.
-export function isUnreadMessage(comment, userId, after) {
-  if (userId && comment.author_user_id === userId) return false
-  return toMs(comment.created_at) > after
 }

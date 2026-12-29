@@ -5,11 +5,12 @@ import { useSearchParams } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
 import { useRole } from '../contexts/RoleContext'
-import { deleteDocument, uploadFile } from '../services/s3'
+import { deleteDocument, moveDocument, uploadFile } from '../services/s3'
 import { downloadS3File } from '../components/FileDownload'
 import S3DocumentPreview from '../components/S3DocumentPreview'
 import DcRequestDocChip from '../components/DcRequestDocChip'
 import DcRequestDocsModal from '../components/DcRequestDocsModal'
+import DocCheckMdPreview from '../components/doccheck/DocCheckMdPreview'
 import FilterDropdown from '../components/FilterDropdown'
 import VorDivisionChip from '../components/VorDivisionChip'
 import VorDivisionFilter from '../components/VorDivisionFilter'
@@ -43,7 +44,9 @@ import { fetchStoEmployees } from '../services/stoEmployees'
 import { useResponsibleCandidates } from '../hooks/useResponsibleCandidates'
 import { fetchEmployees } from '../services/employees'
 import { initials } from '../utils/docCheckHelpers'
-import { DC_FILE_PARAM, DOC_SECTIONS, SPECIAL_DOC_CATEGORIES, dcRequestDocRows, dcRequestFileLink } from '../utils/dcRequestDocs'
+import { canHaveMd } from '../utils/fileMd'
+import { DC_FILE_PARAM, DOC_SECTIONS, SPECIAL_DOC_CATEGORIES, dcRequestDocRows, dcRequestFileLink, splitChatFiles } from '../utils/dcRequestDocs'
+import { fetchTalkFiles } from '../services/dcRequestTalk'
 import { amendmentLabel, amendmentsOf, autoContractFor, contractChoicesFor, contractLabel, matchAmendment } from '../utils/dcRequestContracts'
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
 import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -62,8 +65,9 @@ import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResiz
 import { openFolder } from '../components/FolderOpen'
 import { DEADLINE_FILTERS, matchesDeadline } from '../utils/docCheckHelpers'
 import {
-  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys, canMoveIn,
-  canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, wherePrevious, writeStored, writeWithin, WRITE_TIMEOUT_MS,
+  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, DcWindowDocs, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys,
+  canMoveIn, canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, useDcRequestTalk, wherePrevious, writeStored, writeWithin,
+  WRITE_TIMEOUT_MS,
 } from './dc-requests-board'
 import { canOpenFolders, isFolderPath } from '../utils/folderOpen'
 import '../components/ContractRegistry.css'
@@ -175,6 +179,10 @@ const EVENT_LABEL = {
   field_updated: 'Изменение поля',
   soft_deleted: 'В «Удаленные»',
   restored: 'Восстановление',
+  file_attached: 'Файл прикреплён',
+  file_replaced: 'Файл заменён',
+  file_removed: 'Файл откреплён',
+  file_moved: 'Файл перенесён',
 }
 
 // Поля заявки, изменения которых пишем в историю (порядок = порядок в модалке).
@@ -841,6 +849,8 @@ function DcRequestsPage() {
   const [savedSet, setSavedSet] = useState(() => readStored(KEYS.set, 'stage'))
   const [hideDone, setHideDone] = useState(() => readStored(KEYS.hide, false) === true)
   const [detailId, setDetailId] = useState(null)
+  // Обсуждение заявок — на доске и в её окне; в реестре окна заявки нет.
+  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId })
   const [filterDeadline, setFilterDeadline] = useState(savedView.deadlines[0] || '')
   const chooseView = (next) => { setView(next); setBoardDeleted(false); setDetailId(null); writeStored(KEYS.view, next) }
   const chooseSet = (key) => { setSavedSet(key); writeStored(KEYS.set, key) }
@@ -954,8 +964,9 @@ function DcRequestsPage() {
   const [verdictSaving, setVerdictSaving] = useState(false)
 
   // task 310 — документы заявки.
-  // docsByReq: Map<requestId, s3_documents[]>
+  // docsByReq: Map<requestId, s3_documents[]> — без файлов обсуждения: их число — отдельно, для скрепки на карточке доски.
   const [docsByReq, setDocsByReq] = useState(() => new Map())
+  const [chatFileCounts, setChatFileCounts] = useState(() => new Map())
   // Файлы загружены (или загрузка не удалась) — до этого ссылку ?file= из выгрузки не разбираем.
   const [docsLoaded, setDocsLoaded] = useState(false)
   // Растёт при каждой своей загрузке и удалении файла: список с сервера, прочитанный до этого, устарел и
@@ -970,6 +981,8 @@ function DcRequestsPage() {
   // Модалка загрузки документа: { requestId, file, description } | null
   const [docUpload, setDocUpload] = useState(null)
   const [docUploadBusy, setDocUploadBusy] = useState(false)
+  // «.md» файла заявки, открытый в просмотре (DcWindowDocs → DocCheckMdPreview).
+  const [mdPreview, setMdPreview] = useState(null)
   // Документ открытый в превью (S3DocumentPreview).
   const [previewDoc, setPreviewDoc] = useState(null)
   // Ссылка на файл из выгрузки в Excel: /dc-requests?file=<id s3_documents>.
@@ -1278,7 +1291,9 @@ function DcRequestsPage() {
           .range(from, to))
         if (docsEpochRef.current !== epoch) continue
         docsReadAtRef.current = startedAt
-        setDocsByReq(groupDocsByRequest(rows))
+        const { docs, chatCounts } = splitChatFiles(rows)
+        setDocsByReq(groupDocsByRequest(docs))
+        setChatFileCounts(chatCounts)
         return
       }
     } catch (err) {
@@ -2369,12 +2384,17 @@ function DcRequestsPage() {
   const handleHardDelete = async (id) => {
     if (!window.confirm('Удалить заявку безвозвратно? Все её задачи и документы также будут удалены.')) return
     try {
+      // Файлы обсуждения база отдаёт на удаление только после самой заявки (сообщения уходят вместе с ней), а список читаем заранее.
+      const chatFiles = await fetchTalkFiles(id)
       const docs = docsByReq.get(id) || []
       for (const d of docs) {
         try { await deleteDocument(d) } catch { /* best effort */ }
       }
       const { error } = await write(db.from('dc_requests').delete().eq('id', id))
       if (error) throw error
+      for (const d of chatFiles) {
+        try { await deleteDocument(d) } catch { /* best effort */ }
+      }
       fetchRequests()
       fetchAllDocs()
     } catch (err) {
@@ -2443,8 +2463,10 @@ function DcRequestsPage() {
     }
   }
 
-  const handleDocDelete = async (doc) => {
-    if (!window.confirm(`Удалить файл «${doc.file_name}»?`)) return
+  // hasMd: есть ли у файла .md — знает окно заявки; из реестра и окна итога проверки — неизвестно.
+  const handleDocDelete = async (doc, hasMd) => {
+    const mdNote = hasMd ? '\nВместе с ним удалится его текст .md.' : hasMd === undefined && canHaveMd(doc) ? '\nЕсли к нему приложен текст .md, он тоже удалится.' : ''
+    if (!window.confirm(`Удалить файл «${doc.file_name}»?${mdNote}`)) return
     try {
       await deleteDocument(doc)
       docsEpochRef.current += 1
@@ -2457,6 +2479,32 @@ function DcRequestsPage() {
       })
     } catch (err) {
       alert('Ошибка удаления: ' + (err.message || err))
+    }
+  }
+
+  // Файл — в другой раздел «Документов»: строка сразу встаёт в новый, отказ сервера возвращает её и показывает причину.
+  const handleDocMove = async (doc, category) => {
+    const from = DOC_SECTIONS.find(s => s.has(doc))
+    const to = DOC_SECTIONS.find(s => s.key === category)
+    if (!to || from === to) return
+    const put = (value) => {
+      docsEpochRef.current += 1
+      setDocsByReq(prev => {
+        const arr = prev.get(doc.owner_id)
+        if (!arr) return prev
+        return new Map(prev).set(doc.owner_id, arr.map(d => (d.id === doc.id ? { ...d, doc_category: value } : d)))
+      })
+    }
+    put(category)
+    try {
+      await moveDocument(doc, category)
+      put(category) // список, прочитанный до ответа сервера, устарел
+      logDcEvent(doc.owner_id, 'file_moved', {
+        fieldName: 'file', oldValue: from.key, newValue: to.key, description: `${doc.file_name}: «${from.label}» → «${to.label}»`,
+      })
+    } catch (err) {
+      put(doc.doc_category)
+      alert('Не удалось перенести файл: ' + (err.message || err))
     }
   }
 
@@ -2923,16 +2971,31 @@ function DcRequestsPage() {
 
   // task 370: единый рендер чипа документа — используется и в «рабочих»,
   // и в «итоговых» документах.
-  const renderDocChip = (doc) => (
+  // parts — кнопка «.md» и перетаскивание в окне заявки (DcWindowDocs).
+  const renderDocChip = (doc, parts) => (
     <DcRequestDocChip
       key={doc.id}
+      lead={parts?.lead}
+      extra={parts?.extra}
+      rootProps={parts?.rootProps}
       doc={doc}
       details={[formatBytes(doc.size_bytes), doc.uploaded_by_name].filter(Boolean).join(' · ')}
       canEdit={canEditDc}
       onPreview={setPreviewDoc}
       onDownload={handleDocDownload}
-      onDelete={handleDocDelete}
+      onDelete={d => handleDocDelete(d, parts?.hasMd)}
       onChanged={handleDocChanged}
+    />
+  )
+  // Файл, отправленный в обсуждении: только просмотр и скачивание — переписка хранится как есть.
+  const renderChatFile = (doc) => (
+    <DcRequestDocChip
+      key={doc.id}
+      doc={doc}
+      details={[formatBytes(doc.size_bytes), doc.uploaded_by_name].filter(Boolean).join(' · ')}
+      canEdit={false}
+      onPreview={setPreviewDoc}
+      onDownload={handleDocDownload}
     />
   )
 
@@ -3232,7 +3295,7 @@ function DcRequestsPage() {
               )}
               {docsOpen && generalDocs.length > 0 && (
                 <div className="dcr-doc-chips">
-                  {generalDocs.map(renderDocChip)}
+                  {generalDocs.map(d => renderDocChip(d))}
                 </div>
               )}
               {canEditDc && (
@@ -3257,7 +3320,7 @@ function DcRequestsPage() {
                 </div>
                 {reportDocs.length > 0 && (
                   <div className="dcr-doc-chips">
-                    {reportDocs.map(renderDocChip)}
+                    {reportDocs.map(d => renderDocChip(d))}
                   </div>
                 )}
                 {canEditDc && !isDeletedTab && (
@@ -3292,7 +3355,7 @@ function DcRequestsPage() {
                 </button>
                 {openFinalDocs.has(req.id) && finalDocs.length > 0 && (
                   <div className="dcr-doc-chips">
-                    {finalDocs.map(renderDocChip)}
+                    {finalDocs.map(d => renderDocChip(d))}
                   </div>
                 )}
                 {openFinalDocs.has(req.id) && canEditDc && (
@@ -3437,7 +3500,7 @@ function DcRequestsPage() {
     const ds = !no ? 'без № ДС' : (/^дс/i.test(no) ? no : `ДС № ${no}`).replace(/ /g, '\u00a0')
     return req.counterparties?.name ? `${cpLabel(req.counterparties)} / ${ds}` : ds
   }, [cpLabel])
-  const filesOf = useCallback(req => (docsByReq.get(req.id) || []).length, [docsByReq])
+  const filesOf = useCallback(req => (docsByReq.get(req.id) || []).length + (chatFileCounts.get(req.id) || 0), [docsByReq, chatFileCounts])
   const leaveBlocked = req => (setKey === 'stage' && req.status === 'contract_check' && !canLeaveContractCheck
     ? 'Из «Проверки по договору» заявку переводит юрист ОСП или администратор' : '')
   const boardCalls = useRef(null)
@@ -3526,7 +3589,7 @@ function DcRequestsPage() {
         <DcBoard
           key={setKey} set={boardSet} requests={boardRowsRef.current} hideClosed={hideDone && setKey === 'stage'} canMove={boardCanMove}
           canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} windowOpen={verdictShown} waiting={!!moving} tracks={sets}
-          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} onOpen={setDetailId} {...boardProps}
+          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} talkOf={talk.talkOf} onOpen={setDetailId} {...boardProps}
         />
       )}
     </div>
@@ -3560,12 +3623,16 @@ function DcRequestsPage() {
         cardId={req.id}
         title={titleOf(req)}
         sub={[`№ ${req.requestNo}`, req.objects?.name || 'объект не указан', `создана ${formatShortDate(req.created_at)}${req.created_by_name ? `, ${req.created_by_name}` : ''}`].join(' · ')}
-        layer={[showModal && 'form', verdictShown && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview'].filter(Boolean).join()}
+        layer={[showModal && 'form', verdictShown && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview', mdPreview && 'md'].filter(Boolean).join()}
         popover={!!deadlinePopover}
         onEdit={canEditDc ? () => handleEdit(req) : null}
         onHistory={() => openHistory(req)}
         onClose={() => setDetailId(null)}
-        left={(
+        talk={talk.ready ? {
+          currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
+          onOpenFile: setPreviewDoc, onFilesSent: fetchAllDocs,
+        } : null}
+        left={chatFiles => (
           <>
             <WinBox title="Описание ДС"><p className={`dc-box-text${req.works_description ? '' : ' dc-box-empty'}`}>{req.works_description || 'Описания нет'}</p></WinBox>
             <WinBox title="Суммы, руб. с НДС 22%">
@@ -3573,23 +3640,27 @@ function DcRequestsPage() {
                 <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
               </div>
             </WinBox>
-            <WinBox title="Документы" aside={docs.length}>
+            <WinBox title="Документы" aside={docs.length + chatFiles.length}>
               <div className="dcb-pad">
                 {renderFolderPath(req)}
-                {DOC_SECTIONS.map(section => {
-                  const files = docs.filter(section.has)
-                  const canAdd = canEditDc && !(section.key === 'check_report' && status === 'contract_check' && !hasVerdict(req))
-                  if (!files.length && !canAdd) return null
-                  return (
-                    <div key={section.key} className="dcb-docs">
-                      <div className="dcb-docs-head">
-                        <span>{section.key === 'general' ? 'Рабочие документы' : section.label} {files.length > 0 && <small>{files.length}</small>}</span>
-                        {canAdd && <button type="button" className="dcr-doc-add" onClick={() => handleDocPick(req.id, section.key)} aria-label={`Добавить файл: ${section.label}`}>+ Файл</button>}
-                      </div>
-                      {files.length > 0 && <div className="dcr-doc-chips">{files.map(renderDocChip)}</div>}
-                    </div>
-                  )
-                })}
+                <DcWindowDocs
+                  requestId={req.id}
+                  docs={docs}
+                  sections={DOC_SECTIONS}
+                  canEdit={canEditDc}
+                  canAdd={key => canEditDc && !(key === 'check_report' && status === 'contract_check' && !hasVerdict(req))}
+                  onAdd={key => handleDocPick(req.id, key)}
+                  onDropFile={(key, file) => setDocUpload({ requestId: req.id, file, description: '', category: key })}
+                  onMove={handleDocMove}
+                  onViewMd={setMdPreview}
+                  renderChip={renderDocChip}
+                />
+                {chatFiles.length > 0 && (
+                  <div className="dcb-docs">
+                    <div className="dcb-docs-head"><span>Из обсуждения <small>{chatFiles.length}</small></span></div>
+                    <div className="dcr-doc-chips">{chatFiles.map(renderChatFile)}</div>
+                  </div>
+                )}
               </div>
             </WinBox>
           </>
@@ -4532,7 +4603,7 @@ function DcRequestsPage() {
                 <div className="dcr-verdict-field">
                   <label className="dcr-verdict-label">Файлы результата</label>
                   {reportDocs.length > 0 ? (
-                    <div className="dcr-doc-chips">{reportDocs.map(renderDocChip)}</div>
+                    <div className="dcr-doc-chips">{reportDocs.map(d => renderDocChip(d))}</div>
                   ) : (
                     <p className="dcr-verdict-empty">Файлы не приложены.</p>
                   )}
@@ -4597,6 +4668,13 @@ function DcRequestsPage() {
 
       {previewDoc && (
         <S3DocumentPreview doc={previewDoc} onClose={() => setPreviewDoc(null)} />
+      )}
+
+      {mdPreview && (
+        <DocCheckMdPreview
+          sourceId={mdPreview.doc.id} name={mdPreview.name} note={mdPreview.note} opener={mdPreview.opener}
+          onClose={() => setMdPreview(null)} onDownload={mdPreview.onDownload} onMissing={mdPreview.onMissing}
+        />
       )}
 
       {showSectionDocs && (

@@ -66,6 +66,16 @@ describe('API «Заявки на ДС»: права служебного клю
     ok('GET', 'table', 'contracts', 'id, display_id, record_type, deleted_at, status, counterparty_id, object_id, contract_number, contract_date, parent_contract_id, root_contract_id')
   })
 
+  it('обсуждение (20270424): читать и писать — да, править, удалять и чужие отметки — нет (решение владельца 29.12.2026)', () => {
+    ok('GET', 'table', 'dc_request_comments', '*')
+    ok('POST', 'table', 'dc_request_comments')
+    no('PATCH', 'table', 'dc_request_comments')
+    no('DELETE', 'table', 'dc_request_comments')
+    for (const method of ['GET', 'POST']) no(method, 'table', 'dc_request_talk_reads')
+    no('GET', 'table', 'doc_check_request_comments')
+    no('POST', 'rpc', 'doc_check_talk_state')
+  })
+
   it('безвозвратное удаление, правка истории, чужие разделы, настройки, файлы, пользователи — отказ', () => {
     no('DELETE', 'table', 'dc_requests')
     no('PATCH', 'table', 'dc_request_audit_log')
@@ -135,6 +145,18 @@ describe('API «Заявки на ДС»: шлюз /api/db/* с двумя ви�
       await tick()
       assert.deepEqual(logged.map((l) => [l.keyId, l.resource, l.status, l.reason]), [[DC_ID, 'dc_requests:dc_requests', 200, null]])
     }
+  })
+
+  it('обсуждение: сообщение ключа доходит до базы без пользователя; правка, удаление и таблица отметок — 403', async () => {
+    const sentOk = await call('dc-good', 'POST', '/api/db/dc_request_comments', { request_id: DC_ID, body: 'Из программы', attachments: [DC_ID], author_name: 'Обмен' })
+    assert.equal(sentOk.statusCode, 200, sentOk.body)
+    assert.deepEqual([upstream[0].claims.osp_role, upstream[0].claims.sub], ['service_role', undefined], 'по этому база ставит подпись «API: …»')
+    for (const [method, url] of [['PATCH', '/api/db/dc_request_comments?id=eq.1'], ['DELETE', '/api/db/dc_request_comments?id=eq.1'], ['GET', '/api/db/dc_request_talk_reads?select=seen']]) {
+      const res = await call('dc-good', method, url, { body: 'x' })
+      assert.ok([403, 404].includes(res.statusCode), `${method} ${url}: ${res.statusCode}`)
+      assert.equal(upstream.length, 0, `${method} ${url} до PostgREST не дошло`)
+    }
+    assert.equal((await call('tn-good', 'GET', '/api/db/dc_request_comments?select=id')).statusCode, 403)
   })
 
   it('каждый запрос GET из docs/DC_REQUESTS_API.md ключу открыт', async () => {
@@ -338,6 +360,26 @@ describe('API «Заявки на ДС»: проверка ключа и фай�
     assert.deepEqual([d.uploaded_by, d.uploaded_by_name, d.doc_category, d.notes], [null, 'API: Робот ДС', 'check_report', 'Сверка'])
     assert.equal((await post({ action: 'confirm', ...file })).json().already, true, 'повтор безопасен')
     assert.equal((await post({ action: 'upload', ...file, owner_id: TENDER })).statusCode, 404, 'заявки нет')
+  })
+
+  it('файл обсуждения: ключ прикладывает и скачивает; скачивание сверяет объект с подтверждённой загрузкой, у прочих файлов — нет', async () => {
+    reset()
+    const file = { owner_type: 'dc_request', owner_id: REQ, file_name: 'Скрин.png', operation_id: OP, size_bytes: 3, mime_type: 'image/png', category: 'dc_request_chat' }
+    assert.equal((await post({ action: 'upload', ...file })).statusCode, 200)
+    const done = await post({ action: 'confirm', ...file })
+    assert.equal(done.statusCode, 200, done.body)
+    const d = done.json().document
+    assert.deepEqual([d.doc_category, d.uploaded_by, d.uploaded_by_name, d.content_etag], ['dc_request_chat', null, 'API: Робот ДС', '"e"'])
+    sent.length = 0
+    assert.equal((await post({ action: 'download', s3_key: d.s3_key })).statusCode, 200)
+    assert.deepEqual(sent, ['HeadObjectCommand'])
+    tables.s3_documents.find((x) => x.id === d.id).content_etag = '"другой"'
+    const changed = await post({ action: 'download', s3_key: d.s3_key })
+    assert.deepEqual([changed.statusCode, changed.json().code], [409, 'OSP_FILE_CHANGED'])
+    sent.length = 0
+    tables.s3_documents[0].content_etag = '"другой"'
+    assert.equal((await post({ action: 'download', s3_key: tables.s3_documents[0].s3_key })).statusCode, 200, 'документ заявки — как раньше')
+    assert.deepEqual(sent, [])
   })
 
   it('файл другого владельца и файл не из каталога заявки: ни скачать, ни изменить, ни удалить', async () => {

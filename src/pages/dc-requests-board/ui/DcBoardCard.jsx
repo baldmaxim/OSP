@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import DiscussionCounter from '../../../components/discussion/DiscussionCounter'
 import PaperclipIcon from '../../../components/icons/PaperclipIcon'
 import { IconCalendar, IconMore } from '../../../components/icons/ActionIcons'
 import { avatarTone, createdShort, dueShort, fmtDocDate, initials } from '../../../utils/docCheckHelpers'
@@ -30,9 +31,9 @@ function Sum({ req }) {
 }
 
 // Свойства карточки — простые значения и устойчивые функции: memo не перерисовывает неизменившиеся.
-// Карточка заявки: контрагент и № ДС с описанием, номер, объект, дата, срок, файлы, ответственный; под ними сумма и статусы (tracks —
+// Карточка заявки: контрагент и № ДС с описанием, номер, объект, дата, срок, файлы, сообщения обсуждения, ответственный; под ними сумма и статусы (tracks —
 // наборы, что есть в базе), кроме того, по которому сейчас стоят колонки. Остальное — в окне заявки по щелчку.
-function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, canMove, tracks, onOpen, onMenu }) {
+function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, messages, unread, canMove, tracks, onOpen, onMenu }) {
   const due = dueStateOf(req)
   const created = createdShort(req.created_at)
   const done = setKey === 'stage' && req.status === 'completed'
@@ -63,6 +64,7 @@ function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, canMov
             </span>
           )}
           {filesCount > 0 && <span className="dc-count" title="Файлы заявки"><PaperclipIcon size={12} />{filesCount}</span>}
+          <DiscussionCounter messages={messages} unread={unread} />
         </div>
         {respName && (
           <span className="dc-avatars" title={`Ответственный: ${respName}`}>

@@ -7,7 +7,8 @@ import { previewKind } from '../utils/filePreview'
 // 15.10 описание есть у 804 файлов из 892). Нажатие правит то, что написано в строке; двойное нажатие скачивает файл.
 // Без права правки нажатие открывает просмотр PDF, картинки, Word и Excel. Ввод — состояние этой строки, не страницы: набор текста
 // не перерисовывает реестр.
-// details — размер и кто загрузил (для подсказки); onChanged(строка s3_documents) — родитель обновляет файл у себя.
+// details — размер и кто загрузил (для подсказки); onChanged(строка s3_documents) — родитель обновляет файл у себя. lead — перед именем
+// (захват), extra — кнопки перед «Просмотром», rootProps — свойства строки (перетаскивание в окне заявки); пока правится надпись, их нет: в поле выделяют текст мышью.
 
 // Первое нажатие ждёт второго: иначе двойное успело бы открыть правку или просмотр.
 const DOUBLE_CLICK_MS = 300
@@ -18,7 +19,7 @@ function pressHint(canEdit, previewable) {
   return previewable ? 'Нажмите — просмотр, дважды — скачать' : 'Дважды нажмите — скачать'
 }
 
-export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onDownload, onDelete, onChanged }) {
+export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onDownload, onDelete, onChanged, lead = null, extra = null, rootProps }) {
   const [draft, setDraft] = useState(null) // введённая надпись; null — не правится
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState(null)
@@ -124,7 +125,8 @@ export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onD
 
   const tooltip = [doc.file_name, doc.notes, details, pressHint(canEdit, previewable)].filter(Boolean).join('\n')
   return (
-    <div className="dcr-doc-chip">
+    <div className="dcr-doc-chip" {...rootProps}>
+      {lead}
       <button type="button" className="dcr-doc-chip-main" onClick={press} onDoubleClick={doublePress} title={tooltip}>
         <svg
           className="dcr-doc-chip-icon"
@@ -143,6 +145,7 @@ export default function DcRequestDocChip({ doc, details, canEdit, onPreview, onD
           ? <span className="dcr-doc-chip-desc">{doc.notes}</span>
           : <span className="dcr-doc-chip-desc dcr-doc-chip-desc-empty">{doc.file_name}</span>}
       </button>
+      {extra}
       {previewable && (
         <button
           type="button"

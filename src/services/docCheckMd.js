@@ -1,15 +1,15 @@
-// «.md» (распознанный текст) к PDF заявки ДП/ДС — один к одному (миграция 20270411, только новый портал). Имя всегда
-// «<текущее имя PDF>.md»; хранится отдельно от файлов заявки, в s3_documents его нет.
+// «.md» (распознанный текст) к файлу заявки ДП/ДС или заявки на ДС — один к одному (миграции 20270411 и 20270425, только новый
+// портал). Имя всегда «<текущее имя файла>.md»; хранится отдельно от файлов заявки, в s3_documents его нет.
 import { docCheckMd } from '../api/docCheckMd'
+
+export { canHaveMd } from '../utils/fileMd'
 
 export const MD_MAX_BYTES = 5 * 1024 * 1024
 
-// Как doc_check_md_is_pdf в базе: по типу или по имени (браузер иногда присылает octet-stream).
-export const isPdfDoc = (doc) => doc?.mime_type === 'application/pdf' || /\.pdf$/i.test(String(doc?.file_name || ''))
 export const mdNameOf = (doc) => `${doc.file_name}.md`
 export const mdAuthor = (md) => (md.uploadedBy?.kind === 'key' ? `ключ API: ${md.uploadedBy.name}` : md.uploadedBy?.name || '')
 
-// Map ID PDF → .md. Отказ (нет функции на сервере, сеть) — исключением.
+// Map ID файла → .md. Отказ (нет функции на сервере, сеть) — исключением.
 export async function fetchDocCheckMd(requestId) {
   return new Map((await docCheckMd.list(requestId)).map((item) => [item.sourceId, item]))
 }

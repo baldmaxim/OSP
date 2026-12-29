@@ -1,5 +1,5 @@
-// «.md» к PDF заявки ДП/ДС — распознанный текст файла, не больше одного на файл (миграция 20270411_doc_check_file_md, только
-// своя база нового портала). Один код для сотрудника (routes/docCheckMd.js) и ключа выгрузки (PUT …/files/:id/md, routes/docReview.js).
+// «.md» к файлу заявки ДП/ДС или заявки на ДС — распознанный текст, не больше одного на файл (миграции 20270411_doc_check_file_md и
+// 20270425_request_file_md: ко всем файлам, кроме текстовых; только своя база нового портала). Один код для сотрудника (routes/docCheckMd.js) и ключа выгрузки (PUT …/files/:id/md, routes/docReview.js).
 //
 //   const md = createDocCheckMd({ db, isReadOnly, getS3, bucket, options })
 //   await md.list(who, requestId)                         // .md файлов заявки, видимых сотруднику
@@ -8,9 +8,10 @@
 //   await md.remove(who, sourceId)                        // { deleted }
 //   // всё бросает DocCheckMdError с kind; текст ответа выбирает маршрут
 //
-// Видимость. Сотрудник: PDF сначала читается из s3_documents под правилами по строкам в той же транзакции (права раздела и
+// Видимость. Сотрудник: файл сначала читается из s3_documents под правилами по строкам в той же транзакции (права раздела и
 // охват объектов), затем функция базы проверяет право правки. Ключ: источник отбирается тем же fileScopeSql, что и выгрузка,
-// — файл вне выгрузки (в том числе черновик обсуждения) не отличить от отсутствующего; действующий ключ проверяет функция.
+// — файл вне выгрузки (в том числе черновик обсуждения и любой файл заявки на ДС) не отличить от отсутствующего; действующий ключ
+// проверяет функция.
 //
 // Загрузка: байты проверяются (1 Б … 5 МиБ, UTF-8, без U+0000, не из одних пробелов) и сохраняются без изменений. Порядок:
 // транзакция doc_check_md_begin → PutObject вне транзакции → транзакция doc_check_md_save (право и источник снова). Тот же
@@ -24,8 +25,11 @@ import { fileScopeSql, isUuid } from './docReviewData.js'
 
 export const MD_MAX_BYTES = 5 * 1024 * 1024
 export const MD_CONTENT_TYPE = 'text/markdown; charset=utf-8'
-// Имя .md не хранится: всегда «<текущее имя PDF>.md» — переименовали PDF, пара осталась парой.
-export const mdName = (pdfName) => `${pdfName}.md`
+// Имя .md не хранится: всегда «<текущее имя файла>.md» — переименовали файл, пара осталась парой.
+export const mdName = (fileName) => `${fileName}.md`
+// Заявки, к файлам которых прикладывают .md: вид владельца → каталог в хранилище (тот же проверяет doc_check_md_begin).
+const REQUEST_DIRS = Object.freeze({ doc_check_request: 'doc-check-requests', dc_request: 'dc-requests' })
+const isRequestFile = (source) => Object.hasOwn(REQUEST_DIRS, source.owner_type)
 
 // Нет таблицы, схемы, колонки или функции — миграция 20270411 не применена.
 const SCHEMA_CODES = new Set(['42P01', '3F000', '42703', '42883'])
@@ -37,6 +41,8 @@ const SQL_KINDS = Object.freeze({
   MD403: 'forbidden',
   MD404: 'not_found',
   MD410: 'upload_expired',
+  // База не приняла вызов этой сборки (каталог заявок на ДС без 20270425) — «недоступно», а не внутренняя ошибка.
+  MD422: 'schema_missing',
 })
 const SQL_CONFLICTS = new Set(['not_pdf', 'not_request_file', 'request_deleted'])
 
@@ -90,7 +96,7 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
   async function visibleSource(tx, sourceId) {
     const row = (await tx.query(
       `select s.owner_type, s.owner_id, s.file_name from public.s3_documents s
-        where s.id = $1 and s.owner_type in ('doc_check_request', 'contract')`, [sourceId])).rows[0]
+        where s.id = $1 and s.owner_type in ('doc_check_request', 'dc_request', 'contract')`, [sourceId])).rows[0]
     if (!row) throw new DocCheckMdError('not_found')
     return row
   }
@@ -120,7 +126,7 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     if (!isUuid(requestId)) throw new TypeError('docCheckMd.list: requestId — UUID')
     return read(who, async (tx) => {
       const ids = (await tx.query(
-        `select s.id from public.s3_documents s where s.owner_type = 'doc_check_request' and s.owner_id = $1`, [requestId])).rows.map((r) => r.id)
+        `select s.id from public.s3_documents s where s.owner_type in ('doc_check_request', 'dc_request') and s.owner_id = $1`, [requestId])).rows.map((r) => r.id)
       return rows(tx, ids)
     })
   }
@@ -130,7 +136,7 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     const found = await read(who, async (tx) => {
       const source = await visibleSource(tx, sourceId)
       const [md] = await rows(tx, [sourceId])
-      if (!md || source.owner_type !== 'doc_check_request') throw new DocCheckMdError('not_found')
+      if (!md || !isRequestFile(source)) throw new DocCheckMdError('not_found')
       return { md, name: mdName(source.file_name) }
     })
     const s3 = storage()
@@ -172,7 +178,8 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     const begin = (repair) => write(who, async (tx) => {
       const found = await find(tx)
       barrier()
-      const s3Key = `doc-check-requests/${found.owner_id}/md/${source}/${id}.md`
+      // Файл записи реестра договоров — отказ базы (not_request_file), каталог для него значения не имеет.
+      const s3Key = `${REQUEST_DIRS[found.owner_type] || REQUEST_DIRS.doc_check_request}/${found.owner_id}/md/${source}/${id}.md`
       const out = (await tx.query('select osp_private.doc_check_md_begin($1, $2, $3, $4, $5, $6) as r',
         [source, s3Key, size, sha256, keyId, repair])).rows[0].r
       return { ...out, s3Key, pdfName: found.file_name }
@@ -211,7 +218,7 @@ export function createDocCheckMd({ db, isReadOnly = () => false, getS3 = null, b
     barrier()
     return write(who, async (tx) => {
       const found = await visibleSource(tx, sourceId)
-      if (found.owner_type !== 'doc_check_request') throw new DocCheckMdError('not_found')
+      if (!isRequestFile(found)) throw new DocCheckMdError('not_found')
       const out = (await tx.query('select osp_private.doc_check_md_delete($1) as r', [sourceId])).rows[0].r
       barrier()
       return out
