@@ -1585,12 +1585,15 @@ if (NUMBERING === 'legacy') {
         row.number_source = 'manual'
       }
     } else if (row.number_source === 'assign') {
+      // Порядок отказов — как в базе: вид, свой номер остаётся, номер уже изменили, нет кода, закрытый номер.
+      if (!kind) return refuse('23514', 'Выберите вид договора')
       if (own(old.contract_number)) { row.contract_number = old.contract_number; row.number_source = old.number_source; return null }
       // Прежний номер формы должен быть тем же, что в базе.
       if (String(row.contract_number ?? '').trim() !== String(old.contract_number ?? '').trim()) {
         return refuse('23514', 'Номер договора уже изменили — откройте договор заново')
       }
-      if (kind && !codeKey(object?.contract_code)) return refuse('23514', 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор')
+      if (!codeKey(object?.contract_code)) return refuse('23514', 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор')
+      if (locked && !admin && oldKey && !/^[^|]+\|20\d{2}\|[1-9]\d{0,5}$/.test(oldKey)) return refuse('42501', 'Номер этого договора меняет администратор')
       return issue()
     } else if ((number || '') !== (old.contract_number || '')) {
       if (locked && !admin) return refuse('42501', 'Номер этого договора меняет администратор')

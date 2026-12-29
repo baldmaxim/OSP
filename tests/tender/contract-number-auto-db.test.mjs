@@ -63,7 +63,7 @@ const O = {
   cap: '00000000-0000-4000-8000-0000000ca209', gap: '00000000-0000-4000-8000-0000000ca210',
   yo: '00000000-0000-4000-8000-0000000ca211', dup: '00000000-0000-4000-8000-0000000ca212',
   access: '00000000-0000-4000-8000-0000000ca213', seed: '00000000-0000-4000-8000-0000000ca214',
-  series: '00000000-0000-4000-8000-0000000ca215',
+  series: '00000000-0000-4000-8000-0000000ca215', limit: '00000000-0000-4000-8000-0000000ca216',
 }
 const CP = { a: '00000000-0000-4000-8000-0000000ca301', b: '00000000-0000-4000-8000-0000000ca302' }
 // Договоры, внесённые до миграции: без номера, два с одним номером, номер по схеме, записанный с «№» и пробелами (счётчик его не видел).
@@ -95,7 +95,8 @@ const PEOPLE = `
     ('${O.cap}', 'Тест: дальние номера', 'И', 'main_construction', 'ТПОТОЛ'), ('${O.gap}', 'Тест: полоса', 'К', 'main_construction', 'ТПОЛОС'),
     ('${O.yo}', 'Тест: ё', 'Л', 'main_construction', 'ТЁЛКА'), ('${O.dup}', 'Тест: дубли', 'М', 'main_construction', 'ТДУБЛ'),
     ('${O.access}', 'Тест: доступ', 'Н', 'main_construction', 'ТДОСТ'), ('${O.seed}', 'Тест: прежние номера', 'О', 'main_construction', 'ТЗАЛИВ'),
-    ('${O.series}', 'Тест: серии', 'П', 'main_construction', 'ТСЕРИЯ');
+    ('${O.series}', 'Тест: серии', 'П', 'main_construction', 'ТСЕРИЯ'),
+    ('${O.limit}', 'Тест: предел соседей', 'Р', 'main_construction', 'ТПРЕДЕЛ');
   insert into public.counterparties (id, name) values ('${CP.a}', 'ООО Тест Альфа'), ('${CP.b}', 'ООО Тест Бета');
   insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id) values
     ('${U.contractor}', 'contractor', true, false, 'Подрядный П. П.', 'num-c@example.invalid', '${CP.a}');`
@@ -885,6 +886,28 @@ for (const stand of [
       // Не завершён, с видом (так пишет нынешняя форма) или администратором с видом — номер по схеме, как раньше.
       assert.equal(as(U.editor, insert({ object_id: O.imp }, triple)), `${no('ТИМП', was + 51)} scheme podryad`)
       assert.equal(as(U.editor, old(null, { contract_kind: 'podryad' })), `${no('ТИМП', was + 52)} scheme podryad`)
+    })
+
+    // Заявку с номером документа подаёт и тот, кто реестр не правит: двумя заявками он не должен увести счётчик серии.
+    const filed = (n, mark) => request(U.author, { object: O.limit, type: 'check_contract', number: no('ТПРЕДЕЛ', n, mark) })
+    const issued = (contract_kind) => as(U.editor, insert({ object_id: O.limit, contract_kind }))
+
+    for (const [kind, mark, series, pair] of [['podryad', 'ДП', 'ТПРЕДЕЛ', [999998, 999999]], ['sale', 'ДР', 'ТПРЕДЕЛ/ДР', [202601, 202602]]]) {
+      it(`номера больше 9999 соседями не подтверждаются: заявки ${pair.join(' и ')} счётчик не уводят, выдача работает`, () => {
+        assert.equal(issued(kind), no('ТПРЕДЕЛ', 1, mark))
+        for (const n of pair) assert.equal(docOf(filed(n, mark)), `${no('ТПРЕДЕЛ', n, mark)} request`)
+        assert.equal(counter(series), 1)
+        assert.equal(issued(kind), no('ТПРЕДЕЛ', 2, mark))
+      })
+    }
+
+    it('предел соседей — 9999: пара под ним счётчик поднимает, номер 10000 соседом не считается', () => {
+      filed(10000, 'ДУ')
+      filed(9999, 'ДУ')
+      assert.equal(counter('ТПРЕДЕЛ/ДУ'), 0)
+      filed(9998, 'ДУ')
+      assert.equal(counter('ТПРЕДЕЛ/ДУ'), 9999)
+      assert.equal(issued('service'), no('ТПРЕДЕЛ', 10001, 'ДУ'), '10000 занят — пропущен')
     })
 
     it('в большой серии соседи ищутся по ключам, а не перебором договоров', () => {

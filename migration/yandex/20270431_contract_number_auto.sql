@@ -126,7 +126,9 @@ COMMENT ON COLUMN public.contract_number_counters.code_key IS
 -- той же серии (и удалённого) есть номер не дальше чем на 100 от него в любую сторону: это серия, начатая не с 001 (импорт ДП-26-120…135),
 -- а не опечатка, и счётчик идёт к большему из двух — иначе выдача раздала бы номера 001–119, которые могут быть на бумаге. Номер, бывший
 -- за пределом и попавший в него после подъёма, поднимает счётчик тоже: итог не зависит от порядка строк. Одиночный дальний номер выдача
--- пропустит, когда дойдёт до него. Соседи ищутся по точным ключам (contracts_number_key_idx), а не перебором серии; выданный номер
+-- пропустит, когда дойдёт до него. Соседи подтверждают только номера до 9999: иначе две заявки «…-999998» и «…-999999» (или «202601» и
+-- «202602» — год и месяц) увели бы счётчик на сотни тысяч, а после 999999 выдача серии отказывает. Номер больше 9999 соседей не ищет и сам
+-- соседом не считается; поднять им счётчик можно только обычным путём — не дальше чем на 100. Соседи ищутся по точным ключам (contracts_number_key_idx), а не перебором серии; выданный номер
 -- (равный счётчику) соседей не ищет. p_contract — сам записываемый договор. Строка счётчика блокируется в любом случае.
 CREATE OR REPLACE FUNCTION public.contract_number_counter_raise(p_key text, p_year integer, p_number integer, p_contract uuid)
   RETURNS void
@@ -142,11 +144,12 @@ BEGIN
   SELECT c.last_number INTO v_last FROM public.contract_number_counters c WHERE c.code_key = p_key AND c.year = p_year FOR UPDATE;
   v_last := coalesce(v_last, 0);
   v_far := p_number > v_last + 100;
-  -- Дальний номер: соседи по обе стороны. Близкий: номера, что были за пределом, а теперь в пределах 100 от него.
+  IF v_far AND p_number > 9999 THEN RETURN; END IF;
+  -- Дальний номер: соседи по обе стороны. Близкий: номера, что были за пределом, а теперь в пределах 100 от него. Соседи — до 9999.
   SELECT max(split_part(k.number_key, '|', 3)::integer) INTO v_near
   FROM public.contracts k
   WHERE k.number_key = ANY (ARRAY(SELECT p_key || '|' || p_year || '|' || g
-                                  FROM generate_series(CASE WHEN v_far THEN p_number - 100 ELSE v_last + 101 END, p_number + 100) g))
+                                  FROM generate_series(CASE WHEN v_far THEN p_number - 100 ELSE v_last + 101 END, least(p_number + 100, 9999)) g))
     AND k.record_type = 'dp' AND k.id <> p_contract;
   IF v_far AND v_near IS NULL THEN RETURN; END IF;
   INSERT INTO public.contract_number_counters AS c (code_key, year, last_number)
