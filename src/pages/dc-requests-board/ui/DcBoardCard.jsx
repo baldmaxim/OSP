@@ -1,13 +1,12 @@
 import { memo } from 'react'
 import DiscussionCounter from '../../../components/discussion/DiscussionCounter'
 import PaperclipIcon from '../../../components/icons/PaperclipIcon'
-import { IconCalendar, IconMore } from '../../../components/icons/ActionIcons'
-import { avatarTone, createdShort, dueShort, fmtDocDate, initials } from '../../../utils/docCheckHelpers'
+import { IconMore } from '../../../components/icons/ActionIcons'
+import { avatarTone, createdShort, fmtDocDate, initials } from '../../../utils/docCheckHelpers'
 import { amountDelta } from '../../../utils/dcRequestAmounts'
 import { formatAmount } from '../../../utils/money'
-import { BOARD_SETS, columnOf, dueStateOf } from '../model/board'
+import { BOARD_SETS, columnOf } from '../model/board'
 
-const DUE_TITLE = { overdue: 'Срок прошёл', today: 'Срок — сегодня', soon: 'Срок скоро', upcoming: 'Срок согласования', closed: 'Срок (заявка завершена)' }
 // Копейки — только если они есть: на карточке важен порядок суммы.
 const rub = v => formatAmount(Number(v)).replace(/,00$/, '')
 const has = v => v != null && v !== ''
@@ -30,14 +29,13 @@ function Sum({ req }) {
 }
 
 // Свойства карточки — простые значения и устойчивые функции: memo не перерисовывает неизменившиеся.
-// Карточка заявки: контрагент и № ДС с описанием, номер, объект, дата, срок, файлы, сообщения обсуждения, ответственный; под ними сумма и статусы (tracks —
+// Карточка заявки: контрагент и № ДС с описанием, номер, объект, дата, файлы, сообщения обсуждения, ответственный; под ними сумма и статусы (tracks —
 // наборы, что есть в базе), кроме того, по которому сейчас стоят колонки. Остальное — в окне заявки по щелчку.
 function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, messages, unread, canMove, tracks, onOpen, onMenu }) {
-  const due = dueStateOf(req)
   const created = createdShort(req.created_at)
   const done = setKey === 'stage' && req.status === 'completed'
   const otherSets = tracks.filter(key => key !== setKey)
-  const classes = ['dc-card', 'dcb-card', canMove && 'is-movable', done && 'is-done', due === 'overdue' && 'is-overdue'].filter(Boolean).join(' ')
+  const classes = ['dc-card', 'dcb-card', canMove && 'is-movable', done && 'is-done'].filter(Boolean).join(' ')
   return (
     <article className={classes} data-id={req.id} data-movable={canMove ? 'true' : undefined} onClick={() => onOpen(req.id)}>
       <div className="dc-card-main">
@@ -57,11 +55,6 @@ function DcBoardCard({ req, setKey, title, respKey, respName, filesCount, messag
             <span className="dc-chip dc-chip--object" title={req.objects?.name || 'Объект не указан'}>{req.objects?.name || 'Без объекта'}</span>
             {created && <span className="dc-chip dc-chip--created" title={`Создана: ${fmtDocDate(req.created_at)}`}>{created}</span>}
           </span>
-          {req.expected_approval_date && (
-            <span className={`dc-chip dc-due is-${due}`} title={`${DUE_TITLE[due] || 'Срок'}: ${fmtDocDate(req.expected_approval_date)}`}>
-              <IconCalendar size={11} />{dueShort(req.expected_approval_date)}
-            </span>
-          )}
           {filesCount > 0 && <span className="dc-count" title="Файлы заявки"><PaperclipIcon size={12} />{filesCount}</span>}
           <DiscussionCounter messages={messages} unread={unread} />
         </div>

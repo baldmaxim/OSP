@@ -172,6 +172,21 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     })
   })
 
+  it('окно исчезло без «Закрыть» (ушли в реестр): следующий щелчок по карточке открывает «Общую»', async () => {
+    await run(TALK, {}, async ({ page }) => {
+      await openHistoryFromMenu(page, 'd2')
+      // Переключатель вида под окном — щелчок по нему из кода.
+      const view = name => page.locator('.dc-view-switch[aria-label="Вид"] button', { hasText: name }).evaluate(el => el.click())
+      await view('Реестр')
+      await page.locator('.dcr-table td.ui-rownum').first().waitFor()
+      await view('Доска')
+      await card(page, 'd2').waitFor()
+      assert.equal(await win(page).count(), 0)
+      await open(page, 'd2')
+      assert.equal(await selected(page), 'Общая')
+    })
+  })
+
   it('сообщение коллеги, пришедшее на другой вкладке, прочитано только после возвращения и видно в конце переписки', async () => {
     await run(`${TALK}&dcTalkMany=20`, { clock: true, height: 700 }, async ({ page }) => {
       const modal = await open(page, 'd1')

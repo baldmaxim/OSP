@@ -27,6 +27,9 @@ import { formatDateTimeRu } from '../../utils/taskHelpers'
 // Непрочитанные (11.11.2026, utils/discussion.js): сообщения коллег позже unreadAfter — цветом и с пометкой «новое», перед
 // первым — черта «Новые сообщения»; окно открывается на ней, если новых больше, чем видно.
 //
+// Сообщение с отметкой is_note (только «Заявки на ДС») повторяет примечание заявки: подпись «Примечание», новым не бывает; текст —
+// целиком, с переносами строк.
+//
 // Файлы в сообщении (12.11.2026, решение пользователя; миграция 20270216, chatFiles): скрепка у поля ввода, файл можно бросить
 // в любое место переписки или вставить из буфера. Выбранные файлы ждут у поля ввода (убрать — «×»), уходят вместе с сообщением:
 // сначала загружаются (черновик вложения), затем сообщение, в котором база записывает снимок каждого файла — имя, размер,
@@ -150,9 +153,11 @@ const TalkMessages = memo(function TalkMessages({ comments, currentUserId, unrea
             <span>{unreadIds.size === 1 ? 'Новое сообщение' : `Новые сообщения: ${unreadIds.size}`}</span>
           </div>
         )}
-        <div className={`dc-talk-msg${mine ? ' is-mine' : ''}${unread ? ' is-unread' : ''}`}>
+        <div className={`dc-talk-msg${mine ? ' is-mine' : ''}${unread ? ' is-unread' : ''}${c.is_note ? ' is-note' : ''}`}>
           <div className="dc-talk-head">
-            <b>{c.author_name || 'Сотрудник'}</b>
+            {/* Перенесённое примечание без известного автора — только подпись и дата. */}
+            {(!c.is_note || c.author_name) && <b>{c.author_name || 'Сотрудник'}</b>}
+            {c.is_note && <span className="dc-talk-note">Примечание</span>}
             {unread && <span className="dc-talk-new">новое</span>}
             <span className="dc-talk-time">{formatDateTimeRu(c.created_at)}</span>
           </div>

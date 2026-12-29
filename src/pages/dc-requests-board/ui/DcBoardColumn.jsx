@@ -1,11 +1,11 @@
 import { Fragment, memo } from 'react'
 import DcBoardCard from './DcBoardCard'
-import { IconCalendar, IconSortManual, IconSortNewest, IconSortOldest } from '../../../components/icons/ActionIcons'
+import { IconSortManual, IconSortNewest, IconSortOldest } from '../../../components/icons/ActionIcons'
 import { CLOSED_PAGE, COLUMN_SORTS, nextSort } from '../model/board'
 
 // «Встанет последней»: id карточки таким быть не может.
 export const SLOT_AT_END = 'end'
-const SORT_ICON = { manual: IconSortManual, newest: IconSortNewest, oldest: IconSortOldest, due: IconCalendar }
+const SORT_ICON = { manual: IconSortManual, newest: IconSortNewest, oldest: IconSortOldest }
 
 function SortButton({ column, sort, canPlace, onSort }) {
   const Icon = SORT_ICON[sort]

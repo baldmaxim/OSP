@@ -49,7 +49,7 @@
 
 /* ── Основа ─────────────────────────────────────────────────────────────── */
 .ui-work.ui-work,
-body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .dcr-deadline-popover) {
+body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal) {
   font-family: var(--ui-font);
   font-size: var(--ui-text);
   line-height: var(--ui-text-lh);
@@ -57,12 +57,12 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
 }
 /* Поля и кнопки по умолчанию не наследуют шрифт (select рисовался Arial). */
 .ui-work.ui-work :is(button, input, select, textarea),
-body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .dcr-deadline-popover) :is(button, input, select, textarea) {
+body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal) :is(button, input, select, textarea) {
   font-family: inherit;
 }
 /* Видимый фокус с клавиатуры на всём интерактивном. */
 .ui-work.ui-work :is(a, button, select, input, textarea, [tabindex]):focus-visible,
-body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .dcr-deadline-popover) :is(a, button, select, input, textarea):focus-visible {
+body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal) :is(a, button, select, input, textarea):focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 2px;
 }
@@ -535,8 +535,8 @@ body.ui-work-portal :is(.fdrop-panel, .drc-pop, .status-dropdown-menu-portal, .d
    жирнее и не курсивнее заполненных данных). --text-tertiary для текста не
    берём: на подсвеченной строке (просрочка) он опускается ниже 4,5:1.
    Предупреждения — свои классы. */
-.ui-work.ui-work :is(.responsible-empty, .mat-muted, .muted-dash, .dcr-meta-deadline-empty, .ui-empty),
-.ui-work.ui-work :is(.data-table, .dcr-table) :is(.responsible-empty, .mat-muted, .muted-dash, .dcr-meta-deadline-empty, .ui-empty) {
+.ui-work.ui-work :is(.responsible-empty, .mat-muted, .muted-dash, .ui-empty),
+.ui-work.ui-work :is(.data-table, .dcr-table) :is(.responsible-empty, .mat-muted, .muted-dash, .ui-empty) {
   color: var(--text-secondary);
   font-style: normal;
   font-weight: var(--ui-regular);
@@ -624,13 +624,13 @@ body.ui-work-portal .drc-field > span {
   letter-spacing: normal;
   color: var(--text-secondary);
 }
-body.ui-work-portal :is(.drc-field input, .dcr-deadline-popover input) { font-size: var(--ui-text); font-variant-numeric: tabular-nums; }
-body.ui-work-portal :is(.drc-done, .drc-link, .dcr-deadline-btn) { font-size: var(--ui-hint); font-weight: var(--ui-medium); }
+body.ui-work-portal .drc-field input { font-size: var(--ui-text); font-variant-numeric: tabular-nums; }
+body.ui-work-portal :is(.drc-done, .drc-link) { font-size: var(--ui-hint); font-weight: var(--ui-medium); }
 
 /* ── Контраст: мелкие подписи и стрелки ─────────────────────────────────────
    Вторичные подписи и кнопки «Указать …» — --text-secondary; стрелки
    выпадающих списков — без полупрозрачности (иначе ниже 3:1). */
-.ui-work.ui-work :is(.fpath-add, .kp-counter-empty, .dcr-folder-path-add, .dcr-docs-summary, .dcr-meta-line, .dcr-meta-deadline) { color: var(--text-secondary); }
+.ui-work.ui-work :is(.fpath-add, .kp-counter-empty, .dcr-folder-path-add, .dcr-docs-summary, .dcr-meta-line) { color: var(--text-secondary); }
 .ui-work.ui-work :is(.tab-chevron, .tender-tab-chevron, .status-dropdown-chevron, .dcr-status-chev, .dcr-wrap-select-chev, .dcr-docs-chev) { opacity: 1; }
 .ui-work.ui-work .drc-hint.is-overdue { color: #b91c1c; }
 [data-theme='dark'] .ui-work.ui-work .drc-hint.is-overdue { color: #fca5a5; }

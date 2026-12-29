@@ -1474,12 +1474,12 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     })
   })
 
-  it('порядок колонки по дате и по сроку: бросок в неё меняет только статус, внутри — ничего; выбор переживает F5', async () => {
+  it('порядок колонки по дате: бросок в неё меняет только статус, внутри — ничего; выбор переживает F5', async () => {
     await run(`${FULL}&dcMany=3`, {}, async ({ page }) => {
       const sortButton = value => column(page, value).locator('.dc-sort-btn')
       for (let i = 0; i < 2; i += 1) await sortButton('in_work').click()
-      for (let i = 0; i < 3; i += 1) await sortButton('check_result').click()
-      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'due'])
+      await sortButton('check_result').click()
+      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'newest'])
       assert.deepEqual(await ids(page, 'in_work'), ['m1', 'm2', 'm3', 'd3'])
       await drag(page, 'm3', card(page, 'm1'))
       await settle(page)
@@ -1487,12 +1487,24 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       await drag(page, 'm1', card(page, 'd2'))
       await settle(page)
       assert.deepEqual((await writes(page)).map(w => Object.keys(w.patch).sort()), [['status', 'updated_at']])
-      // У d2 есть срок, у m1 нет: «ближайший срок сверху».
+      // d2 создана позже m1: «новые сверху».
       assert.deepEqual(await ids(page, 'check_result'), ['d2', 'm1'])
       await page.reload()
       await card(page, 'd3').waitFor()
-      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'due'])
+      assert.deepEqual([await sortButton('in_work').getAttribute('data-sort'), await sortButton('check_result').getAttribute('data-sort')], ['oldest', 'newest'])
       assert.deepEqual(await ids(page, 'in_work'), ['m1', 'm2', 'm3', 'd3'])
+    })
+  })
+
+  it('прежние записи о сроке: «по сроку» — свой порядок, фильтр по сроку карточек не прячет; срока на доске нет', async () => {
+    const init = `localStorage.setItem('dcRequests:boardSorts', JSON.stringify({ 'stage:in_work': 'due' }))
+      sessionStorage.setItem('dcRequests:view:v1', JSON.stringify({ tab: 'all', deadlines: ['overdue'] }))`
+    await run(FULL, { init }, async ({ page }) => {
+      assert.equal(await column(page, 'in_work').locator('.dc-sort-btn').getAttribute('data-sort'), 'manual')
+      for (const id of ['d1', 'd2', 'd3', 'd4', 'd5']) await card(page, id).waitFor()
+      // У d2 срок прошёл (стенд): карточка об этом не говорит, и фильтра в шапке нет.
+      assert.equal(await page.locator('.dc-card.is-overdue, .dc-due').count(), 0)
+      assert.doesNotMatch(await page.locator('.doc-check-page.is-board').innerText(), /Любой срок|Ближайший срок|Просроч/)
     })
   })
 

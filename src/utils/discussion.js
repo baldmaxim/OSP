@@ -1,6 +1,7 @@
 // Обсуждение заявки: правила без React и без базы — общие для досок «Заявки на проверку ДП/ДС» и «Заявки на ДС». Компоненты —
 // components/discussion, запросы — services/discussion.js. Имена колонок сообщения у обоих разделов одни: request_id, author_user_id,
-// author_name, body, created_at, attachments.
+// author_name, body, created_at, attachments. Только у «Заявок на ДС» — is_note (миграция 20270427): сообщение повторяет примечание
+// заявки. Оно считается в общем числе, но не бывает ни новым, ни своим и на границу «прочитано» не влияет.
 
 // Пределы — как ограничения в базе.
 export const MAX_COMMENT_LENGTH = 4000
@@ -43,6 +44,7 @@ export function cardCountsById(comments, myId = null) {
       map.set(c.request_id, cur)
     }
     cur.commentsCount += 1
+    if (c.is_note) continue
     const at = Date.parse(c.created_at) || 0
     if (myId && c.author_user_id === myId) cur.lastMineAt = Math.max(cur.lastMineAt, at)
     else cur.otherAts.push(at)
@@ -104,6 +106,7 @@ export function talkTimes(comments, userId) {
   let lastMine = 0
   let lastOther = 0
   for (const c of comments || []) {
+    if (c.is_note) continue
     const at = toMs(c.created_at)
     if (userId && c.author_user_id === userId) lastMine = Math.max(lastMine, at)
     else lastOther = Math.max(lastOther, at)
@@ -113,6 +116,7 @@ export function talkTimes(comments, userId) {
 
 // Сообщение подсвечивается в окне: чужое и позже границы.
 export function isUnreadMessage(comment, userId, after) {
+  if (comment.is_note) return false
   if (userId && comment.author_user_id === userId) return false
   return toMs(comment.created_at) > after
 }

@@ -28,10 +28,17 @@ describe('Вид реестра заявок на ДС в хранилище в�
     const view = {
       tab: 'in_work', search: 'ДС-12', statuses: [], objects: ['obj-1'], counterparties: ['cp-1', 'cp-2'],
       responsibles: ['c-1'], divisions: ['monolith', 'none'], subResps: ['user-7', '__none__'], subChecks: ['submitted', 'not_checked'],
-      expanded: ['d2'], notesOpen: ['d1'], deadlines: ['overdue'],
+      expanded: ['d2'],
     }
     writeDcView(view, storage)
     assert.deepEqual(readDcView(storage, TABS), view)
+  })
+
+  it('прежняя запись с фильтром по сроку и раскрытыми примечаниями: эти ключи не читаются и ничего не прячут', () => {
+    const old = memoryStorage({ [DC_VIEW_KEY]: JSON.stringify({ tab: 'all', search: '', deadlines: ['overdue'], notesOpen: ['d1'] }) })
+    const view = readDcView(old, TABS)
+    assert.equal(view.tab, 'all')
+    assert.ok(!('deadlines' in view) && !('notesOpen' in view), Object.keys(view).join(', '))
   })
 
   it('вид, записанный до фильтра по статусу ОКС (24.11.2026), читается: фильтра нет — пустой список', () => {

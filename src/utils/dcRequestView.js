@@ -5,13 +5,13 @@ export const DC_VIEW_KEY = 'dcRequests:view:v1'
 export const DC_SCROLL_KEY = 'dcRequests:scroll:v1'
 
 // subResps — фильтр «Ответственный за статус ОКС» (id сотрудников, NO_SUBMISSION_RESP — не назначен); subChecks — фильтр по
-// самому статусу ОКС (значения submission_check; в записи вида до 24.11.2026 его нет — пустой).
-// notesOpen — заявки с раскрытым примечанием.
-const LISTS = ['statuses', 'objects', 'counterparties', 'responsibles', 'divisions', 'subResps', 'subChecks', 'expanded', 'notesOpen', 'deadlines']
+// самому статусу ОКС (значения submission_check; в записи вида до 24.11.2026 его нет — пустой). Читаются только перечисленные
+// ключи: снятые фильтры прежней записи (срок, раскрытые примечания) ничего не прячут.
+const LISTS = ['statuses', 'objects', 'counterparties', 'responsibles', 'divisions', 'subResps', 'subChecks', 'expanded']
 
 export const EMPTY_DC_VIEW = Object.freeze({
   tab: 'all', search: '', statuses: [], objects: [], counterparties: [], responsibles: [], divisions: [], subResps: [],
-  subChecks: [], expanded: [], notesOpen: [], deadlines: [],
+  subChecks: [], expanded: [],
 })
 
 export function sessionStore() {
