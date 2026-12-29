@@ -517,7 +517,8 @@ export const supabase = {
   },
   auth: {
     getUser: async () => ({ data: { user: { id: 'user-1' } } }),
-    getSession: async () => ({ data: { session: null } }),
+    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его.
+    getSession: async () => ({ data: { session: window.__testRole?.user ? { user: window.__testRole.user } : null } }),
     onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
   },
   // Онлайн-обновления: подписки запоминаются, событие «с сервера» подаёт тест —

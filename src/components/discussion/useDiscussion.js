@@ -40,7 +40,10 @@ export default function useDiscussion({ requestId, currentUserId, load, enabled,
   const change = useCallback((update) => { loadSeq.current += 1; setComments(update) }, [])
 
   // Отправка ушла. Начатая в этом окне — дописываем; начатая в прежнем (ушли и вернулись) — перечитываем: change тут отбросил
-  // бы идущее первое чтение, и переписка осталась бы на «Загрузка…». Подписка — раньше первого чтения.
+  // бы идущее первое чтение, и переписка осталась бы на «Загрузка…». Подписка — раньше первого чтения. Пока переписка не прочитана,
+  // не дописываем: по числу сообщений окно запоминает, докуда переписку видели.
+  const stateRef = useRef(state)
+  stateRef.current = state
   const filesSent = useRef(onFilesSent)
   filesSent.current = onFilesSent
   useEffect(() => {
@@ -50,7 +53,7 @@ export default function useDiscussion({ requestId, currentUserId, load, enabled,
         change(prev => withMessage(prev, row))
         return
       }
-      setComments(prev => withMessage(prev, row))
+      if (stateRef.current === 'ready') setComments(prev => withMessage(prev, row))
       read()
       if (files) filesSent.current?.()
     })

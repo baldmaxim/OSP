@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
+import { auth } from '../../api'
 import { MAX_COMMENT_LENGTH } from '../../utils/discussion'
 
 // Черновики сообщений обсуждения — в памяти вкладки, по пользователю и заявке: окно заявки закрыли, ушли по ссылке, открыли
@@ -9,6 +10,7 @@ const EMPTY = Object.freeze({ text: '', pending: Object.freeze([]), outgoing: nu
 const drafts = new Map() // ключ → { text, pending: [{ key, file }], outgoing: { text, pending, progress } | null }
 const watchers = new Map() // ключ → кто перерисовывается при смене черновика
 const sentWatchers = new Map() // ключ → открытые окна заявки: им сообщить об отправленном
+const ANY = '*' // в sentWatchers — доски: им сообщать об отправленном по любой заявке
 let fileSeq = 0
 
 function watch(map, key, fn) {
@@ -47,9 +49,16 @@ export function confirmDropDraft(key) {
 
 // fn({ row, origin, files }) — сообщение заявки ушло; origin — окно, начавшее отправку, files — сколько в нём файлов.
 export const onDraftSent = (key, fn) => watch(sentWatchers, key, fn)
+// fn({ service, userId, files, open }) — ушло сообщение какой-то заявки; open — её окно сейчас открыто.
+export const onAnyDraftSent = (fn) => watch(sentWatchers, ANY, fn)
 
-// Отправить черновик: сначала файлы, потом сообщение. Пока идёт отправка, вторая не начинается.
-export async function sendDraft(key, { service, requestId, origin, onFilesSent }) {
+// Вошедший — всё ещё автор черновика? Выход собственным входом страницу не перезагружает, а автора сообщения и файла база берёт
+// из сессии. Проверить не удалось — считаем, что нет.
+const stillSignedIn = (userId) => auth.getSession().then(({ data }) => !!userId && data?.session?.user?.id === userId, () => false)
+
+// Отправить черновик: сначала файлы, потом сообщение. Пока идёт отправка, вторая не начинается. userId — чей черновик: перед каждой
+// загрузкой и перед сообщением сверяется с вошедшим, при расхождении всё возвращается в черновик.
+export async function sendDraft(key, { service, requestId, userId, origin, onFilesSent }) {
   const { text, pending, outgoing } = readDraft(key)
   const body = text.trim()
   if (outgoing || (!body && !pending.length) || body.length > MAX_COMMENT_LENGTH) return
@@ -57,9 +66,11 @@ export async function sendDraft(key, { service, requestId, origin, onFilesSent }
   write(key, { text: '', pending: [], outgoing: { text, pending, progress: '' } })
   const uploaded = []
   let row
+  const checkUser = async () => { if (!await stillSignedIn(userId)) throw new Error('не удалось проверить, кто вошёл') }
   try {
     for (const [i, p] of pending.entries()) {
       step(pending.length > 1 ? `Загрузка файлов: ${i + 1} из ${pending.length}…` : 'Загрузка файла…')
+      await checkUser()
       try {
         uploaded.push(await service.upload(requestId, p.file))
       } catch (err) {
@@ -67,16 +78,20 @@ export async function sendDraft(key, { service, requestId, origin, onFilesSent }
       }
     }
     if (uploaded.length) step('Отправка…')
+    await checkUser()
     row = await service.send(requestId, body, uploaded.map(d => d.id))
   } catch (err) {
     // Сообщение не ушло: черновики вложений — убрать (их автор может), текст и файлы — обратно в поле, перед набранным позже.
     for (const doc of uploaded) service.removeDraft(doc).catch(() => {})
     const later = readDraft(key)
     write(key, { text: [text, later.text].filter(part => part.trim()).join('\n'), pending: [...pending, ...later.pending], outgoing: null })
-    alert('Не удалось отправить сообщение: ' + (err.message || err))
+    // Вошёл другой или никто — молча: сообщение об ошибке показало бы ему имя чужого файла.
+    if (await stillSignedIn(userId)) alert('Не удалось отправить сообщение: ' + (err.message || err))
     return
   }
   write(key, { outgoing: null })
+  const open = sentWatchers.has(key)
   emit(sentWatchers, key, { row, origin, files: uploaded.length })
+  emit(sentWatchers, ANY, { service, userId, files: uploaded.length, open })
   if (uploaded.length) onFilesSent?.()
 }

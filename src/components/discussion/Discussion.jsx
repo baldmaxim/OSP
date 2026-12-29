@@ -51,6 +51,8 @@ import { formatDateTimeRu } from '../../utils/taskHelpers'
 
 // Как у загрузки osp-api (предел файла — 100 МБ): больше сервер не примет, лучше сказать сразу.
 const MAX_FILE_BYTES = 100 * 1024 * 1024
+// Пока сообщение уходит, файлы не берём: они достались бы уже следующему.
+const WAIT_FOR_SEND = 'Файлы можно добавить после отправки сообщения.'
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
 const isPicture = (file) => previewKind(file?.mime_type ?? file?.type, file?.file_name ?? file?.name) === 'image'
@@ -237,7 +239,8 @@ export default function Discussion({
     let files = Array.from(list || [])
     // Черновик читается сейчас, а не из отрисовки: кнопка скриншота добавляет после ожидания буфера.
     const now = readDraft(key)
-    if (!files.length || !canAttach || now.outgoing) return
+    if (!files.length || !canAttach) return
+    if (now.outgoing) { alert(WAIT_FOR_SEND); return }
     if (pasted) files = namePasted(files, now.pending.map(p => p.file.name))
     const problems = []
     const accepted = []
@@ -278,6 +281,8 @@ export default function Discussion({
 
   // Кнопка «скриншот»: картинка из буфера обмена (браузер спрашивает разрешение один раз). Не дал или картинки нет — подсказка.
   const pasteShot = async () => {
+    // Буфер не читаем: браузер спросил бы разрешение напрасно.
+    if (sending) { alert(WAIT_FOR_SEND); return }
     let files = []
     try {
       if (!navigator.clipboard?.read) throw new Error('нет доступа к буферу')
@@ -297,7 +302,7 @@ export default function Discussion({
   }
 
   // onCommentsChange — он же метка этого окна: своё сообщение дописывает оно, другие перечитывают (useDiscussion).
-  const send = () => sendDraft(key, { service, requestId, origin: onCommentsChange, onFilesSent })
+  const send = () => sendDraft(key, { service, requestId, userId: currentUserId, origin: onCommentsChange, onFilesSent })
 
   // Файл можно бросить в любое место панели; брошенный мимо — не уводит страницу (окно заявки ловит и его).
   const dropProps = canAttach ? {
@@ -306,10 +311,13 @@ export default function Discussion({
     onDrop: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); setOver(false); addFiles(e.dataTransfer.files) },
   } : {}
 
+  // Подсказка «отпустите» — только когда брошенное прикрепится. Бросить во время отправки можно: браузер файл не откроет, скажем причину.
+  const dropHint = over && !sending
+
   const fileCount = useMemo(() => comments.reduce((n, c) => n + (c.attachments?.length || 0), 0), [comments])
 
   return (
-    <section className={`dc-talk${over ? ' is-over' : ''}`} aria-label="Обсуждение" {...dropProps}>
+    <section className={`dc-talk${dropHint ? ' is-over' : ''}`} aria-label="Обсуждение" {...dropProps}>
       <h4 className="dc-talk-title">
         Обсуждение
         {ready && comments.length > 0 && <span className="dc-tab-count">{comments.length}</span>}
@@ -370,7 +378,7 @@ export default function Discussion({
                   className="dc-talk-attach dc-talk-shot-btn"
                   aria-label="Вставить скриншот"
                   title="Вставить скриншот из буфера обмена (Win+Shift+S — снимок экрана). Или Ctrl+V в поле сообщения"
-                  disabled={sending || pending.length >= MAX_CHAT_FILES}
+                  disabled={pending.length >= MAX_CHAT_FILES}
                   onClick={pasteShot}
                 ><IconImage size={16} /></button>
                 <input
@@ -408,7 +416,7 @@ export default function Discussion({
           )}
         </div>
       )}
-      {over && (
+      {dropHint && (
         <div className="dc-talk-drop" aria-hidden="true">
           <PaperclipIcon size={22} />
           <span>Отпустите — файлы прикрепятся к сообщению</span>

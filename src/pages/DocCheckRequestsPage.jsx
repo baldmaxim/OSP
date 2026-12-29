@@ -250,6 +250,7 @@ export default function DocCheckRequestsPage() {
     cardCounts, readCounts, onCounts: handleCardCounts, reads: talkReads, loadReads: loadTalkFromDb, onSeen: handleTalkSeen,
   } = useDiscussionBoard({
     service: docCheckTalk, myId, source: !schemaKnown ? null : hasChatFields ? 'db' : 'browser', local: BROWSER_READS,
+    onFilesSent: fetchDocCounts,
   })
   const fetchCardCounts = useCallback(async () => {
     try {

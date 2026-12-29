@@ -746,8 +746,10 @@ function DcRequestsPage() {
   const [savedSet, setSavedSet] = useState(() => readStored(KEYS.set, 'stage'))
   const [hideDone, setHideDone] = useState(() => readStored(KEYS.hide, false) === true)
   const [detailId, setDetailId] = useState(null)
+  // Ушли файлы сообщения обсуждения: они и в документах заявки, и в «Истории».
+  const rereadTalkFiles = () => { fetchAllDocs(); setHistoryRev(n => n + 1) }
   // Обсуждение заявок — на доске и в её окне; в реестре окна заявки нет.
-  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId })
+  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId, onFilesSent: rereadTalkFiles })
   const chooseView = (next) => { setView(next); setBoardDeleted(false); setDetailId(null); writeStored(KEYS.view, next) }
   const chooseSet = (key) => { setSavedSet(key); writeStored(KEYS.set, key) }
   const toggleHideDone = () => { setHideDone(!hideDone); writeStored(KEYS.hide, !hideDone) }
@@ -3365,7 +3367,7 @@ function DcRequestsPage() {
         history={<DcHistory requestId={req.id} revision={historyRev} />}
         talk={talk.ready ? {
           currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
-          onOpenFile: setPreviewDoc, onFilesSent: () => { fetchAllDocs(); setHistoryRev(n => n + 1) },
+          onOpenFile: setPreviewDoc, onFilesSent: rereadTalkFiles,
         } : null}
         left={({ chatFiles, talkReady }) => (
           <>

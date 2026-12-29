@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NO_CARD_COUNTS, normalizeTalkReads, readMarkOf, sameCardCounts, withSeen } from '../../utils/discussion'
+import { onAnyDraftSent } from './draftStore'
 
 // Обсуждение на доске заявок: число сообщений на карточках и «прочитано» вошедшего.
 //   service — services/discussion.js; myId — вошедший;
 //   source — откуда отметки «прочитано»: 'db' — база (своя у сотрудника, одна на всех его устройствах); 'browser' — браузер, через local;
 //   null — ещё не известно: непрочитанных нет;
-//   local — отметки браузера, только у ДП/ДС (utils/docCheckTalkRead.js): { peek, drop, load, mark, key }. При 'db' прежние переносятся в базу.
-export default function useDiscussionBoard({ service, myId, source, local = null }) {
+//   local — отметки браузера, только у ДП/ДС (utils/docCheckTalkRead.js): { peek, drop, load, mark, key }. При 'db' прежние переносятся в базу;
+//   onFilesSent() — ушло сообщение с файлами, а окно его заявки закрыто: разделу пора пересчитать файлы.
+export default function useDiscussionBoard({ service, myId, source, local = null, onFilesSent }) {
   const [cardCounts, setCardCounts] = useState(() => new Map())
 
   // Число, которое открытое окно заявки сообщило, пока шло чтение, новее прочитанного — его не трогаем.
@@ -27,6 +29,15 @@ export default function useDiscussionBoard({ service, myId, source, local = null
       return new Map(prev).set(id, counts)
     })
   }, [])
+
+  // Отправка закончилась, когда окно заявки уже закрыто: числа на карточках перечитываем — по старым сообщение написали бы снова.
+  const filesSent = useRef(onFilesSent)
+  filesSent.current = onFilesSent
+  useEffect(() => onAnyDraftSent((sent) => {
+    if (sent.open || sent.service !== service || sent.userId !== myId) return
+    readCounts().catch(err => console.warn('Не удалось посчитать сообщения заявок:', err.message))
+    if (sent.files) filesSent.current?.()
+  }), [service, myId, readCounts])
 
   const [reads, setReads] = useState(null)
   const readsRef = useRef(null)
