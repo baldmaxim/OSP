@@ -15,7 +15,7 @@ import { FilePicker, mainOf, totalsHint, useExport, vatWords, withNow, withUnit 
 import PositionPicker, { SKIP } from './PositionPicker'
 
 const moved = (line) => line.pick && line.pick !== SKIP
-// Сколько после смены вида (выбор столбца ↔ сопоставление) подвал окна не принимает нажатий, мс.
+// Сколько после показа нового вида (выбор столбца ↔ сопоставление) подвал окна не принимает касаний и щелчков, мс.
 const SWITCH_MS = 500
 
 export default function ActImportDialog({ contract, derived, act, onClose, onApply }) {
@@ -57,16 +57,24 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
     setFile((f) => ({ ...f, choice }))
   }
   // Кнопки подвала после смены вида оказываются под пальцем: второе касание двойного нажатия попало бы в «Перенести в акт»
-  // или «Отмена», которых человек ещё не видел. Нажатия раньше, чем SWITCH_MS после смены, пропускаются.
+  // или «Отмена», которых человек ещё не видел. Пропускаются касания и щелчки, сделанные до показа нового вида (раскладка
+  // тысяч строк долгая, поэтому отсчёт — после кадра) и ещё SWITCH_MS после него. Клавиатуру пауза не касается
+  // (event.detail = 0): фокус при смене вида уходит с подвала, двойного нажатия там не бывает.
   const switched = useRef(-Infinity)
   const shown = useRef(false)
   useLayoutEffect(() => {
-    if (shown.current === choosing) return
+    if (shown.current === choosing) return undefined
     shown.current = choosing
-    switched.current = performance.now()
+    switched.current = Infinity
+    let timer
+    const frame = requestAnimationFrame(() => { timer = setTimeout(() => { switched.current = performance.now() }) })
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+    }
   }, [choosing])
   const settled = (action) => (event) => {
-    if (event.timeStamp - switched.current < SWITCH_MS) event.preventDefault()
+    if (event.detail && event.timeStamp - switched.current < SWITCH_MS) event.preventDefault()
     else action?.()
   }
   // Кнопка, что была в фокусе, при смене вида пропадает: фокус — на отмеченный (или первый) столбец, после выбора — на строку

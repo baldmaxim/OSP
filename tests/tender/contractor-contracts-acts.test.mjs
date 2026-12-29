@@ -78,8 +78,21 @@ const workbook = (rows) => {
   return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })
 }
 const upload = (name, buffer) => ({ name, mimeType: 'application/octet-stream', buffer })
-// Подвал окна «КС-2» сразу после смены вида (выбор столбца ↔ сопоставление) нажатий не принимает — человек их и не делает.
-const settle = (page) => page.waitForTimeout(600)
+// Подвал окна «КС-2» сразу после смены вида (выбор столбца ↔ сопоставление) касаний и щелчков не принимает — человек их и не
+// делает. Ждём кадр, в котором вид показан, и дольше паузы.
+const settle = (page) => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => setTimeout(done, 600)))))
+// Середина элемента — для касания по координатам: что бы там ни оказалось к этому времени.
+const middle = async (locator) => {
+  const box = await locator.boundingBox()
+  return [box.x + box.width / 2, box.y + box.height / 2]
+}
+const underPoint = (page, point) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, point)
+// Отметки времени самих нажатий — по ним, а не по часам теста, видно, сколько прошло между касаниями.
+const watchClicks = (page) => page.evaluate(() => {
+  window.__clicks = []
+  addEventListener('click', (event) => window.__clicks.push(event.timeStamp), true)
+})
+const clickGap = (page) => page.evaluate(() => window.__clicks[1] - window.__clicks[0])
 const scan = (name, body) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from(body) })
 
 describe('Раздел «Договоры»: акты КС', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
@@ -655,22 +668,38 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
   }
 
   // Двойное нажатие на телефоне: после первого на месте «Сопоставить строки» уже стоит другая кнопка подвала.
+  // Открытое на телефоне окно выбора с отмеченным «Факт», готовое к касанию «Сопоставить строки».
+  async function disputedOnPhone(columns) {
+    const { page, done } = await open('c-twins', { extra: TWINS, viewport: { width: 390, height: 664 }, touch: true })
+    await newAct(page, 1)
+    await openImport(page, upload('Колонки.xlsx', workbook([['Наименование', ...columns],
+      ['Монтаж перегородок', ...columns.map((_, i) => i + 2)], ['Окраска стен водоэмульсионная', ...columns.map((_, i) => i + 5)]])))
+    await dialog(page).getByRole('radio', { name: 'Факт', exact: true }).tap()
+    await settle(page)
+    const point = await middle(button(dialog(page), 'Сопоставить строки'))
+    await watchClicks(page)
+    const volume = page.locator('.ccn-card', { hasText: 'Монтаж перегородок' }).locator('input.ccn-qty')
+    return { page, done, point, volume, source: dialog(page).locator('.ccn-import-source') }
+  }
+
   for (const [columns, under] of [[['Количество', 'Факт', 'Отметка', 'Бригада'], 'Перенести в акт'], [['Количество', 'Факт', 'Отметка'], 'Отмена']]) {
     it(`загрузка КС-2, 390×664: второе касание двойного нажатия не задевает «${under}», обычное после паузы работает`, async () => {
-      const { page, done } = await open('c-twins', { extra: TWINS, viewport: { width: 390, height: 664 }, touch: true })
-      await newAct(page, 1)
-      await openImport(page, upload('Колонки.xlsx', workbook([['Наименование', ...columns],
-        ['Монтаж перегородок', ...columns.map((_, i) => i + 2)], ['Окраска стен водоэмульсионная', ...columns.map((_, i) => i + 5)]])))
-      const volume = page.locator('.ccn-card', { hasText: 'Монтаж перегородок' }).locator('input.ccn-qty')
-      const source = dialog(page).locator('.ccn-import-source')
-      const radios = dialog(page).getByRole('radio')
-      await dialog(page).getByRole('radio', { name: 'Факт', exact: true }).tap()
-      await settle(page)
-      const box = await button(dialog(page), 'Сопоставить строки').boundingBox()
-      const point = [box.x + box.width / 2, box.y + box.height / 2]
-      await page.touchscreen.tap(...point)
-      assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button')?.textContent, point), under)
-      await page.touchscreen.tap(...point)
+      let run
+      let gap
+      // Между касаниями — около 300 мс. Если медленная машина сама растянула их до паузы подвала, попытка ничего не говорит.
+      for (let attempt = 1; !run; attempt += 1) {
+        const found = await disputedOnPhone(columns)
+        const started = Date.now()
+        await found.page.touchscreen.tap(...found.point)
+        assert.equal(await underPoint(found.page, found.point), under)
+        await found.page.waitForTimeout(Math.max(0, 300 - (Date.now() - started)))
+        await found.page.touchscreen.tap(...found.point)
+        gap = await clickGap(found.page)
+        if (gap < 500 || attempt === 3) run = found
+        else await found.page.context().close()
+      }
+      const { page, done, volume, source } = run
+      assert.ok(gap >= 250 && gap < 500, `между касаниями ${gap} мс`)
       await has(source, 'столбец «Факт» — выбран вами')
       assert.equal(await volume.inputValue(), '')
       // То же в обратную сторону: сразу после «Другой столбец» подвал не слушает.
@@ -678,7 +707,7 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
       await button(dialog(page), 'Другой столбец').tap()
       await button(dialog(page), 'Сопоставить строки').tap()
       await button(dialog(page), 'Отмена').tap()
-      assert.equal(await radios.count(), columns.length)
+      assert.equal(await dialog(page).getByRole('radio').count(), columns.length)
       await settle(page)
       await button(dialog(page), 'Сопоставить строки').tap()
       await source.filter({ hasText: 'выбран вами' }).waitFor({ timeout: WAIT })
@@ -689,6 +718,50 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
       await done()
     })
   }
+
+  it('загрузка КС-2, 390×664: пауза подвала считается от показанного вида — долгая отрисовка её не съедает', async () => {
+    const { page, done, point, volume, source } = await disputedOnPhone(['Количество', 'Факт', 'Отметка', 'Бригада'])
+    // Показ сопоставления задержан на 1,5 с: поток занят уже после изменения страницы, как при раскладке тысяч строк.
+    await page.evaluate(() => {
+      new MutationObserver((_, observer) => {
+        if (!document.querySelector('.ccn-match')) return
+        observer.disconnect()
+        const until = performance.now() + 1500
+        while (performance.now() < until);
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    // Второе касание — пока первое ещё не отработано: человек не видит перемен и нажимает снова.
+    const first = page.touchscreen.tap(...point)
+    await page.waitForTimeout(800)
+    await Promise.all([first, page.touchscreen.tap(...point)])
+    const gap = await clickGap(page)
+    assert.ok(gap > 600 && gap < 1400, `между касаниями ${gap} мс: второе — позже паузы, но до показа`)
+    assert.equal(await underPoint(page, point), 'Перенести в акт')
+    await has(source, 'столбец «Факт» — выбран вами')
+    assert.equal(await volume.inputValue(), '')
+    await done()
+  })
+
+  it('загрузка КС-2: пауза подвала клавиатуры не касается — Enter сразу после смены вида читает отмеченный столбец', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    await openImport(page, upload('Колонки.xlsx', workbook([['Наименование', 'Количество', 'Факт'], ['Монтаж перегородок', 2, 3]])))
+    const source = dialog(page).locator('.ccn-import-source')
+    const read = async (column, value) => {
+      await source.filter({ hasText: `столбец «${column}» — выбран вами` }).waitFor({ timeout: 5000 })
+      assert.deepEqual(await dialog(page).locator('.ccn-match-qty b').allInnerTexts(), [value])
+    }
+    await dialog(page).getByRole('radio').first().waitFor({ timeout: WAIT })
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await read('Факт', '3')
+    await button(dialog(page), 'Другой столбец').focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await read('Количество', '2')
+    await done()
+  })
 
   it('загрузка КС-2: файл изменён на диске после загрузки — выбранный столбец читается из загруженного', async () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ks2-'))
