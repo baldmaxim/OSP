@@ -3,7 +3,7 @@
 HTTP API for the «Заявки на ДС» section (requests for contract amendments, `/dc-requests`) of `https://tender.su10.ru`.
 
 Identifiers (tables, columns, enum values, error codes) are exact and case-sensitive. Russian strings are literal values or
-portal labels; do not translate or normalize them. Schema state: migration `20270424`.
+portal labels; do not translate or normalize them. Schema state: migrations `20270427` and `20270428`.
 
 ## 1. Scope
 
@@ -168,9 +168,9 @@ Permitted: `GET`, `POST`, `PATCH`.
 | `ds_type` | enum, nullable | `psdc_change` «Изменение ПСДЦ», `extra_in_contract` «Доп. работы по текущему договору», `extra_out_contract` «Доп. работы вне договора», `tender_ds` «ДС по тендеру» |
 | `material_type` | enum, nullable | `tolling`, `realization` |
 | `division` | enum, nullable | `monolith` «Монолит», `nvf_spk` «НВФ/СПК», `general` «Общестроительные работы», `hvac_water` «ОВиВК», `electrical` «ЭОМ/СС», `finishing` «Отделка» |
-| `expected_approval_date` | date | «Срок согласования» |
+| `expected_approval_date` | date | «Срок согласования». Accepted and stored; the portal does not show it |
 | `folder_path` | text | path to the working folder, free text |
-| `notes` | text, ≤ 5000 | «Примечание» |
+| `notes` | text, ≤ 5000 | «Примечание». The portal shows it only as a message in the discussion (section 5.4) |
 
 **Amounts**: `numeric(14,2)`, RUB including 22% VAT, nullable, may be negative.
 
@@ -270,7 +270,8 @@ Messages of the discussion «Обсуждение» in the request window. Permi
 |---|---|---|
 | `id` | uuid | generated if omitted; send a client-generated value (section 6.7) |
 | `request_id` | uuid → `dc_requests.id` | **required** |
-| `body` | text, ≤ 4000 | may be empty only if the message has files |
+| `body` | text, ≤ 4000 | may be empty only if the message has files. The «Примечание» message (`is_note`) holds up to 5000 |
+| `is_note` | boolean, read-only | `true` for the «Примечание» message that mirrors `dc_requests.notes`; at most one per request. Do not send it |
 | `attachments` | jsonb array, ≤ 20 | on write: IDs of uploaded files, `["<uuid>"]`. The database replaces them with a snapshot: `id`, `file_name`, `mime_type`, `size_bytes`, `sha256`, `s3_key` |
 | `author_name` | text | on write: name of the integration; the database always stores it with the prefix `API: `. For employees: full name at the time of the message |
 | `author_user_id` | uuid, nullable | set by the database; `null` for messages posted with a key |
@@ -278,6 +279,16 @@ Messages of the discussion «Обсуждение» in the request window. Permi
 
 Read marks belong to employees and are not available to a key: `rpc/dc_request_talk_state` and `rpc/dc_request_talk_mark` return
 `403`. A message posted with a key is shown to every employee as unread.
+
+**The «Примечание» message** (`is_note = true`) is written by the database only. A non-blank value of `dc_requests.notes`,
+written on create or by `PATCH`, creates it or replaces its `body`, `author_name` and `created_at`; clearing `notes` keeps the
+message with the previous text. `author_user_id` is always `null`. `author_name` is the employee who made the last change,
+`API: внешняя программа` after a change made with a key (whatever the integration is called), or `null` if the author of an
+older note is unknown; `created_at` is the time of the last change. For a note that existed before migration `20270427`, the
+author and time come from its latest `notes` history row only if `new_value` of that row equals the note (outer whitespace
+ignored); otherwise the author is `null` and the time is that of the row, or of the request creation if there is no row. A `POST` with `is_note = true` returns `403` `42501` with
+the hint `dc_request_note_locked`. The message is counted among the messages but is never shown as unread. It is not returned
+to employees bound to construction sites; the key receives it.
 
 ## 6. Operations and rules
 
@@ -378,7 +389,8 @@ The database verifies only that the referenced rows exist.
   submission date for `accepted`, reason for `not_submitted`, missing items for `incomplete`. In the portal these fields belong
   to «Отдел по удорожанию».
 - **`notes`**: a single text shared by all users. Read the current value immediately before writing and append to it; do not
-  replace text written by others.
+  replace text written by others. The portal shows it as the «Примечание» message of the discussion (section 5.4). Its history
+  rows (`field_name = notes`) and that message are not shown to employees bound to construction sites.
 - **Soft delete**: `PATCH` with `{"deleted_at": "<now>"}` and the filter `id=eq.<uuid>&deleted_at=is.null`. **Restore**:
   `{"deleted_at": null}`. Files and history are preserved.
 - **Concurrent changes**: there is no locking. To detect a conflict, add the value read earlier to the filter, for example

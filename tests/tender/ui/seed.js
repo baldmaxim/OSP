@@ -1311,6 +1311,21 @@ if (params.get('dcStats') === '1') {
       message('dcm-3', 'd2', 'Есть замечания, файл приложила', -1, { attachments: files.map(snapshot) }),
       ...Array.from({ length: Number(params.get('dcTalkMany') || 1) }, (_, i) => message(`dcm-d1-${i + 1}`, 'd1', `Сообщение ${i + 1}`, -5 + i / 1000)),
     ]
+    // ?dcTalkNote=1 — перенесённые примечания (миграция 20270427): у d2 — новее всей переписки, у d3 — единственное, длинное и без
+    // автора, у d4 — раньше сообщения коллеги. ?dcTalkNoColumn=1 — колонки отметки в базе ещё нет.
+    if (params.get('dcTalkNote') === '1') {
+      const note = (requestId, body, at, author) => message(`dcm-note-${requestId}`, requestId, body, at,
+        { author_user_id: null, author_name: author, is_note: true })
+      fdb.dc_request_comments.push(
+        note('d2', 'Ждём письмо заказчика\nСрок — до 15.11', -0.5, 'Сметчикова Анна Петровна'),
+        note('d3', `Первая строка\n\n${'я'.repeat(4900)}\nПоследняя строка`, -0.5, null),
+        note('d4', 'Смотрели на совещании', -2, 'Сметчикова Анна Петровна'),
+        message('dcm-d4-1', 'd4', 'Отправил подрядчику', -1),
+      )
+    }
+    if (params.get('dcTalkNoColumn') === '1') {
+      window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), dc_request_comments: ['is_note'] }
+    }
     window.__fakeTriggers = { ...(window.__fakeTriggers || {}), dc_request_comments: (row) => {
       Object.assign(row, { author_user_id: me, author_name: 'Тест', created_at: new Date().toISOString() })
       row.attachments = (row.attachments || []).map((id) => fdb.s3_documents.find((d) => d.id === id)).filter(Boolean).map(snapshot)

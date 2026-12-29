@@ -342,7 +342,7 @@ describe('Реестр заявок на ДС: ширины столбцов', {
         const box = document.querySelector('.dcr-table').closest('.table-container')
         const top = box.getBoundingClientRect().top + 60
         // Строки заявок: распорки окна строк (VirtualTableBody) — не строки; i — сколько строк выше (с распоркой).
-        const rows = [...document.querySelectorAll('.dcr-table tbody tr:not(.dcr-note-row)')]
+        const rows = [...document.querySelectorAll('.dcr-table tbody tr')]
         const i = rows.findIndex(r => !r.classList.contains('vt-spacer') && r.getBoundingClientRect().bottom > top)
         const above = rows.slice(0, i).reduce((h, r) => h + r.getBoundingClientRect().height, 0)
         return { i, above, top: rows[i].getBoundingClientRect().top, no: rows[i].querySelector('.ui-rownum').textContent }

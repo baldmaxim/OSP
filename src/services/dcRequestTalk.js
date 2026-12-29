@@ -7,6 +7,7 @@ export const dcRequestTalk = createDiscussionService({
   table: 'dc_request_comments',
   stateRpc: 'dc_request_talk_state',
   markRpc: 'dc_request_talk_mark',
+  noteColumn: true,
   upload: (requestId, file) => uploadFile({ file, ownerType: 'dc_request', ownerId: requestId, category: DC_CHAT_CATEGORY }),
 })
 

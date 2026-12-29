@@ -1,6 +1,5 @@
-import { Fragment, useState, useEffect, useRef, useLayoutEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import VirtualTableBody from '../components/VirtualTableBody'
-import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import * as XLSX from 'xlsx'
 import { db } from '../api'
@@ -19,7 +18,7 @@ import { IconDcRequest } from '../components/icons/NavIcons'
 import { IconHardHat } from '../components/icons/TenderHubIcons'
 import { IconObject, IconUser, IconSearch, IconDocsStack, IconFilter, IconClose, IconTag } from '../components/icons/ToolbarIcons'
 import { IconFileSpreadsheet } from '../components/icons/BsmIcons'
-import { IconPencil as IconEdit, IconTrash, IconRestore, IconClock, IconCalendar, IconLink, IconCheck as IconCheckMark } from '../components/icons/ActionIcons'
+import { IconPencil as IconEdit, IconTrash, IconRestore, IconClock, IconLink, IconCheck as IconCheckMark } from '../components/icons/ActionIcons'
 import ClampText from '../components/ClampText'
 import PersonName from '../components/PersonName'
 import BreakableId from '../components/BreakableId'
@@ -56,16 +55,12 @@ import { counterpartyFits, formerNameFor } from '../utils/counterpartyFormerName
 import { formerText, matchCounterpartyOption } from '../utils/contractCounterpartyFilter'
 import { useFormerNames } from '../hooks/useFormerNames'
 import { DC_SCROLL_KEY, groupDocsByRequest, readDcView, sessionStore, writeDcView } from '../utils/dcRequestView'
-import { DC_NOTE_MAX, hasNoteColumn, mergeNote } from '../utils/dcRequestNotes'
-import DcRequestNote, { DcRequestNoteBlock } from '../components/DcRequestNote'
-import useNoteDrafts from '../hooks/useNoteDrafts'
 import useScrollMemory from '../hooks/useScrollMemory'
 import useColumnWidths from '../hooks/useColumnWidths'
 import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResizeHandle'
 import { openFolder } from '../components/FolderOpen'
-import { DEADLINE_FILTERS, matchesDeadline } from '../utils/docCheckHelpers'
 import {
-  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys,
+  BOARD_SETS, DcBoard, DcBoardHeader, DcHistory, DcRequestWindow, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, availableSetKeys,
   canMoveIn, canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, useDcRequestTalk, wherePrevious, writeStored, writeWithin,
   WRITE_TIMEOUT_MS,
 } from './dc-requests-board'
@@ -99,7 +94,6 @@ const EMPTY_FORM = {
   // Новая заявка всегда начинается со сверки с договором. Поля выбора статуса в
   // форме нет: дальше по цепочке статус двигают чипом в таблице реестра.
   status: 'contract_check',
-  expected_approval_date: '', // task 365
   amount_before: '', // task 370
   amount_after: '', // task 370
   amount_contractor: '', // миграция 20270104
@@ -147,8 +141,8 @@ const folderOpenable = (path) => isFolderPath(path) && canOpenFolders()
 // действия — столбиком. Набор столбцов сменился — ширины запоминаются под новым ключом (прежние свои ширины не годятся).
 const DCR_WIDTHS_KEY = 'dcRequests:colWidths:v2'
 const DCR_COLUMNS = [
-  { key: 'num', label: '№', rem: 2.5 },                     // номер, под ним — раскрытие примечания
-  { key: 'object', label: 'Объект', rem: 9.5 },             // название, дата/автор, срок, статус, ответственный
+  { key: 'num', label: '№', rem: 2.5 },
+  { key: 'object', label: 'Объект', rem: 9.5 },             // название, дата/автор, статус, ответственный
   { key: 'cp', label: 'Контрагент', rem: 10 },
   { key: 'contract', label: 'Договор и № ДС', rem: 8.5 },   // «№ СУ2-ЗИЛ33-СП-Э005-9 от 12.11.2025» в две строки
   { key: 'dsnum', label: '№ ДС', rem: 5.75 },               // без колонок договора (до миграции 20261109)
@@ -171,19 +165,6 @@ const TABS = [
   { key: 'completed', label: 'Завершено' },
   { key: 'deleted', label: 'Удаленные' },
 ]
-
-// ── История изменений заявки (dc_request_audit_log) ─────────────────────────
-const EVENT_LABEL = {
-  created: 'Создание',
-  status_changed: 'Смена статуса',
-  field_updated: 'Изменение поля',
-  soft_deleted: 'В «Удаленные»',
-  restored: 'Восстановление',
-  file_attached: 'Файл прикреплён',
-  file_replaced: 'Файл заменён',
-  file_removed: 'Файл откреплён',
-  file_moved: 'Файл перенесён',
-}
 
 // Поля заявки, изменения которых пишем в историю (порядок = порядок в модалке).
 // Иконки строки «путь к папке» — outline-стиль бокового меню, не эмодзи.
@@ -259,90 +240,6 @@ function formatShortDate(iso) {
   const dd = String(d.getDate()).padStart(2, '0')
   const mm = String(d.getMonth() + 1).padStart(2, '0')
   return `${dd}.${mm}.${d.getFullYear()}`
-}
-
-// task 365 + 366: маленький popover для быстрого редактирования ориентировочного
-//   срока согласования. Рендерится через React Portal в <body>, position:fixed —
-//   не вызывает прокрутку родительской таблицы и не обрезается её overflow:auto.
-//   Координаты считаются от anchorRect (BCR кнопки-триггера) с авто-флипом
-//   вверх, если внизу не помещается.
-const POPOVER_WIDTH = 248
-const POPOVER_HEIGHT = 132
-
-function DeadlinePopover({ initial, anchorRect, onClose, onSave }) {
-  const [value, setValue] = useState(initial || '')
-  const [pos, setPos] = useState({ top: 0, left: 0 })
-  const rootRef = useRef(null)
-
-  useLayoutEffect(() => {
-    if (!anchorRect) return
-    const margin = 8
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    let top = anchorRect.bottom + 6
-    if (top + POPOVER_HEIGHT > vh - margin) {
-      // не помещается снизу — переворачиваем над триггером
-      top = Math.max(margin, anchorRect.top - POPOVER_HEIGHT - 6)
-    }
-    let left = anchorRect.left
-    if (left + POPOVER_WIDTH > vw - margin) left = vw - POPOVER_WIDTH - margin
-    if (left < margin) left = margin
-    setPos({ top, left })
-  }, [anchorRect])
-
-  useEffect(() => {
-    const handleClick = (e) => {
-      if (rootRef.current && !rootRef.current.contains(e.target)) onClose()
-    }
-    const handleKey = (e) => { if (e.key === 'Escape') onClose() }
-    const handleScrollOrResize = () => onClose()
-    document.addEventListener('mousedown', handleClick)
-    document.addEventListener('keydown', handleKey)
-    // При прокрутке таблицы / окна позиция popover устареет — проще закрыть.
-    window.addEventListener('resize', handleScrollOrResize)
-    window.addEventListener('scroll', handleScrollOrResize, true)
-    return () => {
-      document.removeEventListener('mousedown', handleClick)
-      document.removeEventListener('keydown', handleKey)
-      window.removeEventListener('resize', handleScrollOrResize)
-      window.removeEventListener('scroll', handleScrollOrResize, true)
-    }
-  }, [onClose])
-
-  return createPortal(
-    <div
-      className="dcr-deadline-popover"
-      ref={rootRef}
-      style={{ top: pos.top, left: pos.left, width: POPOVER_WIDTH }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <input
-        type="date"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        autoFocus
-      />
-      <div className="dcr-deadline-popover-actions">
-        {initial && (
-          <button type="button" className="dcr-deadline-btn dcr-deadline-btn-clear" onClick={() => onSave('')}>
-            Очистить
-          </button>
-        )}
-        <button type="button" className="dcr-deadline-btn dcr-deadline-btn-cancel" onClick={onClose}>
-          Отмена
-        </button>
-        <button
-          type="button"
-          className="dcr-deadline-btn dcr-deadline-btn-save"
-          onClick={() => onSave(value)}
-          disabled={!value && !initial}
-        >
-          Сохранить
-        </button>
-      </div>
-    </div>,
-    document.body
-  )
 }
 
 // Выбор в узкой ячейке: нативный select не переносит текст, и длинное значение
@@ -799,7 +696,7 @@ function RespFilter({ value, onChange, options, inHeader = false }) {
 
 function DcRequestsPage() {
   const { user, userProfile, canEdit, isAdmin, isSuperAdmin, role, roleLabels, scopedObjectIds } = useRole()
-  // Всплывающие списки фильтров и окошко срока рисуются в <body>.
+  // Всплывающие списки фильтров рисуются в <body>.
   useBodyClass('ui-work-portal')
   // Телефон: список заявок рендерим карточками вместо широкой таблицы
   const isPhone = useIsPhone()
@@ -851,7 +748,6 @@ function DcRequestsPage() {
   const [detailId, setDetailId] = useState(null)
   // Обсуждение заявок — на доске и в её окне; в реестре окна заявки нет.
   const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId })
-  const [filterDeadline, setFilterDeadline] = useState(savedView.deadlines[0] || '')
   const chooseView = (next) => { setView(next); setBoardDeleted(false); setDetailId(null); writeStored(KEYS.view, next) }
   const chooseSet = (key) => { setSavedSet(key); writeStored(KEYS.set, key) }
   const toggleHideDone = () => { setHideDone(!hideDone); writeStored(KEYS.hide, !hideDone) }
@@ -879,10 +775,6 @@ function DcRequestsPage() {
   const [cpDropdownOpen, setCpDropdownOpen] = useState(false)
   // Активный пункт списка для навигации клавишами ↑/↓/Enter.
   const [cpHighlight, setCpHighlight] = useState(0)
-  // task 365 + 366: какая заявка сейчас в inline-popover для редактирования срока,
-  //   и куда привязан popover (rect триггерной кнопки). Popover рендерится через
-  //   portal, поэтому anchor нужен для расчёта fixed-координат.
-  const [deadlinePopover, setDeadlinePopover] = useState(null) // { id, rect } | null
 
   const [searchQuery, setSearchQuery] = useState(savedView.search)
   // Фильтры в тулбаре: множественный выбор (пустой массив = фильтр не применён).
@@ -890,10 +782,14 @@ function DcRequestsPage() {
   const [filterObjectIds, setFilterObjectIds] = useState(savedView.objects)
   const [filterCounterpartyIds, setFilterCounterpartyIds] = useState(savedView.counterparties)
   const [filterResponsibleIds, setFilterResponsibleIds] = useState(savedView.responsibles)
-  // История изменений: заявка, чья история открыта (или null) + её записи.
+  // История изменений: заявка, чья история открыта отдельным окном (или null).
   const [historyFor, setHistoryFor] = useState(null)
-  const [historyRows, setHistoryRows] = useState([])
-  const [historyLoading, setHistoryLoading] = useState(false)
+  // Растёт после каждой записи в историю: открытый список (DcHistory) перечитывается.
+  const [historyRev, setHistoryRev] = useState(0)
+  // Заявка, окно которой открыто пунктом меню «История», — сразу на этой вкладке.
+  const [historyTabId, setHistoryTabId] = useState(null)
+  // Обычное открытие — всегда с «Общей»: окно могло исчезнуть и без «закрыть» (реестр, заявка ушла из списка).
+  const openRequest = useCallback((id) => { setHistoryTabId(null); setDetailId(id) }, [])
   // Фильтр по подразделению (коды подразделений ВОР, NO_VOR_DIVISION — «Не указано»).
   const [filterDivisions, setFilterDivisions] = useState(savedView.divisions)
   // Фильтр «Ответственный за статус ОКС» (id сотрудников, NO_SUBMISSION_RESP — не назначен) — в заголовке столбца.
@@ -974,10 +870,6 @@ function DcRequestsPage() {
   const docsEpochRef = useRef(0)
   const docsReadAtRef = useRef(0)
   const [expandedDocs, setExpandedDocs] = useState(() => new Set(savedView.expanded))
-  // Заявки с раскрытым примечанием (полоса под строкой).
-  const [openNotes, setOpenNotes] = useState(() => new Set(savedView.notesOpen))
-  // Набранное и не сохранённое — у страницы, а не в поле: поле снимается вместе со строкой.
-  const { draftOf: noteDraftOf, setDraft: setNoteDraft, unsavedIds: unsavedNotes } = useNoteDrafts(user?.id)
   // Модалка загрузки документа: { requestId, file, description } | null
   const [docUpload, setDocUpload] = useState(null)
   const [docUploadBusy, setDocUploadBusy] = useState(false)
@@ -1014,12 +906,12 @@ function DcRequestsPage() {
 
   useEffect(() => {
     writeDcView({
-      tab, deadlines: [filterDeadline], search: searchQuery, statuses: filterStatuses, objects: filterObjectIds,
+      tab, search: searchQuery, statuses: filterStatuses, objects: filterObjectIds,
       counterparties: filterCounterpartyIds, responsibles: filterResponsibleIds, divisions: filterDivisions,
-      subResps: filterSubResps, subChecks: filterSubChecks, expanded: [...expandedDocs], notesOpen: [...openNotes],
+      subResps: filterSubResps, subChecks: filterSubChecks, expanded: [...expandedDocs],
     })
-  }, [tab, filterDeadline, searchQuery, filterStatuses, filterObjectIds, filterCounterpartyIds, filterResponsibleIds, filterDivisions,
-    filterSubResps, filterSubChecks, expandedDocs, openNotes])
+  }, [tab, searchQuery, filterStatuses, filterObjectIds, filterCounterpartyIds, filterResponsibleIds, filterDivisions,
+    filterSubResps, filterSubChecks, expandedDocs])
 
   // Прокрутку возвращаем, когда высота строк окончательная: заявки, их файлы и договоры (подписи договоров).
   // На компьютере прокручивается таблица под закреплённой шапкой, на телефоне — страница.
@@ -1056,7 +948,6 @@ function DcRequestsPage() {
     setFilterResponsibleIds([])
     setFilterDivisions([])
     setFilterSubResps([])
-    setFilterDeadline('')
     setSearchQuery('')
     // Вкладка статуса — реестра: на доске выключаются только её «Удалённые».
     if (isBoard) setBoardDeleted(false)
@@ -1352,7 +1243,6 @@ function DcRequestsPage() {
       responsible_user_id: responsibleValue(req),
       folder_path: req.folder_path || '',
       status: req.status || 'contract_check',
-      expected_approval_date: req.expected_approval_date || '', // task 365
       amount_before: req.amount_before != null ? String(req.amount_before) : '', // task 370
       amount_after: req.amount_after != null ? String(req.amount_after) : '', // task 370
       ...Object.fromEntries(NEW_AMOUNT_FIELDS.map(f => [f, req[f] != null ? String(req[f]) : ''])),
@@ -1423,6 +1313,7 @@ function DcRequestsPage() {
         changed_by_role: localStorage.getItem('userRole') || null,
         changed_by_name: userProfile?.full_name || null,
       }])
+      setHistoryRev(n => n + 1)
     } catch (err) {
       console.error('Ошибка записи истории заявки:', err.message)
     }
@@ -1469,25 +1360,8 @@ function DcRequestsPage() {
     }
   }, [objects, counterparties, contacts, contractsById])
 
-  // Открыть историю заявки (модалка, только чтение).
-  const openHistory = async (req) => {
-    setHistoryFor(req)
-    setHistoryLoading(true)
-    setHistoryRows([])
-    try {
-      const { data, error } = await db
-        .from('dc_request_audit_log')
-        .select('*')
-        .eq('dc_request_id', req.id)
-        .order('changed_at', { ascending: false })
-      if (error) throw error
-      setHistoryRows(data || [])
-    } catch (err) {
-      console.error('Ошибка загрузки истории заявки:', err.message)
-    } finally {
-      setHistoryLoading(false)
-    }
-  }
+  // Открыть историю заявки отдельным окном (реестр и карточка телефона).
+  const openHistory = (req) => setHistoryFor(req)
 
   // Одна запись «Поле: было → стало».
   const logFieldChange = (id, field, oldValue, newValue) => logDcEvent(id, 'field_updated', {
@@ -1523,7 +1397,6 @@ function DcRequestsPage() {
         works_description: formData.works_description.trim() || null,
         ...responsibleFields,
         folder_path: formData.folder_path.trim() || null,
-        expected_approval_date: formData.expected_approval_date || null, // task 365
         amount_before: parseAmount(formData.amount_before), // task 370
         amount_after: parseAmount(formData.amount_after), // task 370
         // Без колонок 20270104 их в записи нет: PostgREST отказал бы всей правке.
@@ -1595,29 +1468,6 @@ function DcRequestsPage() {
       savingRef.current = false
       setSaving(false)
     }
-  }
-
-  // task 365: быстрое сохранение ориентировочного срока согласования из inline-popover.
-  const handleQuickSaveDeadline = async (id, newDate) => {
-    const next = newDate || null
-    const prev = requests.find(r => r.id === id)?.expected_approval_date ?? null
-    try {
-      const { error } = await write(db
-        .from('dc_requests')
-        .update({ expected_approval_date: next, updated_at: new Date().toISOString() })
-        .eq('id', id))
-      if (error) throw error
-      if (prev !== next) await logFieldChange(id, 'expected_approval_date', prev, next)
-      setDeadlinePopover(null)
-      fetchRequests()
-    } catch (err) {
-      alert('Ошибка сохранения срока: ' + (err.message || err))
-    }
-  }
-
-  // task 366: открыть popover, привязав его к BCR-кнопки-триггера.
-  const openDeadlinePopover = (id, e) => {
-    setDeadlinePopover({ id, rect: e.currentTarget.getBoundingClientRect() })
   }
 
   const verdictRef = useRef(null)
@@ -1892,7 +1742,7 @@ function DcRequestsPage() {
       else alert('Не удалось переместить заявку: ' + (err?.message || err))
     }
   }
-  // beforeId: перед какой карточкой бросили (null — в конец), undefined — без места (меню, колонка по дате или сроку).
+  // beforeId: перед какой карточкой бросили (null — в конец), undefined — без места (меню, колонка по дате).
   // seen — статус, который человек видел в начале переноса.
   const moveOnBoard = (shown, column, beforeId, seen) => {
     if (movingRef.current) return
@@ -2308,49 +2158,6 @@ function DcRequestsPage() {
     }
   }
 
-  // Примечание (миграция 20261230). Реестр сам не перечитывается, поэтому перед записью — текущий текст из базы: то,
-  // что коллега написал после открытия страницы, не стирается (mergeNote). Сравнить в условии самой записи нельзя:
-  // длинный текст не помещается в адрес запроса.
-  // base — текст, с которого начали правку: пока поле было открыто, реестр мог перечитаться (создали или удалили заявку), и
-  // сравнение с нынешней строкой приняло бы заметку коллеги за свою и стёрло её.
-  const handleSaveNote = async (id, text, base) => {
-    const req = requests.find(r => r.id === id)
-    if (!req) return { saved: false }
-    const next = text.trim() || null
-    const seen = base !== undefined ? base : req.notes ?? null
-    if (next === seen) return { saved: true, text: next }
-    try {
-      const { data: fresh, error: readError } = await db.from('dc_requests').select('notes').eq('id', id).single()
-      if (readError) throw readError
-      const current = fresh.notes ?? null
-      const value = mergeNote(seen, next, current)
-      if (value !== current) {
-        const { error } = await write(db.from('dc_requests')
-          .update({ notes: value, updated_at: new Date().toISOString() })
-          .eq('id', id)
-          .select('id')
-          .single())
-        if (error) throw error
-        await logFieldChange(id, 'notes', current, value)
-      }
-      setRequests(prev => prev.map(r => r.id === id ? { ...r, notes: value } : r))
-      return { saved: true, text: value }
-    } catch (err) {
-      alert(err?.code === '23514'
-        ? `Примечание не сохранено: длиннее ${DC_NOTE_MAX} знаков.`
-        : `Ошибка сохранения примечания: ${err?.message || err}`)
-      return { saved: false }
-    }
-  }
-
-  const toggleNoteOpen = (id) => {
-    setOpenNotes(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id); else next.add(id)
-      return next
-    })
-  }
-
   // Soft-delete: заявка уходит во вкладку «Удаленные» (документы/задачи сохраняются).
   const handleDelete = async (id) => {
     if (!window.confirm('Переместить заявку в «Удаленные»?')) return
@@ -2542,10 +2349,6 @@ function DcRequestsPage() {
   const tableFiltersShown = !isBoard || (isDeletedTab && !isPhone)
   const subRespFilterOn = subRespEnabled && filterSubResps.length > 0 && (tableFiltersShown || (!isDeletedTab && setKey === 'oks'))
   const subCheckFilterOn = submissionEnabled && filterSubChecks.length > 0 && tableFiltersShown
-  // Примечание — когда есть колонка (миграция 20261230). Сотруднику, привязанному к объектам, не показывается: это
-  // внутренние заметки, как примечание юриста в реестре договоров (hideNotes в ContractsPage). Пишут те, кто правит
-  // раздел, и «Отдел по удорожанию»: он рассматривает заявки, а права правки раздела у него нет.
-  const notesShown = hasNoteColumn(requests) && scopedObjectIds.length === 0
   const stoEnabled = hasStoColumns(requests)
   const canEditSto = (canEditDc || isStoUser) && !isDeletedTab
   const stoStaffWanted = stoEnabled && (canEditDc || isStoUser)
@@ -2559,37 +2362,6 @@ function DcRequestsPage() {
       .catch((err) => { if (alive) setStoStaffError(err.message) })
     return () => { alive = false }
   }, [stoLegacyWanted])
-  const noteAvailable = (req) => notesShown && (((canEditDc || isCostIncreaseUser) && !req.deleted_at) || !!req.notes)
-  // На компьютере: раскрытое примечание — строкой под заявкой, блоком как «Примечание по тендеру» (карандаш — правка).
-  const renderNoteBlock = (req) => {
-    if (!noteAvailable(req) || !openNotes.has(req.id)) return null
-    return (
-      <DcRequestNoteBlock
-        value={req.notes}
-        canEdit={(canEditDc || isCostIncreaseUser) && !req.deleted_at}
-        onSave={(text, base) => handleSaveNote(req.id, text, base)}
-        draft={noteDraftOf(req.id)}
-        onDraft={(draft) => setNoteDraft(req.id, draft)}
-      />
-    )
-  }
-  // Телефон: прежняя полоса в карточке.
-  const renderNote = (req) => {
-    const canWrite = (canEditDc || isCostIncreaseUser) && !req.deleted_at
-    if (!notesShown || (!canWrite && !req.notes)) return null
-    return (
-      <DcRequestNote
-        value={req.notes}
-        open={openNotes.has(req.id)}
-        onToggle={() => toggleNoteOpen(req.id)}
-        canEdit={canWrite}
-        onSave={(text, base) => handleSaveNote(req.id, text, base)}
-        draft={noteDraftOf(req.id)}
-        onDraft={(draft) => setNoteDraft(req.id, draft)}
-      />
-    )
-  }
-
   // Столбцы таблицы по набору колонок в базе и их ширины (свои — из браузера).
   const tableColumns = useMemo(() => DCR_COLUMNS.filter(c => (
     c.key === 'contract' ? linkEnabled
@@ -2686,7 +2458,6 @@ function DcRequestsPage() {
     .filter(r => isDeletedTab
       ? r.deleted_at != null
       : (r.deleted_at == null && (activeTab === 'all' || (r.status || 'in_work') === activeTab)))
-    .filter(r => !isBoard || matchesDeadline(asDue(r), filterDeadline))
     .filter(r => isBoard || filterStatuses.length === 0 || filterStatuses.includes(r.status || 'in_work'))
     .filter(r => filterObjectIds.length === 0 || filterObjectIds.includes(r.object_id))
     .filter(r => filterCounterpartyIds.length === 0 || filterCounterpartyIds.includes(r.counterparty_id))
@@ -2706,8 +2477,7 @@ function DcRequestsPage() {
         (/^\d{5,}$/.test(q) && (r.counterparties?.inn || '').includes(q)) ||
         (r.ds_number || '').toLowerCase().includes(q) ||
         (contractsById.get(r.contract_id)?.contract_number || '').toLowerCase().includes(q) ||
-        (r.works_description || '').toLowerCase().includes(q) ||
-        (notesShown && (r.notes || '').toLowerCase().includes(q))
+        (r.works_description || '').toLowerCase().includes(q)
       )
     })
 
@@ -2795,7 +2565,6 @@ function DcRequestsPage() {
           'Статус СТО': STO_STATUS_LABEL[stoStatusOf(req)] || '',
           'Ответственный СТО': req.sto_name || '',
         } : {}),
-        'Срок согласования': formatShortDate(req.expected_approval_date),
         'Задачи': tasks.length ? `${done}/${tasks.length}` : '',
         'Документы': generalCount || '',
         'Отчёт по документам': reportCount || '',
@@ -2809,7 +2578,6 @@ function DcRequestsPage() {
           'Статус ОКС изменил': req.submission_by_name || '',
           'Дата изменения статуса ОКС': formatShortDate(req.submission_at),
         } : {}),
-        ...(notesShown ? { 'Примечание': req.notes || '' } : {}),
         'Создал': req.created_by_name || '',
         'Создано': formatShortDate(req.created_at),
       }
@@ -2825,10 +2593,10 @@ function DcRequestsPage() {
       { wch: 18 }, { wch: 18 }, { wch: 20 }, { wch: 16 }, { wch: 12 }, // ПСДЦ, ДС подрядчика, ДС ОСП, дельта к ПСДЦ
       { wch: 20 }, { wch: 18 }, { wch: 16 }, { wch: 12 }, // ВОР подрядчика, ВОР ОСП, дельта ОСП
       { wch: 22 }, { wch: 26 }, { wch: 50 }, { wch: 22 }, { wch: 14 },
-      { wch: 16 }, { wch: 9 }, { wch: 11 }, { wch: 16 },
-      { wch: 16 }, { wch: 16 }, { wch: 40 },
+      { wch: 16 }, // Ответственный
+      ...(stoEnabled ? [{ wch: 18 }, { wch: 26 }] : []),
+      { wch: 9 }, { wch: 11 }, { wch: 16 }, { wch: 16 }, { wch: 40 }, // Задачи … Путь к папке
       ...(submissionEnabled ? [{ wch: 34 }, ...(subRespEnabled ? [{ wch: 26 }] : []), { wch: 40 }, { wch: 22 }, { wch: 16 }] : []),
-      ...(notesShown ? [{ wch: 50 }] : []),
       { wch: 22 }, { wch: 12 },
     ]
     // Второй лист — задачи и ответы по тем же заявкам: в основной строке для
@@ -2997,9 +2765,9 @@ function DcRequestsPage() {
     />
   )
 
-  // Строка заявки и примечание под ней (vt-part — та же запись окна строк). Больше VIRTUAL_DC_FROM заявок — в таблице
-  // только видимые строки (VirtualTableBody по положению на экране): 600 заявок рисовались целиком — 67 тыс. элементов,
-  // каждая буква в поиске и сброс фильтров подвисали на 0,4–0,7 с (замер на стенде 24.11.2026).
+  // Строка заявки. Больше VIRTUAL_DC_FROM заявок — в таблице только видимые строки (VirtualTableBody по положению на
+  // экране): 600 заявок рисовались целиком — 67 тыс. элементов, каждая буква в поиске и сброс фильтров подвисали на
+  // 0,4–0,7 с (замер на стенде 24.11.2026).
   const renderRequestRow = (req) => {
       const currentStatus = req.status || 'in_work'
       const statusOpt = STATUS_OPTIONS.find(o => o.value === currentStatus)
@@ -3015,30 +2783,15 @@ function DcRequestsPage() {
       const showReport = reportDocs.length > 0 || hasVerdict(req)
         || (canEditDc && currentStatus !== 'contract_check')
       const docsOpen = expandedDocs.has(req.id)
-      // Отметка — у свёрнутого: в раскрытом блоке текст виден сам. В «Удаленных» примечание не правят — черновик ждёт восстановления.
-      const noteUnsaved = !openNotes.has(req.id) && !req.deleted_at && unsavedNotes.has(req.id)
 
       const submission = submissionOf(req)
       // Статус ОКС, комментарий и ответственный — только «Отдел по удорожанию», не в «Удаленных».
       const canEditSubmission = isCostIncreaseUser && !isDeletedTab
 
-      const row = (
+      return (
         <tr key={req.id} className={req.deleted_at ? 'row-deleted' : ''}>
           <td className="ui-rownum dcr-num-cell">
             <span className="dcr-num-value">{req.requestNo}</span>
-            {/* Примечание — раскрытием под номером, как примечание по тендеру в реестре тендеров. */}
-            {noteAvailable(req) && (
-              <button
-                type="button"
-                className={`dcr-note-expand${openNotes.has(req.id) ? ' is-expanded' : ''}${req.notes ? ' has-note' : ''}${noteUnsaved ? ' is-unsaved' : ''}`}
-                onClick={() => toggleNoteOpen(req.id)}
-                aria-expanded={openNotes.has(req.id)}
-                aria-label={openNotes.has(req.id) ? 'Скрыть примечание' : noteUnsaved ? 'Показать примечание: есть несохранённый текст' : 'Показать примечание'}
-                title={noteUnsaved ? 'Примечание не сохранено — раскройте, чтобы дописать, сохранить или отменить' : req.notes ? `Примечание: ${req.notes.length > 200 ? `${req.notes.slice(0, 200)}…` : req.notes}` : 'Примечание — добавить'}
-              >
-                <span className="dcr-note-expand-chevron" aria-hidden>›</span>
-              </button>
-            )}
           </td>
           <td>
             <div className="dcr-object-name">
@@ -3056,40 +2809,6 @@ function DcRequestsPage() {
                 )}
               </div>
             )}
-            {/* task 365: ориентировочный срок согласования + inline-edit */}
-            <div className="dcr-meta-deadline">
-              <span className="dcr-meta-icon" aria-hidden title="Ориентировочный срок согласования"><IconCalendar size={12} /></span>
-              {req.expected_approval_date ? (
-                <button
-                  type="button"
-                  className="dcr-meta-deadline-value"
-                  onClick={canEditDc ? (e) => openDeadlinePopover(req.id, e) : undefined}
-                  disabled={!canEditDc}
-                  title={canEditDc ? 'Ориентировочный срок согласования — изменить' : 'Ориентировочный срок согласования'}
-                >
-                  {formatShortDate(req.expected_approval_date)}г.
-                </button>
-              ) : canEditDc ? (
-                <button
-                  type="button"
-                  className="dcr-meta-deadline-link"
-                  onClick={(e) => openDeadlinePopover(req.id, e)}
-                  title="Указать ориентировочный срок согласования"
-                >
-                  Указать срок
-                </button>
-              ) : (
-                <span className="dcr-meta-deadline-empty">—</span>
-              )}
-              {deadlinePopover?.id === req.id && (
-                <DeadlinePopover
-                  initial={req.expected_approval_date || ''}
-                  anchorRect={deadlinePopover.rect}
-                  onClose={() => setDeadlinePopover(null)}
-                  onSave={(newDate) => handleQuickSaveDeadline(req.id, newDate)}
-                />
-              )}
-            </div>
             {/* Статус заявки, итог проверки и ответственный — под объектом (03.12.2026: отдельного столбца нет). */}
             <div className="dcr-object-status">
               <div className="dcr-status-wrap">
@@ -3453,17 +3172,6 @@ function DcRequestsPage() {
           </td>
         </tr>
       )
-      const note = renderNoteBlock(req)
-    return (
-      <Fragment key={req.id}>
-        {row}
-        {note && (
-          <tr key={`${req.id}-note`} className={`vt-part dcr-note-row${req.deleted_at ? ' row-deleted' : ''}`}>
-            <td colSpan={tableColumns.length}>{note}</td>
-          </tr>
-        )}
-      </Fragment>
-    )
   }
   const virtualRequests = filtered.length > VIRTUAL_DC_FROM
   const requestRowCache = new Map()
@@ -3507,9 +3215,9 @@ function DcRequestsPage() {
     onAdd: handleAddNew,
     blockedReason: leaveBlocked,
     onAction: (req, type, value) => {
-      if (type === 'open') setDetailId(req.id)
+      if (type === 'open') openRequest(req.id)
       else if (type === 'move') moveOnBoard(req, value, undefined, req[boardSet.field] ?? null)
-      else if (type === 'history') openHistory(req)
+      else if (type === 'history') { setHistoryTabId(req.id); setDetailId(req.id) }
       else if (type === 'edit') handleEdit(req)
       else if (type === 'delete') handleDelete(req.id)
     },
@@ -3531,10 +3239,6 @@ function DcRequestsPage() {
         />
       )}
       <FilterDropdown
-        label="" allLabel="Срок" icon={<IconCalendar size={15} />}
-        value={filterDeadline} onChange={v => setFilterDeadline(v || '')} options={[{ value: '', label: 'Любой срок' }, ...DEADLINE_FILTERS]}
-      />
-      <FilterDropdown
         label="" multiple searchable searchPlaceholder="Поиск объекта…" allLabel="Объект" icon={<IconObject size={15} />}
         value={filterObjectIds} onChange={setFilterObjectIds} options={objects.map(o => ({ value: o.id, label: o.name }))}
       />
@@ -3551,7 +3255,7 @@ function DcRequestsPage() {
       )}
     </>
   )
-  const boardFiltersOn = [activeRespFilter.length, subRespFilterOn, filterDeadline, filterObjectIds.length, filterCounterpartyIds.length, divisionFilterOn].filter(Boolean).length
+  const boardFiltersOn = [activeRespFilter.length, subRespFilterOn, filterObjectIds.length, filterCounterpartyIds.length, divisionFilterOn].filter(Boolean).length
   const boardActions = (
     <>
       <button type="button" className="dc-mode-toggle" onClick={() => setShowSectionDocs(true)} title="Материалы раздела: шаблон «Было-Стало»"><IconDocsStack size={15} />Документы</button>
@@ -3574,7 +3278,7 @@ function DcRequestsPage() {
         isPhone={isPhone} view={view} onView={chooseView} search={searchQuery} onSearch={setSearchQuery}
         actions={boardActions} onAdd={canEditDc ? handleAddNew : null}
         filters={boardFilters} filtersOn={boardFiltersOn}
-        onReset={() => { setFilterResponsibleIds([]); setFilterSubResps([]); setFilterDeadline(''); setFilterObjectIds([]); setFilterCounterpartyIds([]); setFilterDivisions([]) }}
+        onReset={() => { setFilterResponsibleIds([]); setFilterSubResps([]); setFilterObjectIds([]); setFilterCounterpartyIds([]); setFilterDivisions([]) }}
         sets={sets} setKey={setKey} onSet={chooseSet} moveNote={moveNote} deleted={isDeletedTab}
         hideDone={hideDone} onHideDone={toggleHideDone} doneCount={filtered.filter(r => r.status === 'completed').length}
       />
@@ -3587,7 +3291,7 @@ function DcRequestsPage() {
         <DcBoard
           key={setKey} set={boardSet} requests={boardRowsRef.current} hideClosed={hideDone && setKey === 'stage'} canMove={boardCanMove}
           canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} windowOpen={verdictShown} waiting={!!moving} tracks={sets}
-          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} talkOf={talk.talkOf} onOpen={setDetailId} {...boardProps}
+          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} talkOf={talk.talkOf} onOpen={openRequest} {...boardProps}
         />
       )}
     </div>
@@ -3654,23 +3358,18 @@ function DcRequestsPage() {
         cardId={req.id}
         title={titleOf(req)}
         sub={[`№ ${req.requestNo}`, req.objects?.name || 'объект не указан', `создана ${formatShortDate(req.created_at)}${req.created_by_name ? `, ${req.created_by_name}` : ''}`].join(' · ')}
-        layer={[showModal && 'form', verdictShown && 'verdict', historyFor && 'history', docUpload && 'upload', previewDoc && 'preview', mdPreview && 'md'].filter(Boolean).join()}
-        popover={!!deadlinePopover}
+        layer={[showModal && 'form', verdictShown && 'verdict', docUpload && 'upload', previewDoc && 'preview', mdPreview && 'md'].filter(Boolean).join()}
         onEdit={canEditDc ? () => handleEdit(req) : null}
-        onHistory={() => openHistory(req)}
-        onClose={() => setDetailId(null)}
+        onClose={() => { setDetailId(null); setHistoryTabId(null) }}
+        initialTab={historyTabId === req.id ? 'history' : 'general'}
+        history={<DcHistory requestId={req.id} revision={historyRev} />}
         talk={talk.ready ? {
           currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
-          onOpenFile: setPreviewDoc, onFilesSent: fetchAllDocs,
+          onOpenFile: setPreviewDoc, onFilesSent: () => { fetchAllDocs(); setHistoryRev(n => n + 1) },
         } : null}
         left={({ chatFiles, talkReady }) => (
           <>
             <WinBox title="Описание ДС"><p className={`dc-box-text${req.works_description ? '' : ' dc-box-empty'}`}>{req.works_description || 'Описания нет'}</p></WinBox>
-            <WinBox title="Суммы, руб. с НДС 22%">
-              <div className="dcb-pad dcb-amounts">
-                <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
-              </div>
-            </WinBox>
             <WinBox title="Документы" aside={docs.length + chatFiles.filter(f => !docs.some(d => d.id === f.id)).length}>
               <div className="dcb-pad">
                 {renderFolderPath(req)}
@@ -3687,30 +3386,12 @@ function DcRequestsPage() {
                   {statusField('stage', canStage, v => handleStatusChange(req.id, v))}
                   {canEditDc && !canStage && <div className="dcb-hint">Дальше переводит юрист ОСП или администратор</div>}
                 </WinRow>
-                <WinRow label="Итог проверки">
-                  {hasVerdict(req) ? (
-                    <button type="button" className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`} onClick={() => openVerdictModal(req)} title="Заключение и файлы отчёта">
-                      <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
-                      {req.checked_at && <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>}
-                    </button>
-                  ) : canStage ? <button type="button" className="dcr-verdict-add" onClick={() => openVerdictModal(req)}>+ Итог проверки</button> : <span className="muted-dash">—</span>}
-                </WinRow>
                 <WinRow label="Ответственный">
                   <DcResponsiblePicker
                     name={responsibleOf(req).name}
                     value={respUserEnabled ? responsibleValue(req) : (contactRepById[req.responsible_contact_id] || req.responsible_contact_id || '')}
                     options={respUserEnabled ? respOptionsFor(req) : responsibleOptions} canEdit={canEditDc} onChange={v => handleSaveResponsible(req.id, v)}
                   />
-                </WinRow>
-                <WinRow label="Срок согласования">
-                  {canEditDc ? (
-                    <button type="button" className={req.expected_approval_date ? 'dcr-meta-deadline-value' : 'dcr-meta-deadline-link'} onClick={e => openDeadlinePopover(req.id, e)}>
-                      {req.expected_approval_date ? formatShortDate(req.expected_approval_date) : 'Указать срок'}
-                    </button>
-                  ) : req.expected_approval_date ? formatShortDate(req.expected_approval_date) : <span className="muted-dash">—</span>}
-                  {deadlinePopover?.id === req.id && (
-                    <DeadlinePopover initial={req.expected_approval_date || ''} anchorRect={deadlinePopover.rect} onClose={() => setDeadlinePopover(null)} onSave={d => handleQuickSaveDeadline(req.id, d)} />
-                  )}
                 </WinRow>
                 {linkEnabled && (
                   <>
@@ -3724,50 +3405,60 @@ function DcRequestsPage() {
                 {req.ds_type && <WinRow label="Тип ДС">{DS_TYPE_LABEL[req.ds_type] || req.ds_type}</WinRow>}
               </dl>
             </WinBox>
-            {stoEnabled && (
-              <WinBox title="СТО">
-                <dl className="dc-kv">
-                  <WinRow label="Статус">{statusField('sto', canSto, v => handleSaveStoStatus(req.id, v))}</WinRow>
-                  <WinRow label="Ответственный"><StoRespPicker req={req} staff={stoList} canEdit={canSto} loadError={stoError} onChange={v => handleSaveStoUser(req.id, v)} /></WinRow>
-                </dl>
-              </WinBox>
-            )}
-            {submissionEnabled && (
-              <WinBox title="ОКС">
-                <dl className="dc-kv">
-                  <WinRow label="Статус">
-                    {statusField('oks', isCostIncreaseUser, v => handleSaveSubmission(req.id, 'submission_check', v))}
-                    {req.submission_at && <div className="dcb-meta">{[req.submission_by_name, formatShortDate(req.submission_at)].filter(Boolean).join(' · ')}</div>}
-                  </WinRow>
-                  {subRespEnabled && (
-                    <WinRow label="Ответственный">
-                      {isCostIncreaseUser || req.submission_resp_name ? (
-                        <SubRespPicker
-                          req={req} staff={costIncreaseStaff} canEdit={isCostIncreaseUser} loadError={subStaffError} loading={subCandidates.loading}
-                          fromSettings={!subCandidates.missing} onChange={v => handleSaveSubmissionResp(req.id, v)}
-                        />
-                      ) : <span className="muted-dash">Не назначен</span>}
-                    </WinRow>
-                  )}
-                  <WinRow label="Комментарий">
-                    {isCostIncreaseUser ? (
-                      <SubmissionCommentInput
-                        value={req.submission_comment} hint={SUBMISSION_HINT[submissionOf(req)]} missing={submissionNeedsComment(req)}
-                        onSave={v => handleSaveSubmission(req.id, 'submission_comment', v)}
-                      />
-                    ) : req.submission_comment || <span className="muted-dash">—</span>}
-                  </WinRow>
-                </dl>
-              </WinBox>
-            )}
-            {noteAvailable(req) && (
-              <DcRequestNoteBlock
-                value={req.notes} canEdit={canEditDc || isCostIncreaseUser} onSave={(text, base) => handleSaveNote(req.id, text, base)}
-                draft={noteDraftOf(req.id)} onDraft={draft => setNoteDraft(req.id, draft)}
-              />
-            )}
+            <WinBox title="Расчётная часть" aside="руб. с НДС 22%">
+              <div className="dcb-pad dcb-amounts">
+                <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
+              </div>
+              <dl className="dc-kv dcb-calc-rows">
+                {stoEnabled && (
+                  <>
+                    <WinRow label="Статус СТО">{statusField('sto', canSto, v => handleSaveStoStatus(req.id, v))}</WinRow>
+                    <WinRow label="Ответственный СТО"><StoRespPicker req={req} staff={stoList} canEdit={canSto} loadError={stoError} onChange={v => handleSaveStoUser(req.id, v)} /></WinRow>
+                  </>
+                )}
+                <WinRow label="Итог проверки">
+                  {hasVerdict(req) ? (
+                    <button type="button" className={`dcr-verdict-badge ${CHECK_STATUS_CLASS[req.check_status] || ''}`} onClick={() => openVerdictModal(req)} title="Заключение и файлы отчёта">
+                      <span className="dcr-verdict-badge-text">{CHECK_STATUS_SHORT[req.check_status]}</span>
+                      {req.checked_at && <span className="dcr-verdict-badge-date">{formatShortDate(req.checked_at)}</span>}
+                    </button>
+                  ) : canStage ? <button type="button" className="dcr-verdict-add" onClick={() => openVerdictModal(req)}>+ Итог проверки</button> : <span className="muted-dash">—</span>}
+                </WinRow>
+              </dl>
+              {hasVerdict(req) && req.check_result_notes && (
+                <p className="dcb-conclusion" onClick={() => openVerdictModal(req)} title="Открыть заключение и файлы отчёта">{req.check_result_notes}</p>
+              )}
+            </WinBox>
           </>
         )}
+        oks={submissionEnabled ? (
+          <section className="dc-box dcb-oks">
+            <dl className="dc-kv">
+              <WinRow label="Статус">
+                {statusField('oks', isCostIncreaseUser, v => handleSaveSubmission(req.id, 'submission_check', v))}
+                {req.submission_at && <div className="dcb-meta">{[req.submission_by_name, formatShortDate(req.submission_at)].filter(Boolean).join(' · ')}</div>}
+              </WinRow>
+              {subRespEnabled && (
+                <WinRow label="Ответственный">
+                  {isCostIncreaseUser || req.submission_resp_name ? (
+                    <SubRespPicker
+                      req={req} staff={costIncreaseStaff} canEdit={isCostIncreaseUser} loadError={subStaffError} loading={subCandidates.loading}
+                      fromSettings={!subCandidates.missing} onChange={v => handleSaveSubmissionResp(req.id, v)}
+                    />
+                  ) : <span className="muted-dash">Не назначен</span>}
+                </WinRow>
+              )}
+              <WinRow label="Комментарий">
+                {isCostIncreaseUser ? (
+                  <SubmissionCommentInput
+                    value={req.submission_comment} hint={SUBMISSION_HINT[submissionOf(req)]} missing={submissionNeedsComment(req)}
+                    onSave={v => handleSaveSubmission(req.id, 'submission_comment', v)}
+                  />
+                ) : req.submission_comment || <span className="muted-dash">—</span>}
+              </WinRow>
+            </dl>
+          </section>
+        ) : null}
       />
     )
   }
@@ -4034,10 +3725,6 @@ function DcRequestsPage() {
                       <span className="mcard-label">Ответственный</span>
                       <span className="mcard-value">{responsibleOf(req).name || '—'}</span>
                     </div>
-                    <div className="mcard-row">
-                      <span className="mcard-label">Ориент. срок</span>
-                      <span className="mcard-value">{req.expected_approval_date ? formatShortDate(req.expected_approval_date) : '—'}</span>
-                    </div>
                     {/* Итог сверки с договором: на телефоне — строкой, клик открывает
                         то же окно с заключением и файлами. */}
                     <div className="mcard-row">
@@ -4096,7 +3783,6 @@ function DcRequestsPage() {
                       </div>
                     )}
                   </div>
-                  {renderNote(req)}
                   <div className="mcard-foot">
                     {docsCount > 0 && <span className="mcard-chip" aria-label={`Файлов: ${docsCount}`}><PaperclipIcon size={12} /> {docsCount}</span>}
                     <div className="mcard-actions">
@@ -4466,17 +4152,6 @@ function DcRequestsPage() {
                   </div>
                 ))}
 
-                {/* task 365: ориентировочный срок согласования */}
-                <div className="form-group full-width">
-                  <label>Ориентировочный срок согласования</label>
-                  <input
-                    type="date"
-                    name="expected_approval_date"
-                    value={formData.expected_approval_date}
-                    onChange={handleInputChange}
-                  />
-                </div>
-
                 <div className="form-group full-width">
                   <label>Ответственный сотрудник</label>
                   <FilterDropdown
@@ -4711,33 +4386,7 @@ function DcRequestsPage() {
               <button className="modal-close" onClick={() => setHistoryFor(null)} aria-label="Закрыть">×</button>
             </div>
             <div className="dcr-history-body">
-              {historyLoading ? (
-                <div className="loading">Загрузка...</div>
-              ) : historyRows.length === 0 ? (
-                <div className="dcr-history-empty">
-                  <p>Записей нет.</p>
-                  <p className="dcr-history-hint">
-                    История ведётся с момента подключения этой функции — более ранние изменения
-                    не фиксировались.
-                  </p>
-                </div>
-              ) : (
-                <ul className="audit-list">
-                  {historyRows.map(ev => (
-                    <li key={ev.id} className="audit-item">
-                      <div className="audit-meta">
-                        <span className="audit-type">{EVENT_LABEL[ev.event_type] || ev.event_type}</span>
-                        <span className="audit-date">{formatDateTime(ev.changed_at)}</span>
-                      </div>
-                      <div className="audit-desc">{ev.description || '—'}</div>
-                      <div className="audit-who">
-                        {ev.changed_by_name || 'без имени'}
-                        {ev.changed_by_role ? ` (${ev.changed_by_role})` : ''}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <DcHistory key={historyFor.id} requestId={historyFor.id} revision={historyRev} />
             </div>
             <div className="modal-footer">
               <button type="button" className="btn-secondary" onClick={() => setHistoryFor(null)}>Закрыть</button>

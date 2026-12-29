@@ -5,7 +5,6 @@
 import {
   STATUS_OPTIONS, STO_STATUS_OPTIONS, SUBMISSION_LABEL, stoStatusOf, submissionOf,
 } from '../../../utils/dcRequestOptions.js'
-import { dueState } from '../../../utils/docCheckHelpers.js'
 
 const paint = (options, colors, closed) => options.map(o => ({
   value: o.value, label: o.label, short: o.short || o.label, color: colors[o.value], closed: closed.includes(o.value),
@@ -57,12 +56,10 @@ const createdSec = r => new Date(r.created_at).getTime() / 1000
 export const orderOf = (set, r) => (Number.isFinite(r[set.order]) ? r[set.order] : createdSec(r))
 
 const newest = (a, b) => createdSec(b) - createdSec(a)
-const dueOf = r => r.expected_approval_date || '9999'
 export const COLUMN_SORTS = {
   manual: { label: 'Свой порядок', short: '', compare: set => (a, b) => (orderOf(set, b) - orderOf(set, a)) || newest(a, b) },
   newest: { label: 'Новые сверху', short: 'Новые', compare: () => newest },
   oldest: { label: 'Старые сверху', short: 'Старые', compare: () => (a, b) => newest(b, a) },
-  due: { label: 'Ближайший срок сверху', short: 'Срок', compare: () => (a, b) => dueOf(a).localeCompare(dueOf(b)) || newest(a, b) },
 }
 const CYCLE = Object.keys(COLUMN_SORTS)
 export const sortKey = (set, column) => `${set.key}:${column}`
@@ -125,10 +122,6 @@ export function firstHidden(list, draggedId, limit) {
   const rest = list.filter(r => r.id !== draggedId)
   return rest[at >= 0 && at < limit ? limit - 1 : limit]?.id ?? null
 }
-
-// Срок согласования — теми же правилами, что срок заявки ДП/ДС (просрочен, сегодня, скоро); у завершённой не подсвечивается.
-export const asDue = r => ({ due_date: r.expected_approval_date, status: r.status === 'completed' ? 'done' : 'in_progress' })
-export const dueStateOf = r => dueState(asDue(r))
 
 // Выбор в браузере: вид, набор колонок, порядок колонок, «Скрыть «Завершено»».
 export const KEYS = { view: 'dcRequests:view', set: 'dcRequests:boardSet', sorts: 'dcRequests:boardSorts', hide: 'dcRequests:boardHideDone', scroll: 'dcRequests:boardScroll' }

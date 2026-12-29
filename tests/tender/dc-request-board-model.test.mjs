@@ -3,8 +3,8 @@
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  BOARD_SETS, CLOSED_PAGE, COLUMN_SORTS, KEYS, ORDER_LIMIT, SET_KEYS, asDue, availableSetKeys, canMoveIn, canPlaceIn, columnOf,
-  dueStateOf, firstHidden, hasOrderColumns, nextSort, orderOf, placeFor, readStored, shownPlace, sortKey, sortOf, wherePrevious,
+  BOARD_SETS, CLOSED_PAGE, COLUMN_SORTS, KEYS, ORDER_LIMIT, SET_KEYS, availableSetKeys, canMoveIn, canPlaceIn, columnOf,
+  firstHidden, hasOrderColumns, nextSort, orderOf, placeFor, readStored, shownPlace, sortKey, sortOf, wherePrevious,
   writeStored,
 } from '../../src/pages/dc-requests-board/model/board.js'
 import { createEditTracker, writeWithin } from '../../src/pages/dc-requests-board/model/writes.js'
@@ -45,7 +45,7 @@ describe('Наборы колонок и порядок', () => {
     assert.equal(orderOf(BOARD_SETS.sto, rows[2]), BASE + 50)
   })
 
-  it('по дате и сроку; кнопка порядка ходит по кругу, незнакомое — свой порядок', () => {
+  it('по дате создания; кнопка порядка ходит по кругу, незнакомое и прежний «по сроку» — свой порядок', () => {
     const rows = [
       card('a', 0, null, { expected_approval_date: '2027-01-10' }), card('b', 100),
       card('c', 50, null, { expected_approval_date: '2027-01-05' }),
@@ -53,19 +53,11 @@ describe('Наборы колонок и порядок', () => {
     const by = mode => [...rows].sort(COLUMN_SORTS[mode].compare(set)).map(r => r.id)
     assert.deepEqual(by('newest'), ['b', 'c', 'a'])
     assert.deepEqual(by('oldest'), ['a', 'c', 'b'])
-    assert.deepEqual(by('due'), ['c', 'a', 'b'])
-    assert.equal(sortOf({ 'stage:in_work': 'due' }, sortKey(set, 'in_work')), 'due')
-    assert.equal(sortOf({ 'stage:in_work': 'мусор' }, sortKey(set, 'in_work')), 'manual')
+    assert.deepEqual(Object.keys(COLUMN_SORTS), ['manual', 'newest', 'oldest'])
+    assert.equal(sortOf({ 'stage:in_work': 'oldest' }, sortKey(set, 'in_work')), 'oldest')
+    for (const saved of ['due', 'мусор']) assert.equal(sortOf({ 'stage:in_work': saved }, sortKey(set, 'in_work')), 'manual', saved)
     assert.equal(sortOf(null, 'stage:in_work'), 'manual')
-    assert.deepEqual(['manual', 'newest', 'oldest', 'due'].map(nextSort), ['newest', 'oldest', 'due', 'manual'])
-  })
-
-  it('срок: у завершённой не подсвечивается', () => {
-    const late = { expected_approval_date: '2020-01-01', status: 'in_work' }
-    assert.equal(dueStateOf(late), 'overdue')
-    assert.equal(dueStateOf({ ...late, status: 'completed' }), 'closed')
-    assert.equal(dueStateOf({ status: 'in_work' }), 'none')
-    assert.deepEqual(asDue(late), { due_date: '2020-01-01', status: 'in_progress' })
+    assert.deepEqual(['manual', 'newest', 'oldest'].map(nextSort), ['newest', 'oldest', 'manual'])
   })
 })
 

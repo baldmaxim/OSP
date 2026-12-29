@@ -7,16 +7,29 @@ import { deleteDocument } from './s3'
 // (services/docCheckCard.js, services/dcRequestTalk.js). Автора и время сообщения ставит база (триггер), клиент их не шлёт.
 //   table — таблица сообщений; stateRpc, markRpc — функции «прочитано»; upload(id, file) — черновик вложения: строка s3_documents заявки
 //   категории «обсуждение». Пока сообщение не ушло, автор может его убрать (removeDraft); отправленный не меняется и не удаляется.
-export function createDiscussionService({ table, stateRpc, markRpc, upload }) {
+//   noteColumn — в таблице бывает отметка «Примечание» (is_note): её читаем и для чисел на карточках.
+export function createDiscussionService({ table, stateRpc, markRpc, upload, noteColumn = false }) {
+  // Колонки отметки в базе ещё нет (портал новее неё, миграция 20270427) — узнаём по первому отказу и больше не спрашиваем.
+  let askNote = noteColumn
+  const readCounted = (columns) => fetchAllRows((from, to) => db.from(table).select(columns)
+    .order('request_id', { ascending: true }).order('id', { ascending: true }).range(from, to))
   return Object.freeze({
     upload,
 
     // Число сообщений на карточках доски: всё разом, а не запросом на заявку. Потолок 1000 строк на ответ — поэтому постранично.
     // Автор и время — для непрочитанных (myId — вошедший: свои сообщения не новые). Текст не читаем.
     async fetchCounts(myId = null) {
-      const comments = await fetchAllRows((from, to) => db.from(table).select('request_id, author_user_id, created_at')
-        .order('request_id', { ascending: true }).order('id', { ascending: true }).range(from, to))
-      return cardCountsById(comments, myId)
+      const columns = 'request_id, author_user_id, created_at'
+      if (askNote) {
+        try {
+          return cardCountsById(await readCounted(`${columns}, is_note`), myId)
+        } catch (err) {
+          // Только «нет этой колонки» (PostgreSQL 42703 — так отвечают и PostgREST, и шлюз); прочие отказы — наружу.
+          if (err?.code !== '42703' || !/is_note/.test(String(err.message))) throw err
+          askNote = false
+        }
+      }
+      return cardCountsById(await readCounted(columns), myId)
     },
 
     fetchComments(requestId) {

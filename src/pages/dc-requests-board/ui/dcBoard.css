@@ -26,7 +26,6 @@
 .dcb-track { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; }
 .dcb-track i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .dcb-track b { font-weight: 500; color: var(--text-primary); }
-.dcb-verdict { padding: 0 0.375rem; border: 1px solid; border-radius: 4px; font-weight: 500; }
 .dcb-more { flex: none; padding: 0.4375rem; border: 1px dashed var(--border-color-dark, var(--border-color)); border-radius: 8px; background: var(--bg-secondary); color: var(--ui-link); font: inherit; font-size: var(--ui-hint); font-weight: 500; cursor: pointer; }
 .dcb-more:hover { border-color: var(--ui-link); }
 .dcb-more:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
@@ -46,16 +45,39 @@
 
 /* ── Окно заявки ── */
 .doc-check-page.dcb-window-host { padding: 0; }
-.doc-check-page .dcb-window.modal { width: min(66rem, calc(100vw - 2rem)); height: auto; max-height: calc(100vh - 2rem); outline: none; }
+/* Высота постоянная: вкладки разной длины не дёргают окно. */
+.doc-check-page .dcb-window.modal { width: min(66rem, calc(100vw - 2rem)); height: min(48rem, calc(100vh - 2rem)); max-height: none; outline: none; }
 /* Справа обсуждение — окно размером с окно заявки ДП/ДС; высота постоянная: поле ввода не ездит с длиной переписки. */
 @media (min-width: 641px) {
   .doc-check-page .dcb-window.has-talk.modal { width: min(104rem, calc(100vw - 2rem)); height: min(64rem, calc(100vh - 2rem)); }
 }
+/* Спрятанная вкладка: без этого правила display сетки «Общей» сильнее атрибута hidden. */
+.doc-check-page .dcb-window .dc-detail-body[hidden] { display: none; }
+/* «ОКС» и «История» берут фокус клавиатуры. Рамку даёт общий стиль портала (workUi.css); здесь она внутрь — иначе окно её обрезает,
+   а нижние углы скруглены, как у самого окна. */
+.doc-check-page .dcb-window.modal .dc-detail-body:focus-visible { outline-offset: -2px; border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+/* «Общая»: справа расчётная часть — колонки поровну, переписка чуть уже, чем у ДП/ДС: сумма, отклонение и процент — в одну строку.
+   Столбцом (описание, документы, заявка, расчётная часть — как в разметке), когда двум колонкам тесно. */
+@media (min-width: 769px) {
+  .doc-check-page .dcb-window .dc-detail-body.dc-general.has-talk { grid-template-columns: minmax(0, 1fr) minmax(22rem, 0.5fr); }
+}
+@media (min-width: 1181px) { .dcb-window.has-talk .dc-info { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+@media (max-width: 1180px) { .dcb-window.has-talk .dc-info { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1000px) { .dcb-window:not(.has-talk) .dc-info { grid-template-columns: minmax(0, 1fr); } }
+.dcb-window .audit-desc { overflow-wrap: anywhere; }
+/* Перенесённое примечание: подпись — сразу за автором, дата остаётся у правого края. */
+.dcb-window .dc-talk-note { margin-right: auto; padding: 0 0.375rem; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-secondary); font-size: var(--ui-hint); font-weight: var(--ui-medium); color: var(--text-secondary); }
+/* Шапка узкого сообщения переносит дату на свою строку — и там она справа. */
+.dcb-window .dc-talk-msg.is-note .dc-talk-time { margin-left: auto; }
+.dcb-window .dcb-oks .dcr-sub-comment { min-height: 5rem; }
 .dcb-win-actions { display: flex; align-items: center; gap: 0.5rem; --ui-control-h: 1.875rem; }
 .dcb-window .dc-box { overflow: visible; }
 .dcb-window .dc-box-head { border-radius: 8px 8px 0 0; }
 .dcb-window .dcb-pad { padding: 0.5rem 0.75rem 0.625rem; }
-.dcb-window .dcb-amounts { max-width: 28rem; }
+.dcb-window .dcb-amounts { max-width: 36rem; }
+.dcb-window .dcb-calc-rows { border-top: 1px solid var(--border-color); }
+/* Длинное заключение окно не растягивает: целиком — в окне итога по щелчку. */
+.dcb-conclusion { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin: 0 0.75rem 0.625rem; font-size: var(--ui-th); line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
 .dcb-window .dcr-wrap-select { display: inline-flex; max-width: 100%; }
 .dcb-window .dcr-wrap-select-face { font-size: var(--ui-th); line-height: 1.25rem; }
 .dcb-window .dcr-sub-resp, .dcb-window .dcr-resp-line, .dcb-window .dcr-verdict-add, .dcb-window .dcr-verdict-badge { margin-top: 0 !important; }
@@ -65,10 +87,8 @@
 .dcb-window .dcb-hint { margin-top: 0.125rem; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
 .dcb-window .dcb-meta { margin-top: 0.125rem; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
 /* Значения справа — одним размером, из каких бы готовых частей реестра они ни были. */
-.dcb-window .dc-row-kv dd, .dcb-window .dc-row-kv dd :is(.dcr-wrap-select-face, .dcr-resp-name, .dcr-contract-link, .dcr-contract-none, .dcr-meta-deadline-value, .dcr-meta-deadline-link, .fdrop-trigger, .fdrop-value, .dcr-resp-line, .dcr-resp-person) { font-size: var(--ui-th) !important; line-height: 1.25rem; }
+.dcb-window .dc-row-kv dd, .dcb-window .dc-row-kv dd :is(.dcr-wrap-select-face, .dcr-resp-name, .dcr-contract-link, .dcr-contract-none, .fdrop-trigger, .fdrop-value, .dcr-resp-line, .dcr-resp-person) { font-size: var(--ui-th) !important; line-height: 1.25rem; }
 .doc-check-page .dc-head a.dc-mode-toggle, .doc-check-page .dc-toolbar a.dc-mode-toggle { text-decoration: none; }
-/* Окошко срока рисуется в <body> и должно лежать над окном заявки. */
-body > .dcr-deadline-popover { z-index: 1310; }
 
 /* «Доска | Реестр» в шапке реестра. */
 .dc-requests-page .registry-header .dc-view-switch { margin-right: auto; margin-left: 0.5rem; }
@@ -85,5 +105,6 @@ body > .dcr-deadline-popover { z-index: 1310; }
   .dcb-window .dc-detail-head { flex-wrap: wrap; }
   .dcb-win-actions { width: 100%; --ui-control-h: 2.375rem; }
   .dcb-win-actions .modal-close { margin-left: auto; }
+  .dcb-window .dc-detail-tab { min-height: 2.5rem; }
   .dcb-more { min-height: 2.5rem; }
 }

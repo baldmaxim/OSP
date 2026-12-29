@@ -1,7 +1,8 @@
 // «Отчёты → Заявки на ДС»: расчёт статистики (без браузера) — этапы, суммы «Было подано» / «Утверждено»,
-// просрочка срока утверждения, итог проверки, задачи, события за период, разрезы и фильтры.
+// итог проверки, задачи, события за период, разрезы и фильтры. Срока согласования в отчёте нет.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   buildDcDynamics, completionTimes, computeDcStats, filterDcRequests,
 } from '../../src/utils/dcRequestStats.js'
@@ -25,19 +26,19 @@ function req(id, over = {}) {
 }
 
 const ROWS = [
-  // Проверка по договору, создана сегодня, срок через 3 дня, сумма подана.
+  // Проверка по договору, создана сегодня, сумма подана. Даты в expected_approval_date остались в базе.
   req('r1', { status: 'contract_check', created_at: at(2026, 10, 21, 9), expected_approval_date: '2026-10-24', amount_before: 1000000 }),
-  // Итог проверки: проверена вчера (на неделе) с замечаниями, срок вчера — просрочена.
+  // Итог проверки: проверена вчера (на неделе) с замечаниями, дата согласования прошла.
   req('r2', {
     status: 'check_result', check_status: 'matches_with_remarks', created_at: at(2026, 10, 15), checked_at: at(2026, 10, 20),
     expected_approval_date: '2026-10-20', amount_before: 500000, dc_request_tasks: [{ id: 't1', is_completed: false }, { id: 't2', is_completed: true }],
   }),
-  // В работе, без срока, другой ответственный, объект гарантийного отдела.
+  // В работе, другой ответственный, объект гарантийного отдела.
   req('r3', {
     object_id: OBJ_B.id, objects: OBJ_B, responsible_contact_id: null, responsible: null, check_status: 'matches',
     checked_at: at(2026, 9, 10), created_at: at(2026, 9, 5), ds_type: 'extra_out_contract', material_type: 'tolling',
   }),
-  // Завершена в этом месяце: подано 2 млн, утверждено 1,8 млн; срок прошёл, но завершённая не просрочена.
+  // Завершена в этом месяце: подано 2 млн, утверждено 1,8 млн.
   req('r4', {
     status: 'completed', check_status: 'matches', checked_at: at(2026, 9, 12), created_at: at(2026, 9, 2),
     amount_before: 2000000, amount_after: 1800000, expected_approval_date: '2026-10-01',
@@ -76,12 +77,21 @@ describe('Отчёты: статистика заявок на ДС', () => {
     assert.equal(s.amounts.withoutAmount, 1)
   })
 
-  it('сроки: просрочка только у незавершённых, «скоро» — в пределах 7 дней, без срока', () => {
-    assert.equal(s.deadlines.overdue, 1)
-    assert.equal(s.deadlines.overdueList[0].id, 'r2')
-    assert.equal(s.deadlines.overdueList[0].days, 1)
-    assert.equal(s.deadlines.dueSoon, 1)
-    assert.equal(s.deadlines.noDeadline, 1)
+  it('прошедшая дата согласования ничего не меняет, сроков и просрочки в расчёте нет', () => {
+    const past = ROWS.map(r => ({ ...r, expected_approval_date: '2020-01-01' }))
+    const without = ROWS.map(r => ({ ...r, expected_approval_date: null }))
+    assert.deepEqual(computeDcStats(past, completed, NOW), computeDcStats(without, completed, NOW))
+    assert.equal('deadlines' in s, false)
+    const groups = [s.byObject, s.byResponsible, s.byCounterparty, s.byDsType, s.byMaterial].flat()
+    assert.equal(groups.some(g => 'overdue' in g), false)
+  })
+
+  it('в отчёте нет плитки, столбца и таблицы просрочки, дата согласования не запрашивается', () => {
+    const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
+    const view = read('src/components/reports/DcRequestStats.jsx')
+    assert.doesNotMatch(view, /expected_approval_date|[Пп]росроч|[Сс]рок|overdue|deadlines/)
+    assert.doesNotMatch(read('src/utils/dcRequestStats.js'), /expected_approval_date|overdue|deadlines/)
+    assert.doesNotMatch(read('src/pages/ReportsPage.css'), /\.dcs-overdue/)
   })
 
   it('итог проверки, задачи, медианы', () => {
@@ -103,7 +113,7 @@ describe('Отчёты: статистика заявок на ДС', () => {
   })
 
   it('разрезы: «Не назначен» и «Не указан» — в конце, справочники в своём порядке', () => {
-    assert.deepEqual(s.byResponsible.map(g => [g.name, g.total, g.overdue]), [['Иванов И. И.', 4, 1], ['Не назначен', 1, 0]])
+    assert.deepEqual(s.byResponsible.map(g => [g.name, g.total]), [['Иванов И. И.', 4], ['Не назначен', 1]])
     assert.deepEqual(s.byObject.map(g => [g.name, g.total]), [['ЖК Альфа', 4], ['ЖК Бета', 1]])
     assert.deepEqual(s.byDsType.map(g => g.name), ['Изменение ПСДЦ', 'Доп. работы вне договора'])
     assert.deepEqual(s.byMaterial.map(g => [g.name, g.total]), [['Давальческие (М-15)', 1], ['Не указан', 4]])
