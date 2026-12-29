@@ -1,8 +1,8 @@
-// Номер договора присваивает база (миграция 20270429_contract_number_auto, решения владельца 29.12.2026) на слепке схемы прода.
+// Номер договора присваивает база (миграция 20270431_contract_number_auto, решения владельца 29.12.2026) на слепке схемы прода.
 // Люди, объекты и подрядчики вымышленные. Одни и те же проверки — на двух стендах:
-//   • «Supabase» — supabase/migrations/20270429…;
+//   • «Supabase» — supabase/migrations/20270431…;
 //   • «база Яндекса» — тот же слепок с заготовкой закрытой схемы, счётчик — по migration/yandex/20270110 (правила действуют и на
-//     владельца), таблицы и функции — у учётки без прав суперпользователя, миграция — migration/yandex/20270429….
+//     владельца), таблицы и функции — у учётки без прав суперпользователя, миграция — migration/yandex/20270431….
 //     Это не копия прода: роли и загрузка настоящими инструментами переноса — блок «на копии прода» внизу (нужна копия).
 // Что держит база:
 //   • двое одновременно — разные номера; отменённая запись номер возвращает; у каждого кода свой счётчик;
@@ -21,13 +21,13 @@ import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCo
 import { candidateMigrations } from '../db/lib/rights.mjs'
 import { fullNumberKey, moscowYear } from '../../src/utils/contractNumbering.js'
 
-const NAME = '20270429_contract_number_auto'
+const NAME = '20270431_contract_number_auto'
 const file = (...p) => path.join(ROOT, ...p)
 const read = (p) => fs.readFileSync(p, 'utf8')
 const SUPABASE = file('supabase', 'migrations', `${NAME}.sql`)
 const YANDEX = file('migration', 'yandex', `${NAME}.sql`)
 const YANDEX_CHECK = file('migration', 'yandex', `${NAME}.check.sql`)
-const CHECK = file('migration', 'backup', 'checks', '20270429.sql')
+const CHECK = file('migration', 'backup', 'checks', '20270431.sql')
 const ROLLBACK = file('migration', 'rollback', `${NAME}_rollback.sql`)
 const OWNER = 'num_owner'
 

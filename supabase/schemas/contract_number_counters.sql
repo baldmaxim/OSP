@@ -28,7 +28,7 @@ CREATE POLICY contract_number_counters_read ON contract_number_counters FOR SELE
 CREATE UNIQUE INDEX IF NOT EXISTS contracts_scheme_number_uniq ON contracts (contract_number_key(contract_number))
   WHERE record_type = 'dp' AND contract_number_key(contract_number) IS NOT NULL;
 
--- Номер присваивает база (миграция 20270429_contract_number_auto):
+-- Номер присваивает база (миграция 20270431_contract_number_auto):
 --   contract_number_full_key(text)  — ключ полного номера, в том числе не по схеме; NULL — номера нет (пусто, «б/н», прочерк);
 --   contract_number_issue(uuid)     — следующий номер объекта: увеличивает счётчик в той же транзакции, пропускает занятые; NULL — кода нет;
 --   contracts_number_assign()       — BEFORE INSERT OR UPDATE OF contract_number, number_source, record_type, deleted_at ON contracts:

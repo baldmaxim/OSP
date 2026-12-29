@@ -85,7 +85,7 @@ BSMContractorRatesPage, BSMRatesPage, BSMComparisonPage, BSMSelectionPage, Contr
 | contracts | ContractsPage, ContractDetailPage, ContractsImportModal | E(contracts); **окончательное удаление — isAdmin** |
 | contract_counterparties, contract_appendices, contract_advance_schedule | ContractsPage, ContractDetailPage | E(contracts) |
 | contract_number_counters (20270110) | — (ContractsPage, ContractNumberingModal только читают) | читает сотрудник; пишет только триггер договоров `contracts_number_counter`; номер по схеме у договоров не повторяется (`contracts_scheme_number_uniq`) |
-| contracts.contract_number, number_source (20270429) | ContractsPage, ContractsImportModal, триггер доски заявок | E(contracts), **и в базе** (триггер `contracts_number_assign`): номер присваивает база; свой номер новому договору и правка присвоенного — только `is_admin()`; импорт (`number_source = 'import'`) — с номером из файла; повтор полного номера — отказ |
+| contracts.contract_number, number_source (20270431) | ContractsPage, ContractsImportModal, триггер доски заявок | E(contracts), **и в базе** (триггер `contracts_number_assign`): номер присваивает база; свой номер новому договору и правка присвоенного — только `is_admin()`; импорт (`number_source = 'import'`) — с номером из файла; повтор полного номера — отказ |
 | objects.contract_code (20270110) | ContractNumberingModal | **в базе:** меняет только `is_admin()` (триггер `objects_contract_code_guard`) |
 | contract_attachments | — (только чтение) | — |
 | contract_audit_log | ContractsPage, ContractDetailPage | пишется при правках |

@@ -11,8 +11,8 @@ CREATE TABLE IF NOT EXISTS contracts (
   -- Родительский договор для будущих ДС (не является ID самого ДС).
   parent_contract_id UUID REFERENCES contracts(id) ON DELETE SET NULL,
   contract_number VARCHAR(100),             -- необязателен; у договоров (dp) номер присваивает и проверяет на повтор база: триггер
-                                            -- contracts_number_assign (20270429, contract_number_counters.sql). Прежние повторы остаются
-  -- Откуда номер договора (20270429): scheme — присвоен базой, manual — вписал администратор, request — из заявки «Проверка ДП»,
+                                            -- contracts_number_assign (20270431, contract_number_counters.sql). Прежние повторы остаются
+  -- Откуда номер договора (20270431): scheme — присвоен базой, manual — вписал администратор, request — из заявки «Проверка ДП»,
   -- import — из Excel; NULL — внесён до миграции или ДС.
   number_source TEXT CONSTRAINT contracts_number_source_check CHECK (number_source IN ('scheme', 'manual', 'request', 'import')),
   -- Ключ полного номера для сравнения на повтор, вычисляет база.

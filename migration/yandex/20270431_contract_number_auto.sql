@@ -1,6 +1,6 @@
 -- Номер договора подряда присваивает база: КОД ОБЪЕКТА-ДП-ГГ-НОМЕР во всех путях создания, полный номер не повторяется (решения
 -- владельца 29.12.2026). Схема, коды объектов и счётчик — 20270110; здесь — выдача, защита от повторов и договоры из заявок.
--- Тело (от «DO $$» до «── Права») — то же, что supabase/migrations/20270429_contract_number_auto.sql.
+-- Тело (от «DO $$» до «── Права») — то же, что supabase/migrations/20270431_contract_number_auto.sql.
 --
 --  • Форма нового договора: номер ставит база при сохранении; свой номер вписывает только администратор.
 --  • «Заключение ДП» — номер сразу при подаче. «Проверка ДП» — номер документа, если он свободен; пуст или занят — по схеме.
@@ -8,8 +8,8 @@
 --  • У объекта нет кода — договор без номера; потом — «Присвоить» в форме договора.
 --  • Заявка ушла из «Новых» в «Отмену заявки» или «Нет визы ИВ» — договор или ДС остаётся «Новой заявкой», а не «В работе».
 --  • Договоры, внесённые раньше, не меняются: номера не присваиваются, повторы остаются. Номера ДС — как раньше.
--- Нужны 20270110, 20270226 и 20270228. Повтор безопасен. Проверка — 20270429_contract_number_auto.check.sql, для прода —
--- migration/backup/checks/20270429.sql; откат — migration/rollback/20270429_contract_number_auto_rollback.sql. В нерабочее время: колонка
+-- Нужны 20270110, 20270226 и 20270228. Повтор безопасен. Проверка — 20270431_contract_number_auto.check.sql, для прода —
+-- migration/backup/checks/20270431.sql; откат — migration/rollback/20270431_contract_number_auto_rollback.sql. В нерабочее время: колонка
 -- number_key ненадолго блокирует договоры. Сайт — сразу следом: прежняя страница импортирует номера только у администратора.
 DO $$
 BEGIN
@@ -54,7 +54,7 @@ ALTER TABLE public.contracts DROP CONSTRAINT IF EXISTS contracts_number_source_c
 ALTER TABLE public.contracts ADD CONSTRAINT contracts_number_source_check
   CHECK (number_source IS NULL OR number_source IN ('scheme', 'manual', 'request', 'import'));
 COMMENT ON COLUMN public.contracts.number_source IS
-  'Откуда номер договора: scheme — по схеме объекта (присвоила база; номер пуст — у объекта не было кода), manual — вписал администратор, request — из заявки «Проверка ДП», import — из файла Excel; NULL — договор внесён до 20270429 или это ДС';
+  'Откуда номер договора: scheme — по схеме объекта (присвоила база; номер пуст — у объекта не было кода), manual — вписал администратор, request — из заявки «Проверка ДП», import — из файла Excel; NULL — договор внесён до 20270431 или это ДС';
 
 ALTER TABLE public.contracts
   ADD COLUMN IF NOT EXISTS number_key text GENERATED ALWAYS AS (public.contract_number_full_key(contract_number)) STORED;
