@@ -1585,6 +1585,10 @@ if (NUMBERING === 'legacy') {
       }
     } else if (row.number_source === 'assign') {
       if (own(old.contract_number)) { row.contract_number = old.contract_number; row.number_source = old.number_source; return null }
+      // Прежний номер формы должен быть тем же, что в базе.
+      if (String(row.contract_number ?? '').trim() !== String(old.contract_number ?? '').trim()) {
+        return refuse('23514', 'Номер договора уже изменили — откройте договор заново')
+      }
       if (kind && !codeKey(object?.contract_code)) return refuse('23514', 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор')
       return issue()
     } else if ((number || '') !== (old.contract_number || '')) {

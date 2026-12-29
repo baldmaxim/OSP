@@ -76,7 +76,7 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
     page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource|счётчики номеров|Не удалось проверить колонки/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', async (d) => { dialogs.push(d.message()); await (page.__answer === false ? d.dismiss() : d.accept()) })
     await page.addInitScript(() => { try { localStorage.clear() } catch { /* нет */ } })
-    if (init) await page.addInitScript(init)
+    if (init) await page.addInitScript(...[].concat(init))
     await page.goto(`${card ? stand.url.replace('index.html', 'contract-card-stand.html') : stand.url}?${query}`)
     if (card) await page.locator('.info-row', { hasText: 'Путь к папке' }).waitFor({ timeout: 120000 })
     else if (empty) await page.locator('.cr-header-actions button', { hasText: '+ Добавить договор' }).waitFor({ timeout: 120000 })
@@ -355,6 +355,135 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
   })
 
   const history = (page) => page.evaluate(() => window.__fakeDb.contract_audit_log.map((e) => e.description))
+  // «История» пишется после ответа базы: ждём нужное число записей.
+  const historyOf = async (page, count) => {
+    await page.waitForFunction((n) => (window.__fakeDb.contract_audit_log || []).length >= n, count)
+    return history(page)
+  }
+
+  // «б/н» база считает пустым номером и выдаёт свой — страница говорит это до сохранения и пишет в «Историю» номер из ответа.
+  for (const typed of ['б/н', 'б/н от 01.02.2026']) {
+    it(`администратор вписал «${typed}»: подпись называет будущий номер, в «Истории» — он же`, async () => {
+      const { page, errors, dialogs, close } = await open(AUTO)
+      try {
+        await spy(page)
+        await openForm(page)
+        await pickObject(page, 'Северный квартал')
+        await pickCounterparty(page)
+        await page.locator(NUMBER).fill(typed)
+        assert.equal(await hint(page), `Это не номер — при сохранении присвоится по счётчику 20${YY} года (код СЕВ): ${NO(5)}.`)
+        await submit(page)
+        await saved(page)
+        assert.equal((await sent(page))[0].contract_number, null)
+        assert.deepEqual(await inserted(page), { number: NO(5), source: 'scheme', kind: 'podryad' })
+        assert.deepEqual(await historyOf(page, 1), [`Создан договор № ${NO(5)}`])
+        assert.deepEqual(dialogs, [])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  it('«б/н» у объекта без кода: договор без номера, в «Истории» так и сказано', async () => {
+    const { page, errors, dialogs, close } = await open(AUTO)
+    try {
+      await openForm(page)
+      await pickObject(page, 'Нурлы')
+      await pickCounterparty(page)
+      await page.locator(NUMBER).fill('б/н')
+      assert.match(await hint(page), /^У объекта нет кода — договор сохранится без номера/)
+      await submit(page)
+      await saved(page)
+      assert.equal((await inserted(page)).number, null)
+      assert.deepEqual(await historyOf(page, 1), ['Создан договор (без номера)'])
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('номер для «Истории» — из ответа базы, а не из поля формы', async () => {
+    const { page, errors, close } = await open(AUTO)
+    try {
+      // База записала не то, что в поле.
+      await page.evaluate(() => {
+        const prev = window.__fakeAfter.contracts
+        window.__fakeAfter.contracts = (op, row, old) => { prev?.(op, row, old); if (op === 'insert') row.contract_number = 'ИЗ-БАЗЫ-1' }
+      })
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await pickCounterparty(page)
+      await page.locator(NUMBER).fill('СВОЙ-1')
+      await submit(page)
+      await saved(page)
+      assert.deepEqual(await historyOf(page, 1), ['Создан договор № ИЗ-БАЗЫ-1'])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  const colleague = (page, id, over) => page.evaluate(([x, patch]) => Object.assign(window.__fakeDb.contracts.find((c) => c.id === x), patch), [id, over])
+  const STALE = 'Ошибка: Номер договора уже изменили — откройте договор заново'
+
+  // «Присвоить» из открытой формы, а номер тем временем вписал коллега: база отказывает, набранное в форме остаётся, и повторное
+  // сохранение чужой номер не трогает — ни у договора без номера, ни там, где поле стёрли ради «Присвоить».
+  for (const [who, query, id, before] of [['юрист, номера не было', LAWYER, 5, ''], ['администратор, номер стёрт ради «Присвоить»', AUTO, 1, '1/26']]) {
+    it(`«Присвоить» из старой формы, ${who}: отказ, набранное на месте, чужой номер цел`, async () => {
+      const { page, errors, dialogs, close } = await open(query)
+      try {
+        await openEdit(page, id)
+        if (before) await page.locator(NUMBER).fill('')
+        await page.locator(KIND).selectOption('lease')
+        await page.locator('.cnum-apply').click()
+        await page.locator('.modal textarea[name="work_name"]').fill(`Работы ${id}, уточнённые`)
+        await colleague(page, `ctr-${id}`, { contract_number: '15/26-АР' })
+        await submit(page)
+        // Реестр перечитан — новый номер виден под формой.
+        await page.locator('tr.contract-row', { hasText: '15/26-АР' }).waitFor()
+        assert.deepEqual(dialogs, [STALE])
+        assert.equal(await page.locator('.modal textarea[name="work_name"]').inputValue(), `Работы ${id}, уточнённые`)
+        assert.equal(await page.locator(KIND).inputValue(), 'lease')
+        assert.equal(await page.locator(NUMBER).inputValue(), before)
+        assert.equal((await row(page, `ctr-${id}`)).number, '15/26-АР')
+
+        await spy(page)
+        await submit(page)
+        await saved(page)
+        assert.equal('contract_number' in (await sent(page))[0], false)
+        assert.deepEqual(await row(page, `ctr-${id}`), { number: '15/26-АР', source: null, kind: 'lease' })
+        assert.equal((await historyOf(page, 1)).some((text) => text.includes('Номер:')), false)
+        assert.deepEqual(dialogs, [STALE])
+        assert.deepEqual(errors.filter((e) => !/Ошибка сохранения договора/.test(e)), [])
+      } finally { await close() }
+    })
+  }
+
+  it('«Присвоить», а номер по схеме договору уже присвоен: он остаётся, «История» не говорит о присвоении', async () => {
+    const { page, errors, dialogs, close } = await open(LAWYER)
+    try {
+      await openEdit(page, 5)
+      await page.locator(KIND).selectOption('podryad')
+      await page.locator('.cnum-apply').click()
+      await colleague(page, 'ctr-5', { contract_number: NO(7), number_source: 'scheme', contract_kind: 'podryad' })
+      await submit(page)
+      await saved(page)
+      assert.deepEqual(await row(page, 'ctr-5'), { number: NO(7), source: 'scheme', kind: 'podryad' })
+      assert.deepEqual(await historyOf(page, 1), ['Обновлены данные документа (договор). Вид договора: — → Подряд'])
+      assert.deepEqual(dialogs, [`У договора уже есть номер ${NO(7)} — он остался.`])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('«Присвоить»: в «Истории» прежний и новый номер', async () => {
+    const { page, errors, dialogs, close } = await open(LAWYER)
+    try {
+      await openEdit(page, 4)
+      await pickObject(page, 'Северный квартал')
+      await page.locator('.cnum-apply').click()
+      await submit(page)
+      await saved(page)
+      assert.deepEqual(await historyOf(page, 1), [`Обновлены данные документа (договор). Номер: ЮГ-ДП-${YY}-002 → ${NO(5)} (присвоен по схеме объекта)`])
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 
   it('«История»: ручная смена вида названа, как смена контрагента', async () => {
     const { page, errors, close } = await open(LAWYER)
@@ -615,6 +744,29 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
+
+  // Ответ без «message» — тоже «неизвестно»: служба отвечает { error }, прокси — пустым телом или своей страницей.
+  const probeAnswers = (error) => {
+    window.__fakeHold = (q) => (q.table === 'contracts' && q.op === 'select' && ['number_source', 'contract_kind'].includes(q.cols) ? { error } : {})
+  }
+  for (const [what, error, shown] of [
+    ['ответ службы без «message»', { error: 'Internal error' }, 'Internal error'],
+    ['пустое тело', { message: '' }, 'нет ответа сервера'],
+    ['страница прокси 502', { message: '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body></body></html>' }, 'нет ответа сервера'],
+  ]) {
+    it(`колонки не проверены, ${what}: договор не сохранить, разметки на странице нет`, async () => {
+      const { page, errors, close } = await open(LAWYER, { init: [probeAnswers, error] })
+      try {
+        await openForm(page)
+        const block = page.locator('.modal form .cnum-block')
+        assert.equal((await block.innerText()).replace(/\s*Повторить$/, ''),
+          `Не удалось проверить, как присваиваются номера договоров: ${shown}. Пока это не проверено, сохранить договор и загрузить файл нельзя.`)
+        assert.equal(await page.locator('.modal form button[type="submit"]').isDisabled(), true)
+        assert.doesNotMatch(await page.locator('.modal').innerText(), /<html|502 Bad/)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
 
   it('колонки не проверены: «Повторить» в форме', async () => {
     const { page, errors, close } = await open(LAWYER, { init: probeFails })

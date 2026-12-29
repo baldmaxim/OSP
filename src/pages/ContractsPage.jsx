@@ -319,7 +319,7 @@ function ContractRegistry() {
   // numberManual — номер в форме набрал человек (в том числе стёр): пока не набрал, форма нового договора сама ставит
   // следующий номер выбранного объекта и меняет его при смене объекта; «Подставить» возвращает подстановку.
   const [numbering, setNumbering] = useState({ supported: null, counters: [], missing: false })
-  // Есть ли колонки номера и вида (loadContractNumberColumns): null — ответа ещё нет, { error } — проверить не удалось. Пока ответа
+  // Есть ли колонки номера и вида (loadContractNumberColumns): null — ответа ещё нет, failed — проверить не удалось. Пока ответа
   // нет, договор не сохраняют и из Excel не загружают: иначе новая страница повела бы себя как прежняя.
   const [numberColumns, setNumberColumns] = useState(null)
   const [showNumbering, setShowNumbering] = useState(false)
@@ -499,12 +499,7 @@ function ContractRegistry() {
 
   const checkNumberColumns = async () => {
     setNumberColumns(null)
-    try {
-      setNumberColumns(await loadContractNumberColumns())
-    } catch (err) {
-      console.error('Не удалось проверить колонки номера и вида договора:', err.message)
-      setNumberColumns({ error: err.message })
-    }
+    setNumberColumns(await loadContractNumberColumns())
   }
 
   const fetchCounterparties = async () => {
@@ -928,8 +923,8 @@ function ContractRegistry() {
   // Вид договора (миграция 20270431): колонки нет — ни списка, ни видов в номерах.
   const kindsEnabled = !!numberColumns?.kinds
   // Почему пока нельзя сохранить договор и загрузить файл; пусто — можно. У ДС номер свой, их это не касается.
-  const numberColumnsBlock = numberColumns?.error
-    ? `Не удалось проверить, как присваиваются номера договоров: ${numberColumns.error}. Пока это не проверено, сохранить договор и загрузить файл нельзя.`
+  const numberColumnsBlock = numberColumns?.failed
+    ? `Не удалось проверить, как присваиваются номера договоров: ${numberColumns.text}. Пока это не проверено, сохранить договор и загрузить файл нельзя.`
     : numberColumns ? '' : 'Загрузка справочников…'
   const divisionOf = useCallback((doc) => contractDivisionOf(doc, docIndex.byId), [docIndex])
   const divisionFilterOn = divisionEnabled && filterDivisions.length > 0
@@ -1332,8 +1327,9 @@ function ContractRegistry() {
     // Номер по схеме, набранный вручную: не тот код, не по порядку, уже выдавался — одно окно подтверждения.
     // Подставленный формой номер не переспрашиваем; занятый номер база всё равно не примет.
     const typedNumber = formData.contract_number.trim()
-    // Номер выдаст база: новый договор, где свой номер не вписан (или стёрт), и «Присвоить» у внесённого. Показанный номер — предварительный.
-    const baseAssigns = !isDsForm && numberAuto && (editingContract ? assignActive : !numberTypable || !numberManual || !typedNumber)
+    // Номер выдаст база: новый договор, где свой номер не вписан, стёрт или это «б/н» (для базы — пустой), и «Присвоить» у внесённого.
+    // Показанный номер — предварительный.
+    const baseAssigns = !isDsForm && numberAuto && (editingContract ? assignActive : !numberTypable || !numberManual || !fullNumberKey(typedNumber))
     const autoAssigned = !baseAssigns && !isDsForm && !editingContract && numbering.supported && !numberManual
       && !!schemeNumber && typedNumber === schemeNumber
     if (!isDsForm && !baseAssigns && numbering.supported && typedNumber && !autoAssigned) {
@@ -1398,13 +1394,22 @@ function ContractRegistry() {
       let contractId = editingContract?.id
       let savedDisplayId = editingContract?.display_id ?? null
       if (editingContract) {
+        // «Присвоить»: открытая форма могла отстать — настоящий прежний номер читаем перед записью.
+        let numberBefore = null
+        if (baseAssigns) {
+          const { data: current, error: readError } = await db.from('contracts').select('contract_number').eq('id', editingContract.id).single()
+          if (readError) throw readError
+          numberBefore = current.contract_number
+        }
         const write = db.from('contracts').update(payload).eq('id', editingContract.id)
         const { data, error } = await (baseAssigns ? write.select('id, contract_number').single() : write)
         if (error) throw error
         const assigned = baseAssigns ? data?.contract_number : null
-        const numberChange = assigned && assigned !== editingContract.contract_number
-          ? `. Номер: ${editingContract.contract_number || '—'} → ${assigned} (присвоен по схеме объекта)` : ''
-        if (assigned && schemeNumber && assigned !== schemeNumber) alert(`Договору присвоен номер ${assigned}: ${schemeNumber} успел получить другой договор.`)
+        // Номер по схеме, который у договора уже есть, база оставляет: тогда присвоения не было.
+        const issued = !!assigned && assigned !== numberBefore
+        const numberChange = issued ? `. Номер: ${numberBefore || '—'} → ${assigned} (присвоен по схеме объекта)` : ''
+        if (issued && schemeNumber && assigned !== schemeNumber) alert(`Договору присвоен номер ${assigned}: ${schemeNumber} успел получить другой договор.`)
+        else if (assigned && !issued && assigned !== editingContract.contract_number) alert(`У договора уже есть номер ${assigned} — он остался.`)
         const partyBefore = editingContract.counterparty_id || null
         const partyChange = partyBefore !== payload.counterparty_id
           ? `. Контрагент: ${partyLabel(contractParties(editingContract)[0])} → ${partyLabelById(formCounterpartyIds[0])}` : ''
@@ -1426,9 +1431,10 @@ function ContractRegistry() {
           }
         }
         if (error) throw error
-        if (baseAssigns) {
-          payload.contract_number = data?.contract_number || null
-          if (schemeNumber && payload.contract_number && payload.contract_number !== schemeNumber) reassigned = { from: schemeNumber, to: payload.contract_number }
+        // Для «Истории» и сообщений — номер из ответа базы: она могла выдать свой.
+        payload.contract_number = data?.contract_number || null
+        if (baseAssigns && schemeNumber && payload.contract_number && payload.contract_number !== schemeNumber) {
+          reassigned = { from: schemeNumber, to: payload.contract_number }
         }
         if (reassigned) alert(`Номер ${reassigned.from} успел получить другой договор — этому договору присвоен ${reassigned.to}.`)
         contractId = data?.id
@@ -1519,6 +1525,13 @@ function ContractRegistry() {
       alert(labelDocIds(contractLawyerSaveError(error), idIndex))
       // Кода у объекта уже нет (сняли, пока форма открыта): перечитываем объекты — «Присвоить» уходит, подпись называет причину.
       if (/^Номер не присвоен/.test(error.message)) { setNumberAssign(false); fetchObjects() }
+      // Номер изменили, пока форма открыта: перечитываем реестр, набранное в форме остаётся. Поле, стёртое ради «Присвоить», возвращаем
+      // к прежнему — иначе повторное сохранение стёрло бы чужой номер.
+      if (/^Номер договора уже изменили/.test(error.message)) {
+        setNumberAssign(false)
+        setFormData(prev => (fullNumberKey(prev.contract_number) ? prev : { ...prev, contract_number: editingContract?.contract_number || '' }))
+        fetchContracts()
+      }
     }
   }
 
@@ -1858,12 +1871,14 @@ function ContractRegistry() {
       return { state: 'manual', text: numberMatchesObject ? byScheme : typed ? 'Свой номер — не по схеме объекта.' : 'Без номера — договор подсветится в реестре.' }
     }
     if (!formObject) return { state: 'no-object', text: `Выберите объект — номер присвоится по схеме КОД-${kindMark(formKind)}-ГГ-NNN.` }
-    if (numberTypable && numberManual && typed) {
+    if (numberTypable && numberManual && fullNumberKey(typed)) {
       const byScheme = numberOtherKind ? 'Номер по схеме объекта, но другого вида договора.' : 'Номер по схеме объекта, вписан вручную.'
       return { state: 'manual', text: numberMatchesObject ? byScheme : 'Свой номер — не по схеме объекта.' }
     }
     if (!numbering.supported) return { state: 'auto', text: 'Номер присвоится при сохранении по схеме объекта.' }
     if (!schemeNext) return { state: 'no-code', text: 'У объекта нет кода — договор сохранится без номера. Код задаёт администратор: «Документы» → «Нумерация договоров».' }
+    // «б/н», «без номера», прочерк — для базы пустой номер: она выдаст свой.
+    if (numberManual && typed) return { state: 'auto', text: `Это не номер — при сохранении присвоится по счётчику ${schemeNext.year} года (код ${schemeNext.code}): ${schemeNumber}.` }
     return { state: 'auto', text: `Предварительный номер: присвоится при сохранении по счётчику ${schemeNext.year} года (код ${schemeNext.code}).${numberTypable ? ' Можно вписать свой.' : ''}` }
   })()
   const handleNumberInput = (e) => {
@@ -2660,7 +2675,7 @@ function ContractRegistry() {
             numberAuto={numberAuto}
             kinds={kindsEnabled}
             numbersBlock={numberColumnsBlock}
-            onRetryNumbers={numberColumns?.error ? checkNumberColumns : null}
+            onRetryNumbers={numberColumns?.failed ? checkNumberColumns : null}
             signalReview={signalCanEdit}
             onClose={() => setShowImportModal(false)}
             onImported={() => { setShowImportModal(false); fetchContracts() }}
@@ -3214,7 +3229,7 @@ function ContractRegistry() {
               {!isDsForm && numberColumnsBlock && (
                 <div className="ds-frozen-note cnum-block" role="alert">
                   {numberColumnsBlock}{' '}
-                  {numberColumns?.error && <button type="button" className="cnum-apply" onClick={checkNumberColumns}>Повторить</button>}
+                  {numberColumns?.failed && <button type="button" className="cnum-apply" onClick={checkNumberColumns}>Повторить</button>}
                 </div>
               )}
 
