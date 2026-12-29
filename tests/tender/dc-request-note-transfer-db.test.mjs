@@ -397,6 +397,32 @@ for (const stand of [
       assert.equal(count(sql, `request_id = '${r}'`), 1)
     })
 
+    it('отметку не принимает и запись из чужого триггера: без настройки зеркала и с настройкой другой заявки', () => {
+      const r = newRequest()
+      sql(`create table public.note_forger (request uuid);
+        create function public.note_forger_write() returns trigger language plpgsql as $f$
+        begin
+          insert into public.dc_request_comments (request_id, body, author_name, is_note) values (new.request, 'Подделка', 'Директор Д. Д.', true);
+          return null;
+        end $f$;
+        create trigger note_forger_write after insert on public.note_forger for each row execute function public.note_forger_write();`)
+      try {
+        // Возвращает подсказку отказа: по ней видно, что отказала именно защита отметки.
+        const forge = (setting) => sql(`begin; ${setting}
+          do $t$ declare h text; begin
+            insert into public.note_forger values ('${r}');
+          exception when others then
+            get stacked diagnostics h = pg_exception_hint;
+            raise exception 'отказ: %', h;
+          end $t$; commit;`)
+        assert.throws(() => forge(''), /отказ: dc_request_note_locked/, 'без настройки')
+        assert.throws(() => forge(`set local osp.dc_note_mirror = '${LONG}';`), /отказ: dc_request_note_locked/, 'настройка другой заявки')
+        assert.equal(count(sql, `request_id = '${r}'`), 0)
+      } finally {
+        sql('drop table public.note_forger; drop function public.note_forger_write()')
+      }
+    })
+
     it('обычные сообщения — как раньше: 4000 знаков, автор и время от базы, удалённая заявка — только чтение', () => {
       const r = newRequest()
       assert.throws(() => as(U.editor, insert(r, { body: `'${'я'.repeat(4001)}'` })), /dc_request_comments_body_check/)
@@ -426,6 +452,11 @@ for (const stand of [
     })
 
     it('откат убирает сообщения «Примечание» и возвращает прежнее; notes не меняется; повторное применение переносит заново', () => {
+      // Выгрузка из шапки отката: очищенное после миграции примечание есть только в сообщении.
+      as(U.editor, setNote(NOLOG, null))
+      const header = read(ROLLBACK)
+      const query = header.slice(header.indexOf('--   select '), header.indexOf(';', header.indexOf('--   select '))).replace(/^--/gm, '')
+      assert.deepEqual(sql(query).split('\n').map((l) => l.split('|')[0]), [NOLOG])
       const ordinary = () => sql('select count(*), coalesce(sum(char_length(body)), 0) from public.dc_request_comments where not is_note')
       const kept = ordinary()
       const requests = notes()

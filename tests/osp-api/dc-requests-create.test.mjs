@@ -46,6 +46,22 @@ const prodTable = (name) => {
 }
 const closed = (table) => `alter table ${table} enable row level security; alter table ${table} force row level security;
   create policy osp_internal on ${table} for all to public using ((select osp_private.bypass())) with check ((select osp_private.bypass()));`
+// Примечание заявки — сообщением обсуждения (20270424 и 20270427). Из того, на что опираются эти миграции, стенду не хватает охвата,
+// прав раздела и правил сотрудника на файлы и историю: здесь они заглушками, на доступ стенда не влияют.
+const TALK_STUBS = `
+create schema osp_meta;
+create table osp_meta.policy_roles (schema_name text not null, table_name text not null, policy_name text not null, roles text[] not null,
+  primary key (schema_name, table_name, policy_name));
+alter table public.user_roles add column object_ids uuid[] not null default '{}', add column created_at timestamptz default now();
+create function osp_private.role_in(variadic text[]) returns boolean language sql stable as $$ select false $$;
+create function public.osp_object_scope() returns uuid[] language sql stable as $$ select null::uuid[] $$;
+create function public.osp_can(text, text) returns boolean language sql stable as $$ select false $$;
+create function public.is_admin() returns boolean language sql stable as $$ select false $$;
+create policy portal_employee_all on public.s3_documents for select to public
+  using (case owner_type when 'dc_request' then false else false end);
+create policy portal_history on public.dc_request_audit_log for select to public using (false);
+insert into osp_meta.policy_roles values ('public', 'dc_request_audit_log', 'portal_history', array['authenticated']);
+`
 const SETUP_SQL = `
 create role api_login login password '${DB_PASSWORD}';
 grant create, connect on database psdc_test to api_login;
@@ -75,6 +91,8 @@ ${['20261106_dc_request_number', '20261108_dc_request_submission_check', '202611
     '20261111_api_keys', '20270320_estimat_api_key_scope', '20270327_api_keys_doc_review', '20270328_api_keys_tenders', '20270331_api_keys_counterparties',
     '20270418_api_keys_dc_requests'].map(yandex).join('\n')}
 ${['user_roles', 'objects', 'counterparties', 'contracts', 'dc_requests', 'dc_request_audit_log', 's3_documents'].map((t) => closed(`public.${t}`)).join('\n')}
+${TALK_STUBS}
+${['20270424_dc_request_talk', '20270427_dc_request_notes_to_talk'].map(yandex).join('\n')}
 insert into public.user_roles (user_id, role, is_approved, full_name) values ('${ADMIN}', 'admin', true, 'Админов Админ');
 insert into public.objects (id, name) select ('7c000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'Объект ' || lpad(n::text, 2, '0') from generate_series(1, 7) n;
 insert into public.counterparties (id, name, inn, kpp, status, deleted_at) values
@@ -342,6 +360,19 @@ describe('клиентский ключ «Заявки на ДС: только �
       assert.equal(new Set(pair.map((r) => r.json().request_number)).size, 1)
     }
     assert.equal(counts().requests, before.requests + 4)
+  })
+
+  it('примечание — одно сообщение «Примечание» от имени внешней программы; повтор второго не создаёт', async () => {
+    const messages = (requestId) => json(`select id, author_user_id, author_name, body, is_note, created_at from public.dc_request_comments where request_id = '${requestId}'`)
+    const body = minimal(60, { notes: 'Примечание из программы' })
+    assert.equal((await create(body)).statusCode, 201)
+    const first = messages(id(60))
+    assert.deepEqual(first.map(({ author_user_id, author_name, body: text, is_note }) => [author_user_id, author_name, text, is_note]),
+      [[null, 'API: внешняя программа', 'Примечание из программы', true]])
+    assert.equal((await create(body)).statusCode, 200)
+    assert.deepEqual(messages(id(60)), first)
+    assert.equal((await create(minimal(61))).statusCode, 201)
+    assert.deepEqual(messages(id(61)), [], 'без примечания сообщения нет')
   })
 
   it('файлы: загрузка к своей заявке; ответ без служебных полей; прочие действия и поля — отказ', async () => {
