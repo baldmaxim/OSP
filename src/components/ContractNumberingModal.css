@@ -146,6 +146,8 @@
 
 /* Поле «№ договора» в форме договора (ContractsPage): номер по схеме и кнопка «Подставить …» справа от поля. */
 /* Номер не обрезается: не помещается рядом — кнопка уходит под поле. */
+/* Почему договор пока не сохранить — в ширину полей формы. */
+.ds-frozen-note.cnum-block { margin: 1rem 0 0; }
 .cnum-field { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.4rem; }
 .cnum-field input { flex: 1 1 10rem; min-width: 10rem; font-variant-numeric: tabular-nums; }
 .cnum-field input.is-preview { background: var(--bg-secondary); color: var(--text-secondary); cursor: default; }
