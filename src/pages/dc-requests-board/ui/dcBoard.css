@@ -47,6 +47,10 @@
 /* ── Окно заявки ── */
 .doc-check-page.dcb-window-host { padding: 0; }
 .doc-check-page .dcb-window.modal { width: min(66rem, calc(100vw - 2rem)); height: auto; max-height: calc(100vh - 2rem); outline: none; }
+/* Справа обсуждение — окно размером с окно заявки ДП/ДС; высота постоянная: поле ввода не ездит с длиной переписки. */
+@media (min-width: 641px) {
+  .doc-check-page .dcb-window.has-talk.modal { width: min(104rem, calc(100vw - 2rem)); height: min(64rem, calc(100vh - 2rem)); }
+}
 .dcb-win-actions { display: flex; align-items: center; gap: 0.5rem; --ui-control-h: 1.875rem; }
 .dcb-window .dc-box { overflow: visible; }
 .dcb-window .dc-box-head { border-radius: 8px 8px 0 0; }

@@ -45,7 +45,8 @@ import { useResponsibleCandidates } from '../hooks/useResponsibleCandidates'
 import { fetchEmployees } from '../services/employees'
 import { initials } from '../utils/docCheckHelpers'
 import { canHaveMd } from '../utils/fileMd'
-import { DC_FILE_PARAM, DOC_SECTIONS, SPECIAL_DOC_CATEGORIES, dcRequestDocRows, dcRequestFileLink } from '../utils/dcRequestDocs'
+import { DC_FILE_PARAM, DOC_SECTIONS, SPECIAL_DOC_CATEGORIES, dcRequestDocRows, dcRequestFileLink, splitChatFiles } from '../utils/dcRequestDocs'
+import { fetchTalkFiles } from '../services/dcRequestTalk'
 import { amendmentLabel, amendmentsOf, autoContractFor, contractChoicesFor, contractLabel, matchAmendment } from '../utils/dcRequestContracts'
 import { VOR_DIVISIONS, VOR_DIVISION_LABEL, NO_VOR_DIVISION } from '../utils/vorDivisions'
 import { fetchAllRows, fetchAllRowsParallel } from '../utils/fetchAllRows'
@@ -64,8 +65,9 @@ import ColumnResizeHandle, { ColumnWidthsReset } from '../components/ColumnResiz
 import { openFolder } from '../components/FolderOpen'
 import { DEADLINE_FILTERS, matchesDeadline } from '../utils/docCheckHelpers'
 import {
-  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, DcWindowDocs, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys, canMoveIn,
-  canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, wherePrevious, writeStored, writeWithin, WRITE_TIMEOUT_MS,
+  BOARD_SETS, DcBoard, DcBoardHeader, DcRequestWindow, DcWindowDocs, KEYS, NO_PLACE, SET_KEYS, ViewSwitch, WinBox, WinRow, asDue, availableSetKeys,
+  canMoveIn, canPlaceIn, columnOf, createEditTracker, hasOrderColumns, placeFor, readStored, shownPlace, useDcRequestTalk, wherePrevious, writeStored, writeWithin,
+  WRITE_TIMEOUT_MS,
 } from './dc-requests-board'
 import { canOpenFolders, isFolderPath } from '../utils/folderOpen'
 import '../components/ContractRegistry.css'
@@ -847,6 +849,8 @@ function DcRequestsPage() {
   const [savedSet, setSavedSet] = useState(() => readStored(KEYS.set, 'stage'))
   const [hideDone, setHideDone] = useState(() => readStored(KEYS.hide, false) === true)
   const [detailId, setDetailId] = useState(null)
+  // Обсуждение заявок — на доске и в её окне; в реестре окна заявки нет.
+  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId })
   const [filterDeadline, setFilterDeadline] = useState(savedView.deadlines[0] || '')
   const chooseView = (next) => { setView(next); setBoardDeleted(false); setDetailId(null); writeStored(KEYS.view, next) }
   const chooseSet = (key) => { setSavedSet(key); writeStored(KEYS.set, key) }
@@ -960,8 +964,9 @@ function DcRequestsPage() {
   const [verdictSaving, setVerdictSaving] = useState(false)
 
   // task 310 — документы заявки.
-  // docsByReq: Map<requestId, s3_documents[]>
+  // docsByReq: Map<requestId, s3_documents[]> — без файлов обсуждения: их число — отдельно, для скрепки на карточке доски.
   const [docsByReq, setDocsByReq] = useState(() => new Map())
+  const [chatFileCounts, setChatFileCounts] = useState(() => new Map())
   // Файлы загружены (или загрузка не удалась) — до этого ссылку ?file= из выгрузки не разбираем.
   const [docsLoaded, setDocsLoaded] = useState(false)
   // Растёт при каждой своей загрузке и удалении файла: список с сервера, прочитанный до этого, устарел и
@@ -1286,7 +1291,9 @@ function DcRequestsPage() {
           .range(from, to))
         if (docsEpochRef.current !== epoch) continue
         docsReadAtRef.current = startedAt
-        setDocsByReq(groupDocsByRequest(rows))
+        const { docs, chatCounts } = splitChatFiles(rows)
+        setDocsByReq(groupDocsByRequest(docs))
+        setChatFileCounts(chatCounts)
         return
       }
     } catch (err) {
@@ -2377,12 +2384,17 @@ function DcRequestsPage() {
   const handleHardDelete = async (id) => {
     if (!window.confirm('Удалить заявку безвозвратно? Все её задачи и документы также будут удалены.')) return
     try {
+      // Файлы обсуждения база отдаёт на удаление только после самой заявки (сообщения уходят вместе с ней), а список читаем заранее.
+      const chatFiles = await fetchTalkFiles(id)
       const docs = docsByReq.get(id) || []
       for (const d of docs) {
         try { await deleteDocument(d) } catch { /* best effort */ }
       }
       const { error } = await write(db.from('dc_requests').delete().eq('id', id))
       if (error) throw error
+      for (const d of chatFiles) {
+        try { await deleteDocument(d) } catch { /* best effort */ }
+      }
       fetchRequests()
       fetchAllDocs()
     } catch (err) {
@@ -2975,6 +2987,17 @@ function DcRequestsPage() {
       onChanged={handleDocChanged}
     />
   )
+  // Файл, отправленный в обсуждении: только просмотр и скачивание — переписка хранится как есть.
+  const renderChatFile = (doc) => (
+    <DcRequestDocChip
+      key={doc.id}
+      doc={doc}
+      details={[formatBytes(doc.size_bytes), doc.uploaded_by_name].filter(Boolean).join(' · ')}
+      canEdit={false}
+      onPreview={setPreviewDoc}
+      onDownload={handleDocDownload}
+    />
+  )
 
   // Строка заявки и примечание под ней (vt-part — та же запись окна строк). Больше VIRTUAL_DC_FROM заявок — в таблице
   // только видимые строки (VirtualTableBody по положению на экране): 600 заявок рисовались целиком — 67 тыс. элементов,
@@ -3477,7 +3500,7 @@ function DcRequestsPage() {
     const ds = !no ? 'без № ДС' : (/^дс/i.test(no) ? no : `ДС № ${no}`).replace(/ /g, '\u00a0')
     return req.counterparties?.name ? `${cpLabel(req.counterparties)} / ${ds}` : ds
   }, [cpLabel])
-  const filesOf = useCallback(req => (docsByReq.get(req.id) || []).length, [docsByReq])
+  const filesOf = useCallback(req => (docsByReq.get(req.id) || []).length + (chatFileCounts.get(req.id) || 0), [docsByReq, chatFileCounts])
   const leaveBlocked = req => (setKey === 'stage' && req.status === 'contract_check' && !canLeaveContractCheck
     ? 'Из «Проверки по договору» заявку переводит юрист ОСП или администратор' : '')
   const boardCalls = useRef(null)
@@ -3566,7 +3589,7 @@ function DcRequestsPage() {
         <DcBoard
           key={setKey} set={boardSet} requests={boardRowsRef.current} hideClosed={hideDone && setKey === 'stage'} canMove={boardCanMove}
           canPlace={canPlaceIn(setKey, who)} canEdit={canEditDc} windowOpen={verdictShown} waiting={!!moving} tracks={sets}
-          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} onOpen={setDetailId} {...boardProps}
+          titleOf={titleOf} responsibleOf={responsibleOf} filesOf={filesOf} talkOf={talk.talkOf} onOpen={setDetailId} {...boardProps}
         />
       )}
     </div>
@@ -3605,7 +3628,11 @@ function DcRequestsPage() {
         onEdit={canEditDc ? () => handleEdit(req) : null}
         onHistory={() => openHistory(req)}
         onClose={() => setDetailId(null)}
-        left={(
+        talk={talk.ready ? {
+          currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
+          onOpenFile: setPreviewDoc, onFilesSent: fetchAllDocs,
+        } : null}
+        left={chatFiles => (
           <>
             <WinBox title="Описание ДС"><p className={`dc-box-text${req.works_description ? '' : ' dc-box-empty'}`}>{req.works_description || 'Описания нет'}</p></WinBox>
             <WinBox title="Суммы, руб. с НДС 22%">
@@ -3613,7 +3640,7 @@ function DcRequestsPage() {
                 <DcRequestAmounts req={req} columns={amountColumns} canEdit={canEditDc} onSave={(field, v) => handleSaveAmount(req.id, field, v)} />
               </div>
             </WinBox>
-            <WinBox title="Документы" aside={docs.length}>
+            <WinBox title="Документы" aside={docs.length + chatFiles.length}>
               <div className="dcb-pad">
                 {renderFolderPath(req)}
                 <DcWindowDocs
@@ -3628,6 +3655,12 @@ function DcRequestsPage() {
                   onViewMd={setMdPreview}
                   renderChip={renderDocChip}
                 />
+                {chatFiles.length > 0 && (
+                  <div className="dcb-docs">
+                    <div className="dcb-docs-head"><span>Из обсуждения <small>{chatFiles.length}</small></span></div>
+                    <div className="dcr-doc-chips">{chatFiles.map(renderChatFile)}</div>
+                  </div>
+                )}
               </div>
             </WinBox>
           </>

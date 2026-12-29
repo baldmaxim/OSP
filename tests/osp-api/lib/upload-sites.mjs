@@ -38,6 +38,8 @@ export const UPLOAD_SITES = [
   { file: 'src/services/gprEdit.js', calls: 1, owner: 'contract', table: 'contracts' },
   { file: 'src/components/CounterpartyCardChip.jsx', calls: 1, owner: 'counterparty', table: 'counterparties' },
   { file: 'src/pages/DcRequestsPage.jsx', calls: 1, owner: 'dc_request', table: 'dc_requests' },
+  // Файл сообщения в обсуждении заявки на ДС (20270424): категория dc_request_chat — правом просмотра раздела (CATEGORY_RULES).
+  { file: 'src/services/dcRequestTalk.js', calls: 1, owner: 'dc_request', table: 'dc_requests' },
   // Файлы новой заявки на проверку ДП/ДС от того, у кого право только создавать (20270102), и новой заявки на заключение ДП
   // (19.11.2026, кнопка в «Реестре по договорам»): id из вставки doc_check_requests — общий сервис доски.
   { file: 'src/services/docCheckRequests.js', calls: 1, owner: 'doc_check_request', table: 'doc_check_requests' },

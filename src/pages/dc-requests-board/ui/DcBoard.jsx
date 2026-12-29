@@ -14,7 +14,7 @@ const CONTROLS = 'button:not(.dc-card-title), input, select, textarea, label'
 const EMPTY = []
 
 function DcBoard({
-  set, requests, hideClosed, canMove, canPlace, windowOpen, waiting, tracks, blockedReason, canEdit, titleOf, responsibleOf, filesOf,
+  set, requests, hideClosed, canMove, canPlace, windowOpen, waiting, tracks, blockedReason, canEdit, titleOf, responsibleOf, filesOf, talkOf,
   onMove, onOpen, onAdd, onAction,
 }) {
   const [drag, setDrag] = useState(null) // { id, origin: { column, beforeId }, target: { column, beforeId } | null }
@@ -52,14 +52,15 @@ function DcBoard({
   // Подписи карточек зависят от всех заявок (одноимённые контрагенты, ответственные), а функции для них меняются с каждой правкой.
   // Колонке — устойчивые функции и строка подписей: она перерисовывается, когда изменились её карточки или их подписи.
   const texts = useRef(null)
-  texts.current = { titleOf, responsibleOf, filesOf }
+  texts.current = { titleOf, responsibleOf, filesOf, talkOf }
   const stable = useMemo(() => Object.fromEntries(
-    ['titleOf', 'responsibleOf', 'filesOf'].map(name => [name, req => texts.current[name](req)]),
+    ['titleOf', 'responsibleOf', 'filesOf', 'talkOf'].map(name => [name, req => texts.current[name](req)]),
   ), [])
   const labels = useMemo(() => new Map([...byColumn].map(([value, list]) => [value, list.map((r) => {
     const person = responsibleOf(r)
-    return [titleOf(r), person.key, person.name, filesOf(r)].join('\u0001')
-  }).join('\u0002')])), [byColumn, titleOf, responsibleOf, filesOf])
+    const talk = talkOf(r)
+    return [titleOf(r), person.key, person.name, filesOf(r), talk.messages, talk.unread].join('\u0001')
+  }).join('\u0002')])), [byColumn, titleOf, responsibleOf, filesOf, talkOf])
   const limitOf = col => (col.closed ? limits[sortKey(set, col.value)] || CLOSED_PAGE : Infinity)
 
   const find = (id) => {
