@@ -1,7 +1,7 @@
 // «Загрузить КС-2»: файл → сопоставление строк с позициями ПДЦ → перенос в акт. Ничего не переносится молча: столбец объёма,
 // которого не понять по подписям, выбирает человек, а строка без позиции и две строки на одну позицию держат кнопку, пока он
 // не решит. Объёмы черновика перенос заменяет целиком.
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { KpSteps } from '../../../components/contractor/KpSteps'
 import { IconFileDown, IconUpload } from '../../../components/icons/ActionIcons'
 import { Dialog } from '../../../shared/ui/dialog'
@@ -15,42 +15,59 @@ import { FilePicker, mainOf, totalsHint, useExport, vatWords, withNow, withUnit 
 import PositionPicker, { SKIP } from './PositionPicker'
 
 const moved = (line) => line.pick && line.pick !== SKIP
+// Сколько после смены вида (выбор столбца ↔ сопоставление) подвал окна не принимает нажатий, мс.
+const SWITCH_MS = 500
 
 export default function ActImportDialog({ contract, derived, act, onClose, onApply }) {
-  // Ответ readKs2File и сам файл (blob). Где столбец выбирает человек: choose — из чего, choice — отмеченный, read —
-  // прочитанный, choosing — открыт выбор.
+  // Ответ readKs2File и имя файла. Где столбец выбирает человек: choose и read — из чего и чем читать, choice — отмеченный,
+  // readAt — прочитанный, choosing — открыт выбор.
   const [file, setFile] = useState(null)
   const [error, setError] = useState('')
   const [run, exportError] = useExport()
   const formId = useId()
   const form = useRef(null)
   const source = useRef(null)
+  const latest = useRef(0) // номер последнего взятого файла: ответ на прежний его не заменяет
   const offered = !!file?.choose
   const choosing = !!file?.choosing
   const read = async ([picked]) => {
+    const turn = (latest.current += 1)
     setError('')
     try {
       const found = await readKs2File(picked, derived.rows)
-      setFile({ name: picked.name, blob: picked, choosing: !!found.choose, ...found })
+      if (turn === latest.current) setFile({ name: picked.name, choosing: !!found.choose, ...found })
     } catch (e) {
+      if (turn !== latest.current) return
       setFile(null)
       setError(e.message)
     }
   }
   // Другой столбец строит строки заново; тот же — возвращает к прежним, с уже выбранными позициями.
-  const readColumn = async (event) => {
+  const readColumn = (event) => {
     event.preventDefault()
-    setError('')
-    const { blob, choice } = file
-    if (choice === file.read) { setFile((f) => ({ ...f, choosing: false })); return }
+    const { choice } = file
+    if (choice === file.readAt) { setFile((f) => ({ ...f, choosing: false })); return }
     try {
-      const found = await readKs2File(blob, derived.rows, choice)
-      setFile((f) => (f?.blob === blob ? { ...f, ...found, read: choice, choosing: false } : f))
+      const found = file.read(choice)
+      setFile((f) => ({ ...f, ...found, readAt: choice, choosing: false }))
     } catch (e) { setError(e.message) }
   }
   const mark = (choice) => {
     setError('')
     setFile((f) => ({ ...f, choice }))
+  }
+  // Кнопки подвала после смены вида оказываются под пальцем: второе касание двойного нажатия попало бы в «Перенести в акт»
+  // или «Отмена», которых человек ещё не видел. Нажатия раньше, чем SWITCH_MS после смены, пропускаются.
+  const switched = useRef(-Infinity)
+  const shown = useRef(false)
+  useLayoutEffect(() => {
+    if (shown.current === choosing) return
+    shown.current = choosing
+    switched.current = performance.now()
+  }, [choosing])
+  const settled = (action) => (event) => {
+    if (event.timeStamp - switched.current < SWITCH_MS) event.preventDefault()
+    else action?.()
   }
   // Кнопка, что была в фокусе, при смене вида пропадает: фокус — на отмеченный (или первый) столбец, после выбора — на строку
   // о том, что прочитано.
@@ -58,7 +75,7 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
     if (!offered) return
     if (!choosing) source.current?.focus()
     else (form.current?.querySelector('input:checked') || form.current?.querySelector('input'))?.focus()
-  }, [offered, choosing, file?.blob])
+  }, [offered, choosing, file?.choose])
   const options = useMemo(() => {
     const labels = new Map(derived.parts.length > 1 ? derived.parts.map((part) => [part.ref.key, part.ref.label]) : [])
     return derived.rows.map((row) => ({
@@ -122,12 +139,13 @@ export default function ActImportDialog({ contract, derived, act, onClose, onApp
     <Dialog title={`КС-2 из Excel в акт № ${act.number}`} size={matching ? 'wide' : 'md'} className="kp-dialog ccn-import" onClose={onClose}
       footer={(
         <>
-          <button type="button" className="cab-btn" onClick={onClose}>Отмена</button>
+          <button type="button" className="cab-btn" onClick={settled(onClose)}>Отмена</button>
           {choosing ? (
-            <button key="column" type="submit" form={formId} className="cab-btn cab-btn-primary" disabled={file.choice === undefined}>Сопоставить строки</button>
+            <button key="column" type="submit" form={formId} className="cab-btn cab-btn-primary" disabled={file.choice === undefined}
+              onClick={settled()}>Сопоставить строки</button>
           ) : (
             <button key="apply" type="button" className="cab-btn cab-btn-primary" disabled={!file || !!hint} title={hint || undefined}
-              onClick={() => onApply(input)}>Перенести в акт</button>
+              onClick={settled(() => onApply(input))}>Перенести в акт</button>
           )}
         </>
       )}>

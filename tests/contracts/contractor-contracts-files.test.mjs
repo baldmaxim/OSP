@@ -576,12 +576,12 @@ describe('чужая форма', () => {
       const label = JSON.stringify([item.head, item.keep])
       const file = bookOf(...sheetsOf(item))
       const offered = await readKs2File(file, rows())
-      assert.deepEqual(Object.keys(offered), ['sheet', 'choose'], label)
+      assert.deepEqual(Object.keys(offered), ['sheet', 'choose', 'read'], label)
       // Столбец A — наименование, объёмы начинаются с B; в окне столбцы идут как в файле.
       assert.deepEqual([offered.sheet, offered.choose.map((o) => [o.name, o.column - 1])],
         ['КС-2', Object.entries(item.named).sort((a, b) => a[1] - b[1])], label)
       const { column } = offered.choose.find((o) => o.column === item.keep + 1)
-      const { lines, sheet, column: name } = await readKs2File(file, rows(), column)
+      const { lines, sheet, column: name } = offered.read(column)
       assert.deepEqual([lines[0].value.split(' ')[0], sheet, name], ['7', 'КС-2', offered.choose.find((o) => o.column === column).name], label)
     }
   })
@@ -601,11 +601,11 @@ describe('чужая форма', () => {
     sheet.C4.z = '0%'
     sheet.B5 = { t: 'z', f: '1+1' }
     const file = bookOf(['КС-2', sheet])
-    const { choose } = await readKs2File(file, rows())
+    const { choose, read } = await readKs2File(file, rows())
     // Пустой «Объём за период» — тоже на выбор: он назван, но значений в нём нет.
     assert.deepEqual(choose, [{ column: 4, name: 'Объём за период', values: [] }, { column: 3, name: 'Факт', values: ['бригада', '7 м2', '3'] }]
       .sort((a, b) => a.column - b.column))
-    await assert.rejects(readKs2File(file, rows(), 4),
+    assert.throws(() => read(4),
       { message: 'В столбце «Объём за период» на листе «КС-2» нет объёмов за период: выберите другой столбец.' })
 
     delete sheet.E1
@@ -617,8 +617,30 @@ describe('чужая форма', () => {
       ['Количество', ['100,5', 'формула без значения', '3']], ['Выполнено, %', ['7%', '50%', '1']], ['Факт', ['бригада', '7 м2', '3']],
       ['Дата', ['01.02.2026']],
     ])
-    // Номер столбца, которого нет среди предложенных, ничего не выбирает.
-    assert.deepEqual(Object.keys(await readKs2File(bookOf(['КС-2', sheet]), rows(), 0)), ['sheet', 'choose'])
+  })
+
+  it('выбор столбца: длинное значение обрезано до 40 знаков с многоточием', async () => {
+    const [exact, long] = ['я'.repeat(40), 'смена бригады по наряду за декабрь, подпись мастера участка']
+    const file = bookOf(['КС-2', [['Наименование', 'Количество', 'Факт'], ['Окраска стен', 2, 5], ['Очистка помещений от мусора', 3, exact],
+      ['Монтаж дверных блоков', 4, long]]])
+    const { choose } = await readKs2File(file, rows())
+    assert.deepEqual(choose[1].values, ['5', exact, `${long.slice(0, 40)}…`])
+  })
+
+  it('выбор столбца: после него названы остальные листы с объёмами', async () => {
+    const file = bookOf(['КС-2', [['Наименование', 'Количество', 'Факт'], ['Окраска стен', 2, 3]]],
+      ['ещё объёмы', [['Наименование', 'Количество'], ['Окраска стен', 4]]], ['пустой', [['Наименование', 'Количество'], ['Окраска стен', '']]])
+    const offered = await readKs2File(file, rows())
+    const { sheet, skipped } = offered.read(offered.choose[1].column)
+    assert.deepEqual([sheet, skipped], ['КС-2', ['ещё объёмы']])
+  })
+
+  it('выбранный столбец читается из уже загруженного: файл второй раз не читают', async () => {
+    const file = bookOf(['КС-2', [['Наименование', 'Количество', 'Факт'], ['Окраска стен', 2, 3]]])
+    const changed = await bookOf(['КС-2', [['Наименование', 'Количество', 'Факт'], ['Окраска стен', 8, 9]]]).arrayBuffer()
+    const offered = await readKs2File(file, rows())
+    file.arrayBuffer = async () => changed
+    assert.deepEqual(offered.read(2).lines.map((line) => line.value), ['3'])
   })
 
   it('таблица не нашлась — названо, что нужно', async () => {

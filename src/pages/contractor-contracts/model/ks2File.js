@@ -9,6 +9,7 @@ const SIMILAR_SAME_CODE = 0.45
 
 // Шапка печатной формы — до трёх ярусов.
 const HEAD_DEPTH = 3
+const SAMPLE_CHARS = 40
 
 const NO_TABLE = 'В файле не нашлась таблица КС-2: нужны колонка с наименованием работ и колонка «Объём за период».'
 // Начало — «В файле» или «На листе «…»».
@@ -213,13 +214,16 @@ function namesOf(columns) {
   ))
 }
 
+// Значение ячейки для окна выбора — не длиннее SAMPLE_CHARS знаков.
+const clipped = (text) => (text.length > SAMPLE_CHARS ? `${text.slice(0, SAMPLE_CHARS)}…` : text)
+
 // Первые значения колонки в строках позиций — чтобы человек узнал её в своём файле. Доли и даты — как в Excel.
 function samplesOf(data, value) {
   const found = []
   for (const [, cells] of data) {
     const cell = cells[value]
     const volume = volumeOf(cell)
-    if (volume) found.push(cell.t === 'n' && /[%/]|\d\.\d\d\.\d/.test(cell.w) ? cell.w : volume.value)
+    if (volume) found.push(clipped(cell.t === 'n' && /[%/]|\d\.\d\d\.\d/.test(cell.w) ? cell.w : volume.value))
     if (found.length === 3) break
   }
   return found
@@ -356,14 +360,14 @@ export function matchRows(lines, rows) {
 /**
  * Книга Excel → { lines, sheet, column, skipped }. Читается один лист: с колонкой «за период», затем названный «КС-2» или
  * «Акт…», затем заполненный, затем тот, где столбец понятен, затем первый по порядку. Другой лист выбранный не подменяет:
- * о пустом говорит отказ, а где по подписям не понять, в каком столбце объём, — ответ { sheet, choose }: спорные столбцы
- * { column, name, values } (values — первые значения). Повторный вызов с choice = column читает по выбранному. Скрытый лист —
- * только когда на видимых нет ни объёмов, ни листа «за период» или «КС-2». sheet и column — что прочитано, skipped — названия
- * остальных листов с объёмами.
+ * о пустом говорит отказ, а где по подписям не понять, в каком столбце объём, — ответ { sheet, choose, read }: спорные столбцы
+ * { column, name, values } (values — первые значения) и read(column) → { lines, sheet, column, skipped } по выбранному из уже
+ * прочитанной таблицы (файл заново не читается). Скрытый лист — только когда на видимых нет ни объёмов, ни листа «за период»
+ * или «КС-2». sheet и column — что прочитано, skipped — названия остальных листов с объёмами.
  * lines: { code, name, unit, value (текст с запятой для setActInput), rounded, sourceRow, pick, how, candidates }.
  * Две строки файла на одну позицию остаются двумя строками: складывать их или нет, решает человек.
  */
-export async function readKs2File(file, rows, choice) {
+export async function readKs2File(file, rows) {
   if (file.size > KS2_FILE_MB * 1024 * 1024) throw new Error(`Файл больше ${KS2_FILE_MB} МБ`)
   const bytes = new Uint8Array(await file.arrayBuffer())
   // Архив .xlsx проверяется до разбора; старый .xls — не архив.
@@ -396,20 +400,26 @@ export async function readKs2File(file, rows, choice) {
   const [chosen] = [...pool].sort((a, b) => rank(b) - rank(a))
   if (!chosen) throw new Error(NO_TABLE)
   if (!filled(chosen)) throw new Error(`${kind(chosen) ? `На листе «${chosen.sheet}»` : 'В файле'} ${NO_VOLUMES}`)
-  let { lines, column } = chosen
-  if (chosen.choose) {
-    const picked = chosen.choose.find((option) => option.column === choice)
-    if (!picked) return { sheet: chosen.sheet, choose: chosen.choose }
-    lines = chosen.linesAt(choice)
-    column = picked.name
-    if (!lines.length) throw new Error(`В столбце «${column}» на листе «${chosen.sheet}» нет объёмов за период: выберите другой столбец.`)
+  const skipped = tables.filter((table) => table !== chosen && filled(table)).map((table) => table.sheet)
+  const answer = (lines, column) => {
+    const found = matchRows(lines, rows)
+    return {
+      // ID из файла наружу не идёт: позиция названа в pick.
+      lines: lines.map(({ code, name, unit, value, rounded, sourceRow }, i) => ({ code, name, unit, value, rounded, sourceRow, ...found[i] })),
+      sheet: chosen.sheet,
+      column,
+      skipped,
+    }
   }
-  const found = matchRows(lines, rows)
+  if (!chosen.choose) return answer(chosen.lines, chosen.column)
   return {
-    // ID из файла наружу не идёт: позиция названа в pick.
-    lines: lines.map(({ code, name, unit, value, rounded, sourceRow }, i) => ({ code, name, unit, value, rounded, sourceRow, ...found[i] })),
     sheet: chosen.sheet,
-    column,
-    skipped: tables.filter((table) => table !== chosen && filled(table)).map((table) => table.sheet),
+    choose: chosen.choose,
+    read(column) {
+      const { name } = chosen.choose.find((option) => option.column === column)
+      const lines = chosen.linesAt(column)
+      if (!lines.length) throw new Error(`В столбце «${name}» на листе «${chosen.sheet}» нет объёмов за период: выберите другой столбец.`)
+      return answer(lines, name)
+    },
   }
 }
