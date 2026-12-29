@@ -1,7 +1,7 @@
 // Данные крупного тендера для стенда (выполняется до импорта страницы).
 import { normName } from '../../../src/utils/supplyRateHelpers.js'
 import { normUnit } from '../../../src/utils/supplySimilarity.js'
-import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
+import { codeKey, fullNumberKey, nextContractNumber, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
 // Сервер сверки с SIGNAL (/api/signal/*): подменяет fetch только при ?signal=… (см. signal-fake.js).
 import './signal-fake.js'
 // Загрузка файла заявки в Signal (/api/signal/requests/:id/upload*): при ?signal=…&signalUpload=1 (см. signal-upload-fake.js).
@@ -1516,13 +1516,15 @@ if (CONTRACTS > 0) {
 // ── Нумерация договоров по объектам (миграция 20270110; вместе с ?contracts=N) ───────────────────────────
 // &contractNumbering=1 — коды объектов и счётчик есть: у obj-1 код СЕВ (выдано 004 в этом году по Москве), у obj-2 кода нет;
 // база не даёт повторить номер по схеме (как индекс contracts_scheme_number_uniq) и поднимает счётчик (как триггер).
+// &contractNumbering=auto — номер присваивает база (миграция 20270429): number_source у договоров, выдача по счётчику, свой номер —
+// администратору, полный номер не повторяется (то же, что триггер contracts_number_assign). Прочие договоры стенда внесены до неё.
 // &contractNumbering=legacy — миграции нет: колонки кода и таблицы счётчика нет.
 const NUMBERING = params.get('contractNumbering')
 if (NUMBERING === 'legacy') {
   window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), objects: ['contract_code'] }
   window.__fakeErrors = { ...(window.__fakeErrors || {}),
     contract_number_counters: { code: 'PGRST205', message: "Could not find the table 'public.contract_number_counters' in the schema cache" } }
-} else if (NUMBERING === '1') {
+} else if (NUMBERING === '1' || NUMBERING === 'auto') {
   const fdb = window.__fakeDb
   const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Moscow', year: 'numeric' }).format(new Date()))
   fdb.objects.find((o) => o.id === 'obj-1').contract_code = 'СЕВ'
@@ -1532,8 +1534,60 @@ if (NUMBERING === 'legacy') {
     { code_key: 'СЕВ', year: year - 1, last_number: 37 },
   ]
   const prevHold = window.__fakeHold
+  const auto = NUMBERING === 'auto'
+  if (auto) {
+    const yy = String(year % 100).padStart(2, '0')
+    for (const c of fdb.contracts) c.number_source = null
+    // ctr-5 — без номера; ctr-7 — номер присвоен базой; ctr-4 (объект без кода) — номер по схеме другого объекта.
+    fdb.contracts.find((c) => c.id === 'ctr-5').contract_number = null
+    Object.assign(fdb.contracts.find((c) => c.id === 'ctr-7'), { contract_number: `СЕВ-ДП-${yy}-004`, number_source: 'scheme' })
+    Object.assign(fdb.contracts.find((c) => c.id === 'ctr-4'), { contract_number: `ЮГ-ДП-${yy}-002`, number_source: 'scheme' })
+  }
+  // Сокращённый contracts_number_assign: правит строку до записи или возвращает отказ.
+  const assignNumber = (row, old) => {
+    const refuse = (code, message) => ({ error: { code, message } })
+    if ((row.record_type || old?.record_type || 'dp') !== 'dp') { row.number_source = null; return null }
+    if (old && !('contract_number' in row) && !('number_source' in row) && row.deleted_at !== null) return null
+    const admin = (params.get('asRole') || 'admin') === 'admin'
+    const object = fdb.objects.find((o) => o.id === (row.object_id ?? old?.object_id))
+    const number = 'contract_number' in row ? row.contract_number : old?.contract_number
+    const key = fullNumberKey(number)
+    const oldKey = fullNumberKey(old?.contract_number)
+    const own = (n) => !!parseContractNumber(n) && parseContractNumber(n).codeKey === codeKey(object?.contract_code)
+    const locked = ['scheme', 'manual', 'request'].includes(old?.number_source)
+    const issue = () => {
+      const next = nextContractNumber(object, fdb.contract_number_counters)
+      row.contract_number = next?.number ?? null
+      row.number_source = 'scheme'
+      return null
+    }
+    if (!old) {
+      if (row.number_source !== 'import') {
+        if (!key || (!admin && own(number))) return issue()
+        if (!admin) return refuse('42501', 'Свой номер договора вписывает администратор. Оставьте номер пустым — он присвоится по схеме объекта')
+        row.number_source = 'manual'
+      }
+    } else if (row.number_source === 'assign') {
+      if (own(old.contract_number)) { row.contract_number = old.contract_number; row.number_source = old.number_source; return null }
+      return issue()
+    } else if ((number || '') !== (old.contract_number || '')) {
+      if (locked && !admin) return refuse('42501', 'Номер этого договора меняет администратор')
+      row.number_source = locked ? 'manual' : old.number_source
+    } else row.number_source = old.number_source
+    const twin = key && (key !== oldKey || (old?.deleted_at && row.deleted_at === null))
+      && fdb.contracts.find((c) => c.id !== old?.id && c.record_type === 'dp' && fullNumberKey(c.contract_number) === key && (!c.deleted_at || numberKey(number)))
+    return twin ? refuse('23505', `Номер «${number.trim()}» уже есть у договора ID ${twin.display_id}${twin.deleted_at ? ' (в «Удалённых»)' : ''}. Номера договоров не повторяются`) : null
+  }
   window.__fakeHold = (q) => {
-    if (q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
+    if (auto && q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
+      const self = q.op === 'update' ? fdb.contracts.find((c) => c.id === q.filters.find((f) => f.col === 'id')?.val) : null
+      // Строка вставки — копия: страница не должна видеть присвоенный номер в своём объекте, только в ответе.
+      if (q.op === 'insert') q.payload.forEach((r, i) => { q.payload[i] = { ...r } })
+      for (const r of q.op === 'insert' ? q.payload : [q.patch]) {
+        const refusal = assignNumber(r, self)
+        if (refusal) return refusal
+      }
+    } else if (q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
       const rows = q.op === 'insert' ? q.payload : [q.patch]
       const self = q.op === 'update' ? q.filters.find((f) => f.col === 'id')?.val : null
       for (const r of rows) {

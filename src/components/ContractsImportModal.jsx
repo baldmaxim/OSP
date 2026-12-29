@@ -12,12 +12,13 @@ import {
   normInn,
   normMatchName,
   importCreatedEvent,
+  contractNumberOwners,
   pairInserted,
 } from '../utils/contractsImport'
 import { useRole } from '../contexts/RoleContext'
 import { DOC_TYPES, buildDocIndex } from '../utils/contractAmendments'
 import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from '../utils/contractLarix'
-import { isSchemeNumberTaken, parseContractNumber } from '../utils/contractNumbering'
+import { fullNumberKey, isNumberRepeat, isSchemeNumberTaken, parseContractNumber } from '../utils/contractNumbering'
 import { summarizeMatch, summaryLine, summaryTitle } from '../utils/signalReview'
 import './ContractsImportModal.css'
 
@@ -110,9 +111,10 @@ function skipReasons(row) {
 }
 
 // employees — справочник учёток (Map user_id → сотрудник): «Ответственный юрист» — только действующий юрист ОСП (utils/contractLawyer.js).
+// numberAuto — номер договора не повторяется, следит база (миграция 20270429): повтор — ошибка строки, а не предупреждение.
 // signalReview — на сервере включена сверка с Signal и у человека есть право её вести (решает страница): после загрузки сервер
 // сверяет созданные документы по снимку, итог — строкой в окне результата. Без него импорт как раньше.
-function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, signalReview = false, onClose, onImported }) {
+function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, numberAuto = false, signalReview = false, onClose, onImported }) {
   const { userProfile } = useRole()
   const [step, setStep] = useState('select')     // select | preview | result
   const [fileName, setFileName] = useState('')
@@ -120,6 +122,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
   const [parsed, setParsed] = useState([])        // [{ excelRow, raw, disp, result }]
   const [checked, setChecked] = useState(() => new Set())
   const [existingNumbers, setExistingNumbers] = useState(null) // Set | null (загружается)
+  const [numberOwners, setNumberOwners] = useState(null) // Map: ключ номера → чей он (contractNumberOwners)
   // Дерево уже заведённых документов: { index, amendmentNumbers }.
   const [docs, setDocs] = useState(null)
   const [isProcessing, setIsProcessing] = useState(false)
@@ -176,6 +179,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
         })
         setDocs({ index: buildDocIndex(live), amendmentNumbers })
         setExistingNumbers(numbers)
+        setNumberOwners(contractNumberOwners(rows))
       })
       .catch((err) => {
         if (cancelled) return
@@ -233,6 +237,8 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
       const ctx = {
         ...ctxRefs,
         existingNumbers,
+        // Номер договора не повторяется — только когда за этим следит база (миграция 20270429). Копия: номера файла добавляются ниже.
+        ...(numberAuto ? { numberOwners: new Map(numberOwners) } : {}),
         docIndex: docs.index,
         // Копия: по мере успешной загрузки строк файла пополняем её, чтобы
         // дубль номера ДС внутри одного файла тоже отлавливался.
@@ -263,6 +269,8 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
           const rootId = parent?.root_contract_id || parent?.id
           if (rootId) ctx.amendmentNumbers.add(`${rootId}|${String(p.contract_number).trim()}`)
         }
+        const numberK = p && p.record_type === 'dp' && ctx.numberOwners ? fullNumberKey(p.contract_number) : null
+        if (numberK) ctx.numberOwners.set(numberK, `в строке ${r + 1} этого файла`)
         rows.push({ excelRow: r + 1, raw, disp, result })
       }
 
@@ -350,7 +358,8 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
             const { data: d, error: e } = await db.from('contracts').insert(x.result.payload).select(INSERTED).single()
             if (e) {
               // Номер по схеме КОД-ДП-ГГ-NNN не повторяется (миграция 20270110) — понятная причина вместо имени индекса.
-              x.saveError = x.result.payload.record_type === 'dp' && parseContractNumber(x.result.payload.contract_number) && isSchemeNumberTaken(e)
+              // Полный номер не повторяется (20270429) — у какого договора он есть, говорит база.
+              x.saveError = isNumberRepeat(e) ? e.message : x.result.payload.record_type === 'dp' && parseContractNumber(x.result.payload.contract_number) && isSchemeNumberTaken(e)
                 ? `Номер ${x.result.payload.contract_number} уже есть у другого договора: номера по схеме не повторяются`
                 : e.message
               failed.push(x)
@@ -491,7 +500,9 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
                       <button type="button" className="qfilter" onClick={() => checkAllWarns(false)}>Снять все</button>
                     </div>
                   </div>
-                  <p className="cim-hint">Отметьте строки, которые всё равно нужно создать. Повторный номер создаёт новый самостоятельный договор — существующий не меняется.</p>
+                  <p className="cim-hint">Отметьте строки, которые всё равно нужно создать. {numberAuto
+                    ? 'Пустой номер останется пустым — его можно присвоить потом в форме договора.'
+                    : 'Повторный номер создаёт новый самостоятельный договор — существующий не меняется.'}</p>
                   <div className="cim-warn-table-wrap">
                     <table className="cim-warn-table">
                       <thead>

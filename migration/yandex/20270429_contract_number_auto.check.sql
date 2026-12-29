@@ -1,0 +1,59 @@
+-- После 20270429_contract_number_auto: номер договора присваивает база, полный номер не повторяется.
+-- Строки «OK …» / «FAIL …»; выполняется в транзакции миграции (migrate.sh), с отметкой служебной операции.
+-- Две последние строки — числа для отчёта: документы «В работе» по отменённым заявкам, договоры без номера и сколько номеров уже повторяется (их миграция не меняет).
+with
+fns as (
+  select p.oid, p.proname, p.prosecdef, p.provolatile, coalesce(array_to_string(p.proconfig, ','), '') as cfg, p.prosrc from pg_proc p
+  where p.oid in (to_regprocedure('public.contract_number_issue(uuid)'), to_regprocedure('public.contracts_number_assign()'),
+                  to_regprocedure('public.dp_conclusion_contract_create(uuid, text)'),
+                  to_regprocedure('public.doc_check_registry_doc_create(uuid, text)'),
+                  to_regprocedure('public.doc_check_dp_conclusion_contract()'),
+                  to_regprocedure('public.contract_number_full_key(text)'))
+),
+dp as (select c.id, c.number_key, c.deleted_at from public.contracts c where c.record_type = 'dp'),
+checks(n, ok, what) as (
+  select 1, exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'number_key' and attgenerated = 's')
+            and exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'number_source' and not attisdropped)
+            and exists (select 1 from pg_constraint where conrelid = 'public.contracts'::regclass and conname = 'contracts_number_source_check')
+            and to_regclass('public.contracts_number_key_idx') is not null,
+         'договор: откуда номер (number_source) и ключ номера (number_key, вычисляется базой) с индексом'
+  union all
+  select 2, public.contract_number_full_key('АЛИЯ-ДП-26-001') = 'АЛИЯ|2026|1'
+            and public.contract_number_full_key('№ алия - дп-26-1') = 'АЛИЯ|2026|1'
+            and public.contract_number_full_key('СУ10-ВЭЙВ «5»') = public.contract_number_full_key('cу10-вэйв5')
+            and public.contract_number_full_key('б/н') is null and public.contract_number_full_key('Без номера') is null
+            and public.contract_number_full_key(' — ') is null and public.contract_number_full_key(null) is null,
+         'ключ номера: пробелы, «№», кавычки, регистр и латиница-двойник не важны; «б/н» и прочерк — номера нет'
+  union all
+  select 3, exists (select 1 from pg_trigger where tgrelid = 'public.contracts'::regclass and not tgisinternal
+                      and tgname = 'contracts_number_assign' and tgenabled = 'O' and pg_get_triggerdef(oid) like '%BEFORE INSERT OR UPDATE OF%deleted_at%'),
+         'триггер договоров: номер при записи, смене номера и восстановлении'
+  union all
+  select 4, (select count(*) = 5 and bool_and(prosecdef and cfg like '%application_name=osp:internal%') from fns where proname <> 'contract_number_full_key')
+            and exists (select 1 from fns where proname = 'contract_number_full_key' and not prosecdef and provolatile = 'i'),
+         'служебные функции — с отметкой osp:internal, ключ номера — чистая функция'
+  union all
+  select 5, (select prosrc like '%contract_number_note%' from fns where proname = 'dp_conclusion_contract_create')
+            and (select prosrc like '%number_source%' and prosrc like '%contract_number_note%' from fns where proname = 'doc_check_registry_doc_create'),
+         'договоры из «Заключения ДП» и «Проверки ДП» получают номер; в «Истории» — какой или почему его нет'
+  union all
+  select 6, not exists (select 1 from dp where number_key ~ '^[^|]+[|]20[0-9]{2}[|][0-9]{1,6}$'
+                        and coalesce((select c.last_number from public.contract_number_counters c
+                                      where c.code_key = split_part(number_key, '|', 1) and c.year = split_part(number_key, '|', 2)::int), 0)
+                            < split_part(number_key, '|', 3)::int),
+         'счётчик не меньше номеров по схеме, уже стоящих у договоров, — и записанных с «№» или пробелами'
+  union all
+  select 7, (select count(*) = 3 and bool_and(prosrc like '%no_iv_visa%' and prosrc like '%cancelled%') from fns
+             where proname in ('dp_conclusion_contract_create', 'doc_check_registry_doc_create', 'doc_check_dp_conclusion_contract')),
+         'отмена заявки и «Нет визы ИВ» не переводят документ реестра в «В работе»'
+)
+select case when ok then 'OK' else 'FAIL' end || ' ' || what from checks
+union all
+select 'OK договоров без номера: ' || (select count(*) from dp where number_key is null and deleted_at is null)
+  || ' из ' || (select count(*) from dp where deleted_at is null)
+  || '; номеров, которые повторяются: ' || (select count(*) from (select 1 from dp where number_key is not null and deleted_at is null
+                                                                    group by number_key having count(*) > 1) d)
+union all
+select 'OK документов «В работе» по заявкам в «Отмене заявки» и «Нет визы ИВ»: ' || count(*) || ' (миграция их не меняет)'
+from public.contracts c join public.doc_check_requests r on r.id = c.doc_check_request_id
+where c.status = 'in_work' and c.deleted_at is null and r.deleted_at is null and r.status in ('cancelled', 'no_iv_visa');

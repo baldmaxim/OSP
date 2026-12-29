@@ -13,6 +13,7 @@ import {
 import { docIdLabel, labelDocIds, resolveDocId } from './contractDocId'
 import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from './contractLarix'
 import { LAWYER_FIELD, matchLawyerByName } from './contractLawyer.js'
+import { fullNumberKey } from './contractNumbering.js'
 import { normMatchName } from './matchName'
 
 // --- «История» загруженного документа ---
@@ -325,6 +326,19 @@ function textOrNull(v) {
   return s || null
 }
 
+// Занятые номера договоров: ключ номера → чей он (ID договора или строка файла). Номер удалённого договора занят, только если он по
+// схеме КОД-ДП-ГГ-NNN, — то же правило, что в базе (contracts_number_assign, миграция 20270429).
+export function contractNumberOwners(docs) {
+  const owners = new Map()
+  for (const d of docs) {
+    if ((d.record_type || DOC_TYPE.CONTRACT) !== DOC_TYPE.CONTRACT) continue
+    const key = fullNumberKey(d.contract_number)
+    if (!key || (d.deleted_at && !/^[^|]+\|\d{4}\|\d+$/.test(key))) continue
+    if (!owners.has(key) || !d.deleted_at) owners.set(key, `у договора ID ${d.display_id}${d.deleted_at ? ' (в «Удалённых»)' : ''}`)
+  }
+  return owners
+}
+
 // --- Валидация одной строки ---
 // raw — объект { key: rawCellValue }; ctx — индексы справочников.
 // Возвращает { kind, payload, errors:[{key,message}], warnings:[{type,label}], reason }.
@@ -504,6 +518,10 @@ export function validateRow(raw, ctx) {
     if (numberRaw && ctx.amendmentNumbers?.has(dupKey)) {
       errors.push({ key: 'contract_number', message: `ДС с номером «${numberRaw}» уже есть у договора ID ${rootDoc.display_id}` })
     }
+  } else if (ctx.numberOwners) {
+    // Полный номер договора не повторяется (миграция 20270429): повтор базы или этого же файла — ошибка строки.
+    const owner = ctx.numberOwners.get(fullNumberKey(numberRaw))
+    if (owner) errors.push({ key: 'contract_number', message: `Номер «${numberRaw}» уже есть ${owner}` })
   } else {
     const numberExists = numberRaw && ctx.existingNumbers.has(numberRaw)
     if (numberExists) warnings.push({ type: 'dup_number', label: 'Договор с таким № уже существует' })
@@ -525,6 +543,8 @@ export function validateRow(raw, ctx) {
       record_type: recordType,
       parent_contract_id: parentDoc ? parentDoc.id : null,
       contract_number: numberRaw || null,
+      // Импорт — исключение из нумерации: номер — из файла, пустой остаётся пустым (миграция 20270429; без неё колонки нет).
+      ...(ctx.numberOwners && recordType === DOC_TYPE.CONTRACT ? { number_source: 'import' } : {}),
       contract_date: dates.contract_date,
       counterparty_id: isDs ? (rootDoc?.counterparty_id ?? null) : counterpartyId,
       object_id: isDs ? (rootDoc?.object_id ?? null) : objectId,

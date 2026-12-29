@@ -1,11 +1,18 @@
 // Нумерация договоров по объектам: правила номера КОД-ДП-ГГ-NNN (src/utils/contractNumbering.js). Совпадение ключей с базой —
 // tests/tender/contract-numbering-db.test.mjs, форма и окно «Нумерация договоров» — tests/tender/contract-numbering.test.mjs.
-import { describe, it } from 'node:test'
+import { describe, it, before } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import * as esbuild from 'esbuild'
 import {
-  codeKey, codeProblem, cleanCode, formatContractNumber, isSchemeNumberTaken, lastIssued, manualNumberWarnings, moscowYear,
-  nextContractNumber, numberKey, parseContractNumber,
+  codeKey, codeProblem, cleanCode, formatContractNumber, fullNumberKey, isNumberLocked, isNumberRepeat, isSchemeNumberTaken, lastIssued,
+  manualNumberWarnings, moscowYear, nextContractNumber, numberAutoEnabled, numberKey, parseContractNumber,
 } from '../../src/utils/contractNumbering.js'
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const ALIA = { id: 'o1', name: 'ЖК Алия', contract_code: 'АЛИЯ' }
 const COUNTERS = [
@@ -91,5 +98,104 @@ describe('Нумерация договоров: следующий номер �
     assert.ok(!isSchemeNumberTaken({ code: '23505', message: 'duplicate key value violates unique constraint "uq_contracts_amendment_number"' }))
     assert.ok(!isSchemeNumberTaken({ code: '23505', message: 'duplicate key value violates unique constraint "contracts_display_id_key"' }))
     assert.ok(!isSchemeNumberTaken({ code: '23514', message: 'check' }))
+  })
+})
+
+// Миграция 20270429: номер присваивает база, полный номер не повторяется. Ключ базы сверяет tests/tender/contract-number-auto-db.test.mjs.
+describe('Нумерация договоров: полный номер без повторов', () => {
+  it('одинаковы: регистр, пробелы, «№», кавычки, латиница-двойник, «Ё»; номер по схеме — и ведущие нули', () => {
+    const same = (a, b) => assert.equal(fullNumberKey(a), fullNumberKey(b), `${a} = ${b}`)
+    same('СУ10-12/26', 'су10 - 12 / 26')
+    same('СУ10-12/26', '№ СУ10-12/26')
+    same('СУ10-12/26', '«CУ10-12/26»') // C — латинская
+    same('Объём-1', 'объем-1')
+    same('СУ10\u00a012', 'СУ10\u200b12')
+    same('АЛИЯ-ДП-26-001', '№ алия-дп-26-1')
+    assert.equal(fullNumberKey('АЛИЯ-ДП-26-001'), 'АЛИЯ|2026|1')
+    assert.equal(fullNumberKey('АЛИЯ-ДП-26-001'), numberKey('АЛИЯ-ДП-26-001'))
+  })
+
+  it('разные номера не склеиваются: дефис, дробь, точка и ведущие нули номера не по схеме значимы', () => {
+    for (const [a, b] of [['12/26', '12-26'], ['1.2', '12'], ['007', '7'], ['АЛИЯ-ДП-26-001', 'АЛИЯ-ДП-27-001'],
+      ['КИНГ-ДП-26-001', 'ИНДЖОЙ-ДП-26-001']]) {
+      assert.notEqual(fullNumberKey(a), fullNumberKey(b), `${a} ≠ ${b}`)
+    }
+  })
+
+  it('номера нет: пусто, «б/н», «без номера», прочерк', () => {
+    for (const s of [null, undefined, '', '  ', '№', '-', '—', 'б/н', 'Б/Н', 'бн', 'б.н.', '№ б/н', 'без номера', 'Без Номера']) {
+      assert.equal(fullNumberKey(s), null, String(s))
+    }
+    assert.notEqual(fullNumberKey('б/н-1'), null)
+  })
+
+  it('номер присваивает база — по колонке в выборке; закрыт у присвоенных, вписанных администратором и пришедших из заявки', () => {
+    assert.equal(numberAutoEnabled([{ id: 1 }, { id: 2, number_source: null }]), true)
+    assert.equal(numberAutoEnabled([{ id: 1 }]), false)
+    assert.equal(numberAutoEnabled(null), false)
+    for (const s of ['scheme', 'manual', 'request']) assert.equal(isNumberLocked({ number_source: s }), true, s)
+    for (const s of ['import', null, undefined]) assert.equal(isNumberLocked({ number_source: s }), false, String(s))
+    assert.equal(isNumberLocked(null), false)
+  })
+
+  it('отказ «номер уже есть» отличается от имени индекса', () => {
+    assert.equal(isNumberRepeat({ code: '23505', message: 'Номер «СУ-1» уже есть у договора ID 12. Номера договоров не повторяются' }), true)
+    assert.equal(isNumberRepeat({ code: '23505', message: 'duplicate key value violates unique constraint "contracts_scheme_number_uniq"' }), false)
+    assert.equal(isNumberRepeat({ code: '42501', message: 'Номер этого договора меняет администратор' }), false)
+    assert.equal(isNumberRepeat(null), false)
+  })
+})
+
+describe('Импорт договоров: повтор номера', () => {
+  let imp
+  before(async () => {
+    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'osp-contracts-number-')), 'contractsImport.mjs')
+    await esbuild.build({
+      entryPoints: [path.join(REPO, 'src', 'utils', 'contractsImport.js')],
+      bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'silent', external: ['xlsx'], absWorkingDir: REPO,
+    })
+    fs.writeFileSync(out, fs.readFileSync(out, 'utf8')
+      .replaceAll('from "xlsx"', `from ${JSON.stringify(pathToFileURL(path.join(REPO, 'node_modules', 'xlsx', 'xlsx.mjs')).href)}`))
+    imp = await import(pathToFileURL(out).href)
+  })
+  const docs = [
+    { id: 'c1', display_id: 11, record_type: 'dp', contract_number: 'СУ10-12/26', deleted_at: null },
+    { id: 'c2', display_id: 12, record_type: 'dp', contract_number: 'АЛИЯ-ДП-26-003', deleted_at: '2026-12-01' },
+    { id: 'c3', display_id: 13, record_type: 'dp', contract_number: 'УД-7', deleted_at: '2026-12-01' },
+    { id: 'c4', display_id: 14, record_type: 'dp', contract_number: 'б/н', deleted_at: null },
+    { id: 'c5', display_id: 15, record_type: 'ds', contract_number: '5', deleted_at: null },
+  ]
+  const ctx = (extra = {}) => ({
+    docIndex: { byId: new Map(), byDisplayId: new Map(), childrenOf: new Map() },
+    cpByInn: new Map([['123456789012', ['cp-1']]]), cpByName: new Map(), cpDeletedByInn: new Map(), cpDeletedByName: new Map(),
+    objByName: new Map([['жк алия', ['obj-1']]]), lawyers: [], existingNumbers: new Set(['СУ10-12/26']), amendmentNumbers: new Set(), ...extra,
+  })
+  const row = (number) => ({
+    record_type: 'Договор', contract_number: number, contract_date: '15.02.2026', status: 'В работе', counterparty_inn: '123456789012', object_name: 'ЖК Алия',
+  })
+
+  it('занятые номера: живые договоры и номера по схеме из «Удалённых»; «б/н», ДС и прочие удалённые — нет', () => {
+    const owners = imp.contractNumberOwners(docs)
+    assert.deepEqual([...owners.values()], ['у договора ID 11', 'у договора ID 12 (в «Удалённых»)'])
+  })
+
+  it('повтор — ошибка строки с ID договора, в том числе в другом написании; свободный и пустой проходят, источник — импорт', () => {
+    const auto = () => ctx({ numberOwners: imp.contractNumberOwners(docs) })
+    const repeat = imp.validateRow(row('№ су10-12/26'), auto())
+    assert.deepEqual(repeat.errors, [{ key: 'contract_number', message: 'Номер «№ су10-12/26» уже есть у договора ID 11' }])
+    assert.match(imp.validateRow(row('АЛИЯ-ДП-26-3'), auto()).errors[0].message, /ID 12 \(в «Удалённых»\)/)
+    for (const [number, saved] of [['УД-7', 'УД-7'], ['НОВЫЙ-1', 'НОВЫЙ-1'], ['', null]]) {
+      const res = imp.validateRow(row(number), auto())
+      assert.deepEqual(res.errors, [], number)
+      assert.equal(res.payload.contract_number, saved)
+      assert.equal(res.payload.number_source, 'import')
+    }
+  })
+
+  it('миграции нет: повтор — прежнее предупреждение, колонки number_source в записи нет', () => {
+    const res = imp.validateRow(row('СУ10-12/26'), ctx())
+    assert.deepEqual(res.errors, [])
+    assert.deepEqual(res.warnings.map((w) => w.type), ['dup_number'])
+    assert.equal('number_source' in res.payload, false)
   })
 })

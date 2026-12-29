@@ -346,6 +346,7 @@ export default function DocCheckDetailModal({
                           </Link>
                           <span className="dc-detail-registry-id">
                             {registryDoc.record_type === 'dp' ? 'договор' : 'ДС'} · ID {docIdText(registryDoc, registryDoc.root_display_id)}
+                            {registryDoc.record_type === 'dp' ? ` · ${registryDoc.contract_number ? `№ ${registryDoc.contract_number}` : 'без номера'}` : ''}
                             {registryDoc.deleted_at ? ' · в «Удалённых»' : ''}
                           </span>
                         </Row>

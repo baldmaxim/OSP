@@ -2,9 +2,11 @@
 //   КОД ОБЪЕКТА-ДП-ГГ-НОМЕР, например АЛИЯ-ДП-26-001 — код объекта, «ДП» — договор подряда, год регистрации, порядковый номер.
 //   • Счётчик — на объект и год, общий для всех подрядчиков: новый договор получает следующий номер, в том числе повторный
 //     договор с тем же подрядчиком. В новом году — снова с 001.
-//   • Номер подставляется в форму нового договора, человек может заменить его своим.
-//   • Номер по схеме не повторяется: занятый база не примет (уникальный индекс), счётчик только растёт — номер удалённого
-//     договора снова не выдаётся (счётчик — таблица contract_number_counters, её ведёт триггер базы).
+//   • Номер присваивает база при сохранении (миграция 20270429, решения владельца 29.12.2026): в форме нового договора, договорам из
+//     заявок «Заключение ДП» и «Проверка ДП». Форма показывает следующий номер заранее; свой вписывает только администратор.
+//   • Импорт из Excel — исключение: номера из файла.
+//   • Счётчик только растёт — номер удалённого договора снова не выдаётся (таблица contract_number_counters).
+//   • Полный номер, в том числе не по схеме, не повторяется: fullNumberKey ниже, в базе — contract_number_full_key.
 //   • ДС нумеруются внутри договора — генератор их не касается.
 //
 // Ключи (codeKey, numberKey) совпадают с функциями базы contract_code_key / contract_number_key (миграция 20270110) —
@@ -73,6 +75,20 @@ export function numberKey(number) {
   return p ? `${p.codeKey}|${p.year}|${p.seq}` : null
 }
 
+const HARD_SPACES = /[\u00a0\u2007\u202f]/g
+const INVISIBLE = /\u200b|\u200c|\u200d|\u2060|\ufeff/g
+const NO_NUMBER = /^(?:Б[./\\-]?Н\.?|БЕЗНОМЕРА)$/
+
+// Ключ полного номера (= contract_number_full_key в базе): по нему номера сравниваются на повтор. Без пробелов, «№», кавычек и
+// регистра, латиница-двойник = кириллица; номер по схеме — «КОД|ГГГГ|N», как у numberKey. null — номера нет: пусто, «б/н»,
+// «без номера», прочерк. Совпадение с базой сторожит tests/tender/contract-number-auto-db.test.mjs.
+export function fullNumberKey(number) {
+  const key = String(number ?? '').replace(HARD_SPACES, ' ').replace(INVISIBLE, '').toUpperCase()
+    .replace(/Ё/g, 'Е').replace(/[ABCEHKMOPTXY]/g, (ch) => LOOKALIKE[ch]).replace(/[\s№"«»']+/g, '')
+  if (!/[0-9A-ZА-Я]/.test(key) || NO_NUMBER.test(key)) return null
+  return numberKey(number) ?? numberKey(key) ?? key
+}
+
 export function formatContractNumber(code, year, seq) {
   const c = cleanCode(code)
   if (!c || !Number.isInteger(year) || !Number.isInteger(seq) || seq < 1) return null
@@ -125,6 +141,17 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
   }
   return warnings
 }
+
+// Номер присваивает база (миграция 20270429): колонка number_source есть, если её вернула выборка select('*') хотя бы у одного
+// документа (как contractDivisionEnabled). Нет — форма и импорт работают, как до миграции.
+export const numberAutoEnabled = (docs) => (docs || []).some((d) => d && 'number_source' in d)
+
+// Номер, присвоенный базой, вписанный администратором или пришедший из заявки, меняет только администратор (проверяет база);
+// у договоров, внесённых раньше, и импортированных — все, кто правит реестр.
+export const isNumberLocked = (doc) => ['scheme', 'manual', 'request'].includes(doc?.number_source)
+
+// Отказ базы «полный номер уже есть у другого договора» (contracts_number_assign): в тексте — ID этого договора.
+export const isNumberRepeat = (err) => err?.code === '23505' && /уже есть у договора ID/.test(String(err?.message || ''))
 
 // Отказ базы «номер по схеме уже занят» (уникальный индекс contracts_scheme_number_uniq).
 export function isSchemeNumberTaken(err) {

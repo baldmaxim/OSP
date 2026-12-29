@@ -135,8 +135,10 @@
 /* Номер не обрезается: не помещается рядом — кнопка уходит под поле. */
 .cnum-field { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.4rem; }
 .cnum-field input { flex: 1 1 10rem; min-width: 10rem; font-variant-numeric: tabular-nums; }
+.cnum-field input.is-preview { background: var(--bg-secondary); color: var(--text-secondary); cursor: default; }
 .cnum-apply {
   flex: none;
+  max-width: 100%;
   min-height: 2.25rem;
   padding: 0 0.6rem;
   border: 1px solid color-mix(in srgb, var(--primary-color, #2563eb) 45%, var(--border-color));
@@ -146,7 +148,6 @@
   font: inherit;
   font-size: 0.75rem;
   font-weight: 600;
-  white-space: nowrap;
   cursor: pointer;
 }
 .cnum-apply:hover, .cnum-apply:focus-visible { background: color-mix(in srgb, var(--primary-color, #2563eb) 14%, var(--bg-primary)); }

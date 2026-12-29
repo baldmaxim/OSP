@@ -290,20 +290,28 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     } finally { await close() }
   })
 
-  it('«Открыть в реестре»: у заявки с документом реестра — ссылка с видом и ID; без документа или без права «Договоры» — строки нет', async () => {
+  it('«Открыть в реестре»: у заявки с документом реестра — ссылка с видом, ID и номером договора; без документа или без права «Договоры» — строки нет', async () => {
     const { page, errors, close } = await openPage('&dcRegistry=1')
     try {
       let modal = await openCard(page, 'dcr-2')
       const reg = modal.locator('.dc-detail-registry')
       await reg.waitFor()
       assert.equal(await reg.locator('a').getAttribute('href'), '/contracts/registry?id=2080')
-      assert.equal((await reg.innerText()).replace(/\s+/g, ' ').trim(), 'Открыть в реестре договор · ID 2080')
+      assert.equal((await reg.innerText()).replace(/\s+/g, ' ').trim(), 'Открыть в реестре договор · ID 2080 · № СУ2-001')
+      await modal.locator('.modal-close').click()
+      await modal.waitFor({ state: 'detached' })
+
+      // У объекта нет кода — договор остался без номера (миграция 20270429), строка говорит об этом.
+      await page.evaluate(() => { window.__fakeDb.contracts.find((c) => c.id === 'k-dcr-2').contract_number = null })
+      modal = await openCard(page, 'dcr-2')
+      await modal.locator('.dc-detail-registry').waitFor()
+      assert.equal((await modal.locator('.dc-detail-registry').innerText()).replace(/\s+/g, ' ').trim(), 'Открыть в реестре договор · ID 2080 · без номера')
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
 
       modal = await openCard(page, 'dcr-1')
       await modal.locator('.dc-detail-registry').waitFor()
-      assert.match(await modal.locator('.dc-detail-registry').innerText(), /ДС · ID 2080\.1 · в «Удалённых»/)
+      assert.match(await modal.locator('.dc-detail-registry').innerText(), /ДС · ID 2080\.1 · в «Удалённых»/, 'у ДС номера в строке нет')
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
 

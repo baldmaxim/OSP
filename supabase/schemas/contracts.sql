@@ -10,8 +10,13 @@ CREATE TABLE IF NOT EXISTS contracts (
   record_type TEXT NOT NULL DEFAULT 'dp' CHECK (record_type IN ('dp', 'ds')),
   -- Родительский договор для будущих ДС (не является ID самого ДС).
   parent_contract_id UUID REFERENCES contracts(id) ON DELETE SET NULL,
-  contract_number VARCHAR(100),             -- необязателен и НЕ уникален: допускается второй ДП с тем же № (уникальность даёт display_id);
-                                            -- исключение — номер по схеме КОД-ДП-ГГ-NNN (20270110, contract_number_counters.sql)
+  contract_number VARCHAR(100),             -- необязателен; у договоров (dp) номер присваивает и проверяет на повтор база: триггер
+                                            -- contracts_number_assign (20270429, contract_number_counters.sql). Прежние повторы остаются
+  -- Откуда номер договора (20270429): scheme — присвоен базой, manual — вписал администратор, request — из заявки «Проверка ДП»,
+  -- import — из Excel; NULL — внесён до миграции или ДС.
+  number_source TEXT CONSTRAINT contracts_number_source_check CHECK (number_source IN ('scheme', 'manual', 'request', 'import')),
+  -- Ключ полного номера для сравнения на повтор, вычисляет база.
+  number_key TEXT GENERATED ALWAYS AS (contract_number_full_key(contract_number)) STORED,
   contract_date DATE,                       -- необязательна (можно завести договор без даты)
   counterparty_id UUID REFERENCES counterparties(id) ON DELETE SET NULL,
   object_id UUID REFERENCES objects(id) ON DELETE SET NULL,
@@ -66,6 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_contracts_display_id ON contracts(display_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_record_type ON contracts(record_type);
 CREATE INDEX IF NOT EXISTS idx_contracts_parent_contract_id ON contracts(parent_contract_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_contract_number ON contracts(contract_number);
+CREATE INDEX IF NOT EXISTS contracts_number_key_idx ON contracts(number_key) WHERE number_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_contracts_counterparty_id ON contracts(counterparty_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_object_id ON contracts(object_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_contract_date ON contracts(contract_date);
