@@ -1,5 +1,6 @@
-// Э7a: реальные ответы контракта ред.4 и синтетика. Только генератор и
-// действующие разборщики книг; без API, БД, S3 и браузера.
+// Э7a: реальные ответы контракта ред.4 и синтетика. Снимок выпуска, пределы публикации,
+// опознание книги прежнего образца (генератор — помощник lib/) и действующие разборщики;
+// без API, БД, S3 и браузера.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -8,11 +9,12 @@ import * as XLSX from 'xlsx'
 import PizZip from 'pizzip'
 import { buildEstimatBasis } from '../../src/utils/estimatLiveDiff.js'
 import {
-  ESTIMAT_VOR_GENERATOR_VERSION, ESTIMAT_VOR_MAX_BOOK_BYTES, ESTIMAT_VOR_DEFAULT_LIMITS, ESTIMAT_VOR_HARD_LIMITS, EstimatVorBookError,
-  createEstimatReleaseSnapshot, releaseSnapshotFromBasis, verifyEstimatVorBook, estimateEstimatVorBookLoad,
+  ESTIMAT_VOR_GENERATOR_VERSION, EstimatVorBookError, createEstimatReleaseSnapshot,
   estimatBidPositionFits, estimatVorPublicationError, ESTIMAT_VOR_PUBLICATION_LIMITS, isGeneratedEstimatVorBook,
 } from '../../src/utils/estimatVorBook.js'
-import { buildEstimatVorBook } from './lib/estimat-vor-machine-book.mjs'
+import {
+  buildEstimatVorBook, machineBookLoad, snapshotFromBasis, ESTIMAT_VOR_HARD_LIMITS, ESTIMAT_VOR_MAX_BOOK_BYTES,
+} from './lib/estimat-vor-machine-book.mjs'
 import { readBidWorkbook, readBidFileBytes, buildBidPositions } from '../../src/utils/bidVor.js'
 import { FILL_MAX_BYTES, fillBidVorBytes } from '../../src/utils/bidVorFill.js'
 import { readMaterialsWorkbookBytes, readMaterialsFromWorkbook, parseVorFileBytes } from '../../src/utils/vorMaterialsSheet.js'
@@ -32,6 +34,11 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const sortedObject = v => Array.isArray(v) ? v.map(sortedObject) : v && typeof v === 'object'
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sortedObject(v[k])])) : v
 const id = (prefix, n) => `${prefix}0000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`
+// Помещаются ли все позиции, прочитанные кабинетом из книги, в технические пределы публикации.
+const allFit = bytes => {
+  const { works, materials } = readBidFileBytes(bytes)
+  return [...works, ...materials].every(estimatBidPositionFits)
+}
 
 describe('Э7a: канонический снимок и книга ВОР', () => {
   it('действительные 200 regular/removed/архив/пометка: снимок восстановим из неизменяемого базиса, без удалённых строк', () => {
@@ -45,7 +52,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
       const snapshot = createEstimatReleaseSnapshot(data)
       const basis = sortedObject(buildEstimatBasis(data)) // порядок ключей JSONB может отличаться
       const link = { ...linkOf(data), sourceVorId: data.vorId.toLowerCase(), sourceName: 'Переименован после выпуска' }
-      const rebuilt = releaseSnapshotFromBasis(basis, link)
+      const rebuilt = snapshotFromBasis(basis, link)
       assert.deepEqual(rebuilt, snapshot)
       assert.equal(Object.isFrozen(snapshot.rows[0]?.materials ?? snapshot.rows), true)
       assert.equal(JSON.stringify(rebuilt), JSON.stringify(snapshot))
@@ -60,10 +67,13 @@ describe('Э7a: канонический снимок и книга ВОР', () 
       for (const removed of data.removed) assert.ok(!snapshot.rows.some(r => r.itemId === removed.itemId))
       assert.doesNotMatch(JSON.stringify(snapshot), /"priceToken"|"unitPrice"|"total"|"removed"|"currentRevision"|"rateId"|"externalRef"/)
       const bytes = buildEstimatVorBook(snapshot)
-      const result = verifyEstimatVorBook(bytes, snapshot)
-      const expected = posOf(data)
-      assert.deepEqual(result, { empty: !data.rows.length, workRows: expected.works.length, materialRows: expected.materials.length,
-        workPositions: buildBidPositions('work', expected.works).length, materialPositions: buildBidPositions('material', expected.materials).length, publicationError: data.rows.length ? null : 'empty' })
+      const parsed = readBidFileBytes(bytes), expected = posOf(data)
+      if (!data.rows.length) assert.equal(parsed.error, 'no_positions')
+      else {
+        assert.deepEqual(parsed.works, buildBidPositions('work', expected.works))
+        assert.deepEqual(parsed.materials, buildBidPositions('material', expected.materials))
+        assert.equal(allFit(bytes), true)
+      }
       assert.equal(bytes[0], 0x50)
       assert.equal(bytes[1], 0x4b)
       assert.ok(bytes.byteLength < FILL_MAX_BYTES)
@@ -79,7 +89,6 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     ]) {
       const d=sample('regular');mutate(d)
       assert.throws(()=>createEstimatReleaseSnapshot(d),failCode('invalid_snapshot'))
-      assert.throws(()=>releaseSnapshotFromBasis(buildEstimatBasis(d),linkOf(d)),failCode('invalid_snapshot'))
     }
     const d=sample('regular')
     d.filters.floorsText='😀'
@@ -87,11 +96,10 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const snapshot=createEstimatReleaseSnapshot(d)
     const bytes=buildEstimatVorBook(snapshot)
     assert.equal(snapshot.filters.floorsText,'😀')
-    assert.deepEqual(releaseSnapshotFromBasis(buildEstimatBasis(d),linkOf(d)),snapshot)
-    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
+    assert.deepEqual(snapshotFromBasis(buildEstimatBasis(d),linkOf(d)),snapshot)
+    assert.equal(allFit(bytes),true)
     const bad=structuredClone(snapshot);bad.filters.floorsText='СЕКРЕТ\u0000'
     assert.throws(()=>buildEstimatVorBook(bad),failCode('invalid_snapshot'))
-    assert.throws(()=>verifyEstimatVorBook(bytes,bad),failCode('invalid_snapshot'))
   })
 
   it('регистр UUID категории и вида не разбивает раздел, написание UUID в снимке сохраняется', () => {
@@ -106,7 +114,6 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     assert.equal(snapshot.rows[1].costTypeId,d.rows[1].costTypeId)
     assert.equal(snapshot.rows[1].costCategoryId,d.rows[1].costCategoryId)
     assert.equal(readBidFileBytes(bytes).structure.filter(r=>r.type==='section').length,2)
-    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
   })
 
   it('листы, объёмы и порядок — настоящие кабинет/снабжение; места и расход не умножают количество', () => {
@@ -167,11 +174,9 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const bytes=buildEstimatVorBook(snapshot)
     const parsed=readBidFileBytes(bytes)
     const expected=posOf(data)
-    const result=verifyEstimatVorBook(bytes,snapshot)
-    assert.equal(result.workRows,4)
-    assert.equal(result.workPositions,3)
-    assert.equal(result.materialRows,5)
-    assert.equal(result.materialPositions,3)
+    assert.equal(parsed.works.length,3)
+    assert.equal(parsed.materials.length,3)
+    assert.equal(parsed.structure.filter(r=>r.type==='material').length,5)
     assert.deepEqual(parsed.works,buildBidPositions('work',expected.works))
     assert.deepEqual(parsed.materials,buildBidPositions('material',expected.materials))
     assert.deepEqual(parsed.structure.filter(r=>r.type==='work').map(r=>r.volume),data.rows.map(r=>r.quantity))
@@ -197,7 +202,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const snapshot=createEstimatReleaseSnapshot(data)
     assert.doesNotMatch(JSON.stringify(snapshot), /priceToken|unitPrice|"total"|СЕКРЕТ|987654321/)
     const basis=buildEstimatBasis(data); basis.rows[0].unitPrice=secret; basis.filters.extra='СЕКРЕТ'
-    assert.deepEqual(releaseSnapshotFromBasis(basis,linkOf(data)),snapshot)
+    assert.deepEqual(snapshotFromBasis(basis,linkOf(data)),snapshot)
     // Даже лишние поля готового JSON снимка перепроецируются.
     const unexpected=structuredClone(snapshot)
     unexpected.priceToken=token; unexpected.rows[0].materials[0].total=secret; unexpected.rows[0].printed.extra='СЕКРЕТ'
@@ -220,7 +225,6 @@ describe('Э7a: канонический снимок и книга ВОР', () 
         assert.ok(value(ws,r,5)==null || value(ws,r,5)==='')
       }
     }
-    assert.equal(verifyEstimatVorBook(bytes,unexpected).empty,false)
   })
 
   it('blank цену и примечание можно заполнить штатным кабинетом; человеческий ВОР остаётся без изменений', () => {
@@ -242,7 +246,6 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     }
     assert.deepEqual(filled.Sheets['ВОР'],initial.Sheets['ВОР'])
     assert.deepEqual(readBidFileBytes(result.bytes),parsed)
-    assert.throws(()=>verifyEstimatVorBook(result.bytes,snapshot),failCode('verification_failed'),'заполненное КП не исходный выпуск')
   })
 
   it('подпись исходной ВОР, похожая на анкету, не становится полем для записи ответов', () => {
@@ -306,7 +309,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const rates=new Map([...bid.works,...bid.materials].map(p=>[p.key,{price:1.25,note:'КП'}]))
     const filled=fillBidVorBytes(bytes,{rates})
     assert.equal(filled.stats.prices,5)
-    assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,null)
+    assert.equal(allFit(bytes),true)
   })
 
   it('архив точного состава не теряется из-за пределов ставки: длинное имя/единица, отрицательный и переполненный агрегат', () => {
@@ -324,7 +327,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
       assert.equal(work.B2.v,d.rows[0].description)
       assert.equal(work.C2.v,d.rows[0].unit)
       assert.equal(work.D2.v,d.rows[0].quantity)
-      assert.equal(verifyEstimatVorBook(bytes,snapshot).publicationError,'bid_position_limits')
+      assert.equal(allFit(bytes),false)
     }
     // Граница агрегируется существующим 4-dec разборщиком, а не новой
     // арифметикой. Две допустимые строки дают недопустимую ставку.
@@ -335,7 +338,7 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     const snap=createEstimatReleaseSnapshot(d)
     const bytes=buildEstimatVorBook(snap)
     assert.equal(readBidFileBytes(bytes).works[0].volume,1e13)
-    assert.equal(verifyEstimatVorBook(bytes,snap).publicationError,'bid_position_limits')
+    assert.equal(allFit(bytes),false)
   })
 
   it('технические пределы публикации: реальные агрегаты, кодовые точки, точные пороги и приоритет причин', () => {
@@ -372,19 +375,17 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     data.rows=[]
     const empty=createEstimatReleaseSnapshot(data)
     const bytes=buildEstimatVorBook(empty)
-    assert.deepEqual(verifyEstimatVorBook(bytes,empty),{empty:true,workRows:0,materialRows:0,workPositions:0,materialPositions:0,publicationError:'empty'})
     assert.equal(readBidFileBytes(bytes).error,'no_positions')
     const wb=read(bytes)
     assert.equal(wb.Sheets['Работы'].A2,undefined)
     assert.equal(wb.Sheets['Материалы'].A2,undefined)
-    const broken=XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(broken,XLSX.utils.aoa_to_sheet([['не ВОР']]),'ВОР')
-    assert.throws(()=>verifyEstimatVorBook(write(broken),empty),failCode('verification_failed'))
     const d=sample('regular')
     d.rows.forEach(r=>{r.materials=[]})
     const worksOnly=createEstimatReleaseSnapshot(d)
     const workBytes=buildEstimatVorBook(worksOnly)
-    assert.deepEqual(verifyEstimatVorBook(workBytes,worksOnly),{empty:false,workRows:2,materialRows:0,workPositions:2,materialPositions:0,publicationError:null})
+    const bid=readBidFileBytes(workBytes)
+    assert.deepEqual([bid.works.length,bid.materials.length],[2,0])
+    assert.equal(allFit(workBytes),true)
     assert.equal(parseVorFileBytes(workBytes).error,'empty')
   })
 
@@ -411,46 +412,17 @@ describe('Э7a: канонический снимок и книга ВОР', () 
     d.rows[0].quantity=0
     d.rows[0].materials[0].quantity=-0.125
     const snap=createEstimatReleaseSnapshot(d)
-    assert.equal(verifyEstimatVorBook(buildEstimatVorBook(snap),snap).empty,false)
+    assert.equal(readBidFileBytes(buildEstimatVorBook(snap)).works.length,2)
     assert.throws(()=>createEstimatReleaseSnapshot({...d,vorId:'СЕКРЕТ'}),failCode('invalid_snapshot'))
-    assert.throws(()=>releaseSnapshotFromBasis(buildEstimatBasis(d),{...linkOf(d),sourceVorNo:'1'}),failCode('invalid_snapshot'))
+    assert.throws(()=>createEstimatReleaseSnapshot({...d,vorNo:'1'}),failCode('invalid_snapshot'))
     assert.throws(()=>buildEstimatVorBook({rows:[]}),failCode('invalid_snapshot'))
   })
 
-  it('самопроверка ловит не только суммы: изменённый ID, цена, формула с тем же результатом, лист и исходный текст', () => {
-    const snapshot=createEstimatReleaseSnapshot(sample('regular')), bytes=buildEstimatVorBook(snapshot)
-    const changes=[
-      w=>{w.Sheets['Работы'].D2.v+=1},
-      w=>{w.Sheets['Материалы'].H2.v=id('b',9000)},
-      w=>{w.Sheets['Работы'].E2={t:'n',v:12345}},
-      w=>{w.Sheets['Работы'].D2.f='1250.5'},
-      w=>{w.Sheets['ВОР'].B1.v='СЕКРЕТ'},
-      w=>{w.Sheets['Работы'].B1.v='Нет шапки'},
-      w=>{XLSX.utils.book_append_sheet(w,XLSX.utils.aoa_to_sheet([['СЕКРЕТ']]),'Лишний')},
-      w=>{w.Workbook.Sheets.find(s=>s.name==='Работы').Hidden=1},
-    ]
-    for (const change of changes) {
-      const w=read(bytes);change(w)
-      assert.throws(()=>verifyEstimatVorBook(write(w),snapshot),failCode('verification_failed'))
-    }
-    assert.throws(()=>verifyEstimatVorBook(new Uint8Array([0x50,0x4b,3,4]),snapshot),failCode('verification_failed'))
-    assert.throws(()=>verifyEstimatVorBook(new Uint8Array([1,2,3]),snapshot),failCode('verification_failed'))
-    const oversized=new Uint8Array(ESTIMAT_VOR_MAX_BOOK_BYTES+1);oversized.set([0x50,0x4b,3,4])
-    assert.throws(()=>verifyEstimatVorBook(oversized,snapshot),failCode('too_large'))
-    assert.equal(verifyEstimatVorBook(bytes.buffer,snapshot).empty,false)
-  })
-
-  it('нагрузка оценивается до XLSX: штатный бюджет, явные меньшие лимиты и жёсткий потолок', () => {
+  it('бюджет генератора: явные меньшие лимиты и жёсткий потолок', () => {
     const snapshot=createEstimatReleaseSnapshot(sample('regular'))
-    const load=estimateEstimatVorBookLoad(snapshot)
-    assert.equal(load.workRows,2)
-    assert.equal(load.materialRows,3)
-    assert.ok(load.cells>0 && load.textBytes>0 && load.rows>0)
-    assert.ok(load.estimatedExtraBytes>96*1024*1024)
-    assert.ok(load.cells<=ESTIMAT_VOR_DEFAULT_LIMITS.maxCells)
-    const bytes=buildEstimatVorBook(snapshot)
+    const load=machineBookLoad(snapshot)
     assert.throws(()=>buildEstimatVorBook(snapshot,{limits:{maxCells:load.cells-1}}),failCode('too_large'))
-    assert.throws(()=>verifyEstimatVorBook(bytes,snapshot,{limits:{maxRows:load.rows-1}}),failCode('too_large'))
+    assert.throws(()=>buildEstimatVorBook(snapshot,{limits:{maxRows:load.rows-1}}),failCode('too_large'))
     assert.throws(()=>buildEstimatVorBook(snapshot,{limits:{maxCells:ESTIMAT_VOR_HARD_LIMITS.maxCells+1}}),failCode('too_large'))
     assert.throws(()=>buildEstimatVorBook(snapshot,{limits:{maxCells:NaN}}),failCode('invalid_snapshot'))
   })
@@ -466,20 +438,19 @@ describe('Э7a: канонический снимок и книга ВОР', () 
         })) }
     })
     const snap=createEstimatReleaseSnapshot(data)
-    const load=estimateEstimatVorBookLoad(snap)
-    assert.equal(load.workRows,6000)
-    assert.equal(load.materialRows,24000)
-    assert.ok(load.estimatedExtraBytes>384*1024*1024)
+    const load=machineBookLoad(snap)
     assert.throws(()=>buildEstimatVorBook(snap),failCode('too_large'))
     const options={limits:{maxCells:load.cells,maxTextBytes:load.textBytes,maxRows:load.rows}}
     const bytes=buildEstimatVorBook(snap,options)
     assert.ok(bytes.byteLength<=ESTIMAT_VOR_MAX_BOOK_BYTES, 'заполняется штатным кабинетом')
-    assert.throws(()=>verifyEstimatVorBook(bytes,snap),failCode('too_large'))
-    assert.deepEqual(verifyEstimatVorBook(bytes,snap,options),{empty:false,workRows:6000,materialRows:24000,workPositions:40,materialPositions:4,publicationError:null})
+    const bid=readBidFileBytes(bytes)
+    assert.deepEqual([bid.structure.filter(r=>r.type==='work').length,bid.structure.filter(r=>r.type==='material').length,
+      bid.works.length,bid.materials.length],[6000,24000,40,4])
+    assert.equal(allFit(bytes),true)
     // Лимит распакованного текста срабатывает до объектов ячеек: одинаковый
     // длинный текст хорошо сжимается, поэтому одной границы ZIP недостаточно.
     const long='x'.repeat(32767)
     const huge={...data,rows:data.rows.slice(0,2200).map(r=>({...r,printed:{...r.printed,notes:long}}))}
-    assert.throws(()=>estimateEstimatVorBookLoad(createEstimatReleaseSnapshot(huge)),failCode('too_large'))
+    assert.throws(()=>buildEstimatVorBook(createEstimatReleaseSnapshot(huge),{limits:ESTIMAT_VOR_HARD_LIMITS}),failCode('too_large'))
   })
 })

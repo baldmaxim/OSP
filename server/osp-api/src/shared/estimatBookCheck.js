@@ -23,7 +23,7 @@
 //      наименованием должна быть прочитана строкой «КП» того же вида. Строку, которую читатель пропустил из-за наименования
 //      («Итого…», одни цифры, слово «наименование»), книга назвать не может — это unsupported_content с номером строки;
 //   6. читатель снабжения parseVorFileBytes (так же читает импорт снабжения) и позиции из списков «РАБОТЫ» / «МАТЕРИАЛЫ»;
-//   7. сводка для estimatVorPublicationError (как в verifyEstimatVorBook): позиции кабинета, строки структуры, позиции снабжения.
+//   7. сводка для estimatVorPublicationError: позиции кабинета, строки структуры, позиции снабжения.
 //
 // Объёмы, наименования и единицы поячеечно не сверяются: книга и снимок — один токен EstiMat. Результат — компактная сводка без
 // позиций и без значений ячеек (наименований, id): она идёт по IPC в службу и в журнал — только номера строк, виды и числа.
@@ -294,7 +294,7 @@ function run(input, expected, summary, failed) {
   if ((namedOf('work') && !(works.length && lists?.work === 'sheet'))
       || (namedOf('material') && !(materials.length && lists?.material === 'sheet'))) return failed('list_missing')
 
-  // Шаг 7. Сводка для estimatVorPublicationError — как в verifyEstimatVorBook.
+  // Шаг 7. Сводка для estimatVorPublicationError.
   summary.workPositions = works.length
   summary.materialPositions = materials.length
   summary.structureRows = structure.length
