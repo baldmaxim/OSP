@@ -1,3 +1,5 @@
+// Клиент pg_dump / pg_restore нужной версии — для всех наборов, что берут этот «прод».
+import './pg-client.mjs'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 
