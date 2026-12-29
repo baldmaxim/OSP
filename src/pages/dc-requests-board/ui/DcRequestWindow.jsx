@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Discussion from '../../../components/discussion/Discussion'
 import { blockStrayDrop } from '../../../components/discussion/blockStrayDrop'
+import { confirmDropDraft, draftKey } from '../../../components/discussion/draftStore'
 import useDiscussion from '../../../components/discussion/useDiscussion'
 import { IconPencil } from '../../../components/icons/ActionIcons'
 import { dcRequestTalk } from '../../../services/dcRequestTalk'
@@ -41,7 +42,7 @@ function keepTab(e, node) {
 // нет в базе, и окно прежней ширины. left({ chatFiles, talkReady }) получает файлы, отправленные в обсуждении, и прочитано ли оно.
 // Обсуждение на других вкладках спрятано, но не снято: набранное и выбранные файлы остаются. Пока в нём есть неотправленное (текст,
 // выбранные файлы, идёт отправка), «×» переспрашивает; щелчок мимо и Escape на «Общей» окно не закрывают (набранное на виду), на других
-// вкладках спрашивают так же, как «×».
+// вкладках спрашивают так же, как «×». Согласие стирает черновик; прочий уход из окна его хранит (discussion/draftStore.js).
 export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onClose, left, right, oks = null, history, initialTab = 'general', talk = null }) {
   const ref = useRef(null)
   const titleId = useId()
@@ -54,7 +55,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
   const load = useCallback(() => dcRequestTalk.fetchComments(cardId), [cardId])
   const { comments, state, retry, change, unreadAfter } = useDiscussion({
     requestId: cardId, currentUserId: talk?.currentUserId, load, enabled: !!talk, refreshKey: talk?.refreshKey, shown: !!talk && !layer && onGeneral,
-    readMark: talk?.readMark ?? null, onCounts: talk?.onCounts, onSeen: talk?.onSeen,
+    readMark: talk?.readMark ?? null, onCounts: talk?.onCounts, onSeen: talk?.onSeen, onFilesSent: talk?.onFilesSent,
   })
   const chatFiles = useMemo(() => postedChatFiles(comments), [comments])
   // Сообщения, пришедшие, пока «Общая» была спрятана: переписка не прокручивается без показа. При возвращении показываем её конец,
@@ -78,7 +79,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
   const hasDraft = useRef(false)
   const onDraftChange = useCallback((value) => { hasDraft.current = value }, [])
   const closeAsking = () => {
-    if (hasDraft.current && !window.confirm('Сообщение в обсуждении не отправлено. Закрыть окно без него?')) return
+    if (hasDraft.current && !confirmDropDraft(draftKey(talk?.currentUserId, cardId))) return
     onClose()
   }
   // Щелчок мимо и Escape (при раскрытом списке или меню они — их, ABOVE). На «Общей» неотправленное на виду — окно молча остаётся;

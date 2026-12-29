@@ -14,6 +14,8 @@ export const docCheckTalk = createDiscussionService({
   stateRpc: 'doc_check_talk_state',
   markRpc: 'doc_check_talk_mark',
   upload: (requestId, file) => uploadFile({ file, ownerType: 'doc_check_request', ownerId: requestId, category: DOC_CHECK_CHAT_CATEGORY }),
+  // Переписка, прочитанная заранее (prefetchCard), своего нового сообщения не знает — окно прочтёт заново.
+  afterSend: (requestId) => { const hit = prefetched.get(requestId); if (hit) hit.comments = null },
 })
 const { fetchComments } = docCheckTalk
 

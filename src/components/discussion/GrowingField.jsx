@@ -5,7 +5,8 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 // Высота: текст стал длиннее — поле только растёт, без сброса (раньше каждая буква сбрасывала высоту и заставляла браузер раскладывать
 // поле дважды; 13.11.2026, окно заявки подтормаживало при вводе); стал короче (стёрли, отправили) — сброс и замер заново. Пустое поле
 // браузер меряет по подсказке (placeholder): подсказка длиннее строки — поле в две строки.
-const GrowingField = forwardRef(function GrowingField({ value, onChange, onSubmit, ...rest }, outerRef) {
+// shown — поле снова показали (окно ДС, вкладка «Общая»): замер спрятанного даёт нулевую высоту, а текст мог вернуться в это время.
+const GrowingField = forwardRef(function GrowingField({ value, onChange, onSubmit, shown = true, ...rest }, outerRef) {
   const ref = useRef(null)
   const lastLength = useRef(0)
   useImperativeHandle(outerRef, () => ref.current, [])
@@ -18,7 +19,7 @@ const GrowingField = forwardRef(function GrowingField({ value, onChange, onSubmi
     const cs = getComputedStyle(el)
     const height = el.scrollHeight + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0) + 'px'
     if (el.style.height !== height) el.style.height = height
-  }, [value])
+  }, [value, shown])
   return (
     <textarea
       ref={ref}

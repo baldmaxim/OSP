@@ -4,6 +4,7 @@ import { fetchAllRows } from '../../utils/fetchAllRows'
 import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 import FilterDropdown from '../FilterDropdown'
 import { blockStrayDrop } from '../discussion/blockStrayDrop'
+import { confirmDropDraft, draftKey, isUnsent, readDraft } from '../discussion/draftStore'
 import useDiscussion from '../discussion/useDiscussion'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
@@ -65,7 +66,8 @@ import { docIdText } from '../../utils/contractDocId'
 // доска и карточка не разойдутся.
 //
 // Закрывается только «×» и «Закрыть», как карточка задачи: щелчок мимо окна (или
-// выделение текста, отпущенное за его краем) уносил бы недописанное сообщение.
+// выделение текста, отпущенное за его краем) уносил бы недописанное сообщение. С неотправленным сообщением «×» и «Закрыть»
+// переспрашивают; прочий уход из окна черновик не стирает (discussion/draftStore.js).
 //
 // 12.11.2026 (решения пользователя; миграция 20270216, hasChatFields): окно больше, переписка шире; файлы в переписке
 // (DocCheckDiscussion); под исполнителями — «Согласование ПСДЦ»: ответственный — один из экономистов ОСП, необязателен,
@@ -153,7 +155,6 @@ export default function DocCheckDetailModal({
   // Файлы меняли — после закрытия окна перечитать, сколько их у заявки (скрепка на карточке доски).
   const filesChanged = useRef(false)
   const markFilesChanged = useCallback(() => { filesChanged.current = true }, [])
-  const close = () => onClose(filesChanged.current)
 
   // Автор своей заявки в «Новых» (право создания без права правки) меняет её файлы. Чья заявка — спрашиваем у базы: на доске
   // автора нет. Не узнали (нет колонки, сбой) — только просмотр, как раньше. Заявку взяли в работу при открытом окне — база
@@ -212,8 +213,16 @@ export default function DocCheckDetailModal({
   const loadComments = useCallback(() => takePrefetched(request.id, 'comments') || docCheckTalk.fetchComments(request.id), [request.id])
   const { comments, state: cardState, retry: retryCard, change: changeComments, unreadAfter } = useDiscussion({
     requestId: request.id, currentUserId, load: loadComments, enabled: hasCardFields, refreshKey, shown: tab === 'general',
-    readMark: talkReadMark, onCounts: onCardCounts, onSeen: onTalkSeen,
+    readMark: talkReadMark, onCounts: onCardCounts, onSeen: onTalkSeen, onFilesSent: markFilesChanged,
   })
+
+  // Спрашиваем, только когда поле сообщения есть: у удалённой и у не загрузившейся переписки черновик просто ждёт.
+  const close = () => {
+    const key = draftKey(currentUserId, request.id)
+    const hasField = hasCardFields && !request.deleted_at && cardState === 'ready'
+    if (hasField && isUnsent(readDraft(key)) && !confirmDropDraft(key)) return
+    onClose(filesChanged.current)
+  }
 
   // История — при каждом переходе на свою вкладку (и при возврате на вкладку браузера): её пишет база (20270216), и сделанное
   // в окне — файлы, исполнители, ответственный за ПСДЦ — видно сразу. Пока читается — прежний список. Постранично: потолок
