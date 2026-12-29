@@ -333,5 +333,27 @@ export function widest(parts, gross, groups = []) {
   return out
 }
 
+/**
+ * Самое длинное в самом документе, rem: набранное и снимок строк бывают длиннее всего, что есть в ПДЦ.
+ * facts — строки документа { limit, before, now, rest: стотысячные; typed: набранный текст; price: копейки; line };
+ * total — его Totals.
+ */
+export function docWidest(facts, total) {
+  const out = { limit: 0, before: 0, own: 0, rest: 0, price: 0, sum: 0 }
+  const widen = (key, rem) => { if (rem > out[key]) out[key] = rem }
+  let amounts = 0
+  for (const f of facts) {
+    widen('limit', qtyRem(f.limit))
+    widen('before', qtyRem(f.before))
+    widen('rest', qtyRem(f.rest))
+    widen('price', moneyRem(f.price))
+    // Не число остаётся таким, каким набрано: колонку под него не растим.
+    if (!Number.isNaN(f.value)) widen('own', Math.max(qtyRem(f.now), wordRem(f.typed)))
+    amounts += Math.abs(f.line?.amount || 0)
+  }
+  out.sum = moneyRem(Math.max(amounts, Math.abs(total.own || 0), Math.abs(total.gross || 0)))
+  return out
+}
+
 // Колонка держит свою ширину, пока значение входит в неё с левым отступом и линией; иначе растёт до значения с обоими отступами.
 export const fit = (base, rem) => (rem + 0.5625 <= base ? base : Math.ceil((rem + 1.0625) * 4) / 4)

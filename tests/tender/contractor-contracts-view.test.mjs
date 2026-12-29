@@ -728,7 +728,16 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await screenTab(usual.page, 'acts').click()
     await usual.page.getByRole('button', { name: 'Новый акт', exact: true }).click()
     await table(usual.page).waitFor({ timeout: WAIT })
-    assert.equal(await widths(usual.page), '4rem  3.5rem 5.5rem 6.25rem 7rem 5.75rem 6.5rem 7.75rem')
+    const draft = '4rem  3.5rem 5.5rem 6.25rem 7rem 5.75rem 6.5rem 7.75rem'
+    assert.equal(await widths(usual.page), draft)
+    const entry = usual.page.locator('.ccn-qty').first()
+    await entry.fill('12,5')
+    assert.equal(await widths(usual.page), draft, 'обычное количество колонки не двигает')
+    await entry.fill('999999999,12345')
+    const wide = await widths(usual.page)
+    assert.notEqual(wide, draft)
+    await entry.fill('1')
+    assert.equal(await widths(usual.page), wide, 'пока акт открыт, колонки назад не сужаются')
     await usual.done()
 
     for (const width of [1440, 1280, 390]) {
@@ -765,16 +774,10 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
         await page.locator('.ccn-qty').first().fill('1234567,12345')
         await page.locator('.ccn-qty').nth(1).fill('0,12345')
         await check(page, key)
-        // Набранное сверх ПДЦ даёт сумму длиннее любой в договоре: колонка на неё не рассчитана, но число всё равно не разрывается.
-        if (width > 760) {
-          await page.locator('.ccn-qty').first().fill('9999999999')
-          assert.equal(await page.locator('.vor-grid tbody tr.vor-pos td.bid-col-sum').first().evaluate((cell) => {
-            const range = document.createRange()
-            range.selectNodeContents(cell)
-            return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size
-          }), 1, `${width} px, ${key}: сумма сверх ПДЦ`)
-          await page.locator('.ccn-qty').first().fill('1234567,12345')
-        }
+        // Набранное сверх ПДЦ длиннее всего в договоре — и само, и остаток, и сумма: поле и колонки растут под него.
+        await page.locator('.ccn-qty').first().fill('999999999,12345')
+        await check(page, `${key}: сверх ПДЦ`)
+        await page.locator('.ccn-qty').first().fill('1234567,12345')
       }
       if (width === 1280) {
         await page.getByRole('button', { name: 'Сформировать КС-2 и КС-3', exact: true }).click()

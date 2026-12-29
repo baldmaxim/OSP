@@ -1,12 +1,12 @@
 // Таблица количеств — общая для акта (объёмы работ) и заявки (материалы): сколько по ПДЦ, занято раньше, сейчас и остаток.
 // Столбец подрядчика — голубой, как в «КП»; введённое в пределах ПДЦ — зелёным, сверх ПДЦ и не число — красным.
 // У черновика (doc.state === 'draft') с onChange — поля ввода, иначе только чтение из снимка строк.
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import VorTable, { VOR_PHONE_QUERY } from '../../../components/vor-table/VorTable'
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { money, parseQty, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
-import { DmMark, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint, widest } from './parts'
+import { DmMark, docWidest, fit, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint, widest } from './parts'
 import { groupLabel } from './rows'
 
 const KINDS = {
@@ -84,21 +84,30 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
   }
   const unitHint = (r) => (material && r.norm !== 1 ? <span title="Единица указана по позиции ПДЦ">{r.unit}</span> : r.unit)
 
+  // Ширины под сам документ, пока он открыт, только растут: колонки не прыгают, когда набранное стирают и набирают заново.
+  const filled = new Set([...lineOf.keys(), ...Object.keys((editable && doc.input) || {})])
+  const current = docWidest([...filled].map((id) => derived.byId.get(id)).filter(Boolean).map(facts), total)
+  const [kept, setKept] = useState(current)
+  const grown = Object.fromEntries(Object.keys(current).map((key) => [key, Math.max(kept[key], current[key])]))
+  if (Object.keys(grown).some((key) => grown[key] > kept[key])) setKept(grown)
+
   const sizes = widest(derived.parts, derived.pdc.gross)
   const rest = material ? sizes.needRest : sizes.rest
+  const ownRem = Math.max(rest, grown.own) + (editable ? 1.125 : 0) // в поле ввода — свои отступы
+  const sum = Math.max(sizes.sum, grown.sum)
   const columns = [
     { key: 'num', title: '№ п/п', width: 4, pin: 'left', mobile: 'num' },
     { key: 'name', title: material ? 'Материал и позиция ПДЦ' : 'Наименование работ', pin: 'left', offset: 4, align: 'left', minWidth: 15, mobile: 'name', className: 'bid-col-name' },
     { key: 'unit', title: 'Ед. изм.', width: fit(3.5, sizes.unit), mobile: 'hidden' },
-    { key: 'limit', title: 'По ПДЦ', width: fit(5.5, material ? sizes.need : sizes.volume), align: 'num' },
-    { key: 'before', title: spec.before, width: fit(6.25, rest), align: 'num' },
-    { key: 'own', title: spec.own, width: fit(7, editable ? rest + 1.125 : rest), align: 'num', className: 'bid-col-own' }, // в поле ввода — свои отступы
-    { key: 'rest', title: 'Остаток', width: fit(5.75, rest), align: 'num' },
-    { key: 'price', title: moneyTitle(spec.price, mode, currency), width: fit(6.5, material ? sizes.matUnitPrice : sizes.unitPrice), align: 'num' },
+    { key: 'limit', title: 'По ПДЦ', width: fit(5.5, Math.max(material ? sizes.need : sizes.volume, grown.limit)), align: 'num' },
+    { key: 'before', title: spec.before, width: fit(6.25, Math.max(rest, grown.before)), align: 'num' },
+    { key: 'own', title: spec.own, width: fit(7, ownRem), align: 'num', className: 'bid-col-own' },
+    { key: 'rest', title: 'Остаток', width: fit(5.75, Math.max(rest, grown.rest)), align: 'num' },
+    { key: 'price', title: moneyTitle(spec.price, mode, currency), width: fit(6.5, Math.max(material ? sizes.matUnitPrice : sizes.unitPrice, grown.price)), align: 'num' },
     // Две колонки края карточки — VorTable ставит их друг под другом: в одной количество слипалось бы с суммой.
     { key: 'side', phoneOnly: true, mobile: 'side' },
     { key: 'sideSum', phoneOnly: true, mobile: 'side' },
-    { key: 'total', title: moneyTitle(spec.total, mode, currency), width: fit(7.75, sizes.sum), align: 'num', className: 'bid-col-sum', mobile: 'hidden' },
+    { key: 'total', title: moneyTitle(spec.total, mode, currency), width: fit(7.75, sum), align: 'num', className: 'bid-col-sum', mobile: 'hidden' },
   ]
   const cell = ({ r }, { key }) => {
     const f = facts(r)
@@ -125,7 +134,7 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
   const phoneRow = editable && phone ? ({ r }) => {
     const f = facts(r)
     return (
-      <div className={`bid-card ccn-card${f.state ? ` is-${f.state}` : ''}`} style={{ '--ccn-money': `${Math.max(rest + 1.125, sizes.sum)}rem` }}>
+      <div className={`bid-card ccn-card${f.state ? ` is-${f.state}` : ''}`} style={{ '--ccn-money': `${Math.max(ownRem, sum)}rem` }}>
         <div className="bid-card-main"><span className="bid-card-num">{r.code}</span> <b>{material ? r.material : r.name}</b> {r.dm && material && <DmMark />}
           <span className="bid-card-volume">По ПДЦ: {qty(fromQtyUnits(f.limit))} {r.unit} · остаток {left(f)}</span></div>
         <div className="bid-card-money">{own(r, f)}<span className="bid-card-sum">{sumOf(f)}</span></div>
