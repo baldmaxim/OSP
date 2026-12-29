@@ -1,6 +1,6 @@
 // Договор — на каркасе экрана тендера: путь и номер, статус, объект с адресом, предмет, сведения строкой, вкладки корешками.
 // Шапка показывается сразу, вкладки с ПДЦ ждут её прочтения; «Документы» от ПДЦ не зависят.
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import TenderScreen, { periodFact } from '../../../components/tender-screen/TenderScreen'
 import { IconUser, IconDocsStack, IconFileText } from '../../../components/icons/ToolbarIcons'
@@ -73,6 +73,8 @@ export default function ContractScreen({ contract, contracts, organization }) {
   const drafts = useDrafts()[contract.id] || NO_DRAFT
   const files = useFiles(contract)
   const derived = useMemo(() => derive(contract, view.parts, drafts), [contract, view.parts, drafts])
+  // Причину закрытой вкладки на телефоне не увидеть подсказкой: по касанию она встаёт текстом под вкладками.
+  const [explain, setExplain] = useState(false)
   const noPdc = derived.pdc == null
   const props = { contract, contracts, derived, drafts, organization }
   const person = contract.engineer
@@ -115,6 +117,7 @@ export default function ContractScreen({ contract, contracts, organization }) {
   ].map((t) => ({
     ...t, subs: [], summary: { parts: caption[t.key] },
     disabled: noPdc && ['materials', 'requests', 'acts'].includes(t.key), disabledReason: NO_PDC,
+    render: () => <>{explain && noPdc && <p className="ctp-note is-off" role="status">{NO_PDC}.</p>}{t.render()}</>,
   }))
   const wanted = tabs.find((t) => t.key === params.get('view') && !t.disabled)
 
@@ -141,7 +144,8 @@ export default function ContractScreen({ contract, contracts, organization }) {
       facts={facts}
       tabs={tabs}
       active={{ tab: wanted?.key || 'pdc', sub: null }}
-      onTab={(next) => go({ contract: contract.id, view: next }, true)}
+      onTab={(next) => { setExplain(false); go({ contract: contract.id, view: next }, true) }}
+      onDisabledTab={() => setExplain(true)}
       onSub={() => {}}
     />
   )

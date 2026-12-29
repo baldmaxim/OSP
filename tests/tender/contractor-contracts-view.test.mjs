@@ -188,6 +188,11 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await has(objectRow(page, 'co-2'), 'ставка НДС не указана')
     await has(objectRow(page, ''), 'Объект не указан')
     assert.equal(await objectRow(page, '').getByRole('link').count(), 0)
+    // «ПДЦ неполная» оранжевая, как в шапке договора, а не серая, как остальные подписи под ценой.
+    const colors = () => page.locator('.ccn-grid .ccn-gap-line').evaluateAll((list) => [...new Set(list.map((el) => getComputedStyle(el).color))])
+    assert.deepEqual(await colors(), ['rgb(180, 83, 9)'])
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+    assert.deepEqual(await colors(), ['rgb(252, 211, 77)'])
     await done()
   })
 
@@ -218,6 +223,36 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await page.getByRole('tab', { name: /Завершённые/ }).click()
     await search.fill('')
     await has(page.locator('.ccn-grid tbody'), 'Завершённых договоров нет.')
+    await done()
+  })
+
+  it('реестр: поиск, сортировка и свёрнутые объекты переживают заход в договор и смету', async () => {
+    const { page, done } = await open()
+    await row(page, 'c-mono').waitFor({ timeout: WAIT })
+    const search = page.getByRole('searchbox', { name: /Поиск по номеру договора/ })
+    const price = page.getByRole('button', { name: /Цена по ПДЦ/ })
+    const sorted = page.locator('.ccn-grid thead th[aria-sort="descending"]')
+    const fold = objectRow(page, 'co-1').getByRole('button')
+    await fold.click()
+    await price.click()
+    await price.click()
+    await search.fill('ДП-10')
+    const before = await rowIds(page)
+    await row(page, 'c-roof').getByRole('link', { name: /Перейти к договору/ }).click()
+    await has(head(page), '№ ДП-103')
+    await head(page).getByRole('link', { name: 'Договоры' }).click()
+    await row(page, 'c-roof').waitFor({ timeout: WAIT })
+    assert.equal(await search.inputValue(), 'ДП-10')
+    assert.equal(await sorted.count(), 1)
+    assert.deepEqual(await rowIds(page), before)
+    await search.fill('')
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    await objectRow(page, 'co-1').getByRole('link', { name: /Смета по объекту/ }).click()
+    await table(page).waitFor({ timeout: WAIT })
+    await head(page).getByRole('link', { name: 'Договоры' }).click()
+    await objectRow(page, 'co-1').waitFor({ timeout: WAIT })
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    assert.equal(await sorted.count(), 1)
     await done()
   })
 
@@ -590,6 +625,24 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
   })
 
   // ── Телефон и большая ведомость ───────────────────────────────────────────
+
+  it('390 px: почему вкладка договора без ПДЦ закрыта, видно по касанию', async () => {
+    const { page, done } = await open('&contract=c-bare', { viewport: { width: 390, height: 844 } })
+    const reason = page.locator('.tsc-panel .ctp-note', { hasText: 'Откроется, когда СУ-10 загрузит ПДЦ договора.' })
+    await screenTab(page, 'pdc').waitFor({ timeout: WAIT })
+    assert.equal(await reason.count(), 0)
+    for (const key of ['materials', 'requests', 'acts']) {
+      // aria-disabled: обычный click ждал бы доступности.
+      await screenTab(page, key).click({ force: true })
+      await reason.waitFor({ timeout: WAIT })
+      assert.equal(await screenTab(page, 'pdc').getAttribute('aria-selected'), 'true', key)
+      await screenTab(page, 'docs').click()
+      await block(page, 'docs-contract').or(page.locator('[data-block="docs-acts"]')).first().waitFor({ timeout: WAIT })
+      assert.equal(await reason.count(), 0, key)
+      await screenTab(page, 'pdc').click()
+    }
+    await done()
+  })
 
   it('предельные числа: в одну строку и целиком на 1440, 1280 и 390 px; с обычными колонки прежней ширины', async () => {
     const widths = (page) => page.locator('.vor-grid col').evaluateAll((list) => list.map((el) => el.style.width).join(' '))

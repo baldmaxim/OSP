@@ -1,7 +1,7 @@
 // Реестр договоров — вид «Открытых тендеров»: вкладки со счётчиками, поиск, плотная таблица с сортировкой. Договоры собраны по
 // объектам: строка объекта сворачивается, её итоги стоят под своими столбцами, справа — «Смета по объекту». ПДЦ реестр не
 // читает: цена, «неполная», статус и НДС — из договоров.
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import IconTile from '../../../components/IconTile'
 import { IconContracts } from '../../../components/icons/NavIcons'
@@ -107,13 +107,11 @@ function ObjectRows({ object, items, unit, open, onToggle }) {
   )
 }
 
-export default function ContractsRegistry({ status, contracts, error, onRetry }) {
+// query, sort, closed (свёрнутые объекты) держит раздел.
+export default function ContractsRegistry({ status, contracts, error, onRetry, query, onQuery, sort, onSort, closed, onClosed }) {
   const go = useGo()
   const [params] = useSearchParams()
   const tab = TABS.some(([key]) => key === params.get('list')) ? params.get('list') : 'active'
-  const [query, setQuery] = useState('')
-  const [sort, setSort] = useState({ key: 'num', dir: 'asc' })
-  const [closed, setClosed] = useState({})
 
   // «Предъявлено» и «Завершённые» считаются по актам просмотра. У договора с актом ПДЦ уже в памяти (без неё акт не создать),
   // поэтому чтение здесь ничего не запрашивает.
@@ -151,7 +149,7 @@ export default function ContractsRegistry({ status, contracts, error, onRetry })
     const active = sort.key === key
     return (
       <th className={`sortable-th${active ? ' is-sorted' : ''}${className ? ` ${className}` : ''}`} aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}
-        title={`${label}. Нажмите для сортировки`} onClick={() => setSort({ key, dir: active && sort.dir === 'asc' ? 'desc' : 'asc' })}>
+        title={`${label}. Нажмите для сортировки`} onClick={() => onSort({ key, dir: active && sort.dir === 'asc' ? 'desc' : 'asc' })}>
         <button type="button" className="cab-sort-btn">{label}<span aria-hidden="true">{active ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}</span></button>
       </th>
     )
@@ -178,7 +176,7 @@ export default function ContractsRegistry({ status, contracts, error, onRetry })
           <div className="tp-filters">
             <div className="tenders-search-wrap ui-search">
               <IconSearch />
-              <input type="search" className="tp-search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="№, предмет, объект, адрес"
+              <input type="search" className="tp-search" value={query} onChange={(e) => onQuery(e.target.value)} placeholder="№, предмет, объект, адрес"
                 aria-label="Поиск по номеру договора, предмету, объекту и адресу" />
             </div>
             <span className="cab-shown">Показано {shown} из {inThisTab.length}</span>
@@ -196,7 +194,7 @@ export default function ContractsRegistry({ status, contracts, error, onRetry })
                 {!shown && <tr><td colSpan={7} className="no-data">{query.trim() ? 'По запросу ничего не найдено.' : EMPTY[contracts.length ? tab : 'all']}</td></tr>}
                 {groups.map(({ key, object, items }) => {
                   const open = !closed[key] || !!query.trim()
-                  return <ObjectRows key={key} object={object} items={items} unit={unit} open={open} onToggle={() => setClosed((prev) => ({ ...prev, [key]: open }))} />
+                  return <ObjectRows key={key} object={object} items={items} unit={unit} open={open} onToggle={() => onClosed((prev) => ({ ...prev, [key]: open }))} />
                 })}
               </tbody>
             </table>

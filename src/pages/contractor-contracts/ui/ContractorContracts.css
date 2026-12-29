@@ -37,8 +37,9 @@
 .ccn-object-btn b { display: block; font-size: 0.8125rem; line-height: 1.125rem; }
 .ccn-object-btn small { color: var(--text-secondary); font-size: 0.75rem; font-weight: var(--ui-regular); }
 .ccn-object-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 4px; }
-.ccn-grid .ccn-gap-line { color: #b45309; font-weight: var(--ui-regular); }
-[data-theme='dark'] .ccn-grid .ccn-gap-line { color: #fcd34d; }
+/* Специфичнее серой подписи реестра тендеров (.ui-work.ui-work .tp-grid .tp-sub-line). */
+.ui-work.ui-work .tp-grid.ccn-grid .ccn-gap-line { color: #b45309; font-weight: var(--ui-regular); }
+[data-theme='dark'] .ui-work.ui-work .tp-grid.ccn-grid .ccn-gap-line { color: #fcd34d; }
 
 /* Нет данных: загрузка не удалась, договор не найден. */
 .ccn-load-error, .ccn-unavailable { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 2rem 1rem; text-align: center; color: var(--text-secondary); }
