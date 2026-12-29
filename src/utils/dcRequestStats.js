@@ -19,10 +19,6 @@ import { KP_PERIODS, bucketStart, makeBuckets, median, periodStarts } from './kp
 import { requestTotals } from './dcRequestAmounts.js'
 
 export const DC_STATUSES = STATUS_OPTIONS.map(o => o.value)
-// Срок утверждения ближе этого числа дней — «скоро срок».
-export const DC_DUE_SOON_DAYS = 7
-
-const DAY_MS = 24 * 60 * 60 * 1000
 
 const time = (iso) => {
   if (!iso) return null
@@ -30,12 +26,6 @@ const time = (iso) => {
   return Number.isNaN(t) ? null : t
 }
 const jsonText = (v) => (v == null ? null : typeof v === 'string' ? v : String(v))
-
-// Дата «ГГГГ-ММ-ДД» как местная полночь (срок утверждения хранится датой без времени).
-const localDay = (dateStr) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || ''))
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : null
-}
 
 /** Когда заявка в последний раз переведена в «Завершено»: Map<id заявки, мс>. */
 export function completionTimes(statusEvents) {
@@ -65,13 +55,12 @@ export function filterDcRequests(rows, { dept = 'all', objectId = 'all', respId 
 
 const emptyGroup = (id, name) => ({
   id, name, total: 0, contract_check: 0, check_result: 0, in_work: 0, completed: 0,
-  overdue: 0, submitted: 0, approved: 0,
+  submitted: 0, approved: 0,
 })
 
-function addToGroup(g, r, overdue) {
+function addToGroup(g, r) {
   g.total += 1
   if (g[r.status] != null) g[r.status] += 1
-  if (overdue) g.overdue += 1
   const { before, after } = requestTotals(r)
   g.submitted += before || 0
   g.approved += after || 0
@@ -87,7 +76,6 @@ const byTotal = (a, b) => (b.total - a.total) || a.name.localeCompare(b.name, 'r
  */
 export function computeDcStats(rows, completed = new Map(), now = new Date(), responsibleOf = dcResponsibleResolver(rows)) {
   const nowT = now.getTime()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const starts = periodStarts(now)
   const inPeriod = (t, p) => t != null && (p === 'all' || t >= starts[p].getTime())
 
@@ -98,7 +86,6 @@ export function computeDcStats(rows, completed = new Map(), now = new Date(), re
   const byStatus = Object.fromEntries(DC_STATUSES.map(s => [s, 0]))
   const verdicts = { matches: 0, matches_with_remarks: 0, not_matches: 0, not_checked: 0 }
   const amounts = { submitted: 0, approved: 0, withBoth: 0, bothBefore: 0, bothAfter: 0, withoutAmount: 0 }
-  const deadlines = { overdue: 0, dueSoon: 0, noDeadline: 0, overdueList: [] }
   const tasks = { total: 0, done: 0, requestsWithOpen: 0 }
   const objects = new Map()
   const people = new Map()
@@ -127,25 +114,6 @@ export function computeDcStats(rows, completed = new Map(), now = new Date(), re
     }
     if (before == null && after == null) amounts.withoutAmount += 1
 
-    const due = localDay(r.expected_approval_date)
-    const overdue = !isDone && due != null && due < today
-    if (!isDone) {
-      if (due == null) deadlines.noDeadline += 1
-      else if (overdue) {
-        deadlines.overdue += 1
-        deadlines.overdueList.push({
-          id: r.id,
-          object: r.objects?.name || '—',
-          counterparty: r.counterparties?.name || '—',
-          dsNumber: r.ds_number || '',
-          responsible: responsibleOf(r).name || 'Не назначен',
-          status,
-          due: r.expected_approval_date,
-          days: Math.round((today - due) / DAY_MS),
-        })
-      } else if (due - today <= DC_DUE_SOON_DAYS * DAY_MS) deadlines.dueSoon += 1
-    }
-
     const list = r.dc_request_tasks || []
     const open = list.filter(t => !t.is_completed).length
     tasks.total += list.length
@@ -155,7 +123,7 @@ export function computeDcStats(rows, completed = new Map(), now = new Date(), re
     const row = { ...r, status }
     const group = (map, id, name) => {
       if (!map.has(id)) map.set(id, emptyGroup(id, name))
-      addToGroup(map.get(id), row, overdue)
+      addToGroup(map.get(id), row)
     }
     group(objects, r.object_id || '_none', r.objects?.name || 'Без объекта')
     const resp = responsibleOf(r)
@@ -188,8 +156,6 @@ export function computeDcStats(rows, completed = new Map(), now = new Date(), re
     if (created != null && done != null && done >= created) completeDurations.push(done - created)
   }
 
-  deadlines.overdueList.sort((a, b) => b.days - a.days || a.object.localeCompare(b.object, 'ru'))
-
   // Справочники — в своём порядке, «Не указан» — в конце; пустые строки не показываем.
   const ordered = (map, options) => [
     ...options.map(o => map.get(o.value)).filter(Boolean),
@@ -209,7 +175,6 @@ export function computeDcStats(rows, completed = new Map(), now = new Date(), re
       diff: amounts.bothAfter - amounts.bothBefore,
       diffPct: amounts.bothBefore ? ((amounts.bothAfter - amounts.bothBefore) / amounts.bothBefore) * 100 : null,
     },
-    deadlines,
     tasks,
     durations: {
       checkMedianMs: median(checkDurations),

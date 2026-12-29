@@ -5,20 +5,18 @@ import { fetchAllRows } from '../../utils/fetchAllRows'
 import { DS_TYPE_LABEL, NO_RESPONSIBLE, STATUS_LABEL, dcResponsibleResolver } from '../../utils/dcRequestOptions'
 import { isMissingColumnError } from '../../utils/dcRequestAmounts'
 import { KP_GRANULARITY, formatDuration, periodStarts } from '../../utils/kpStats'
-import {
-  DC_DUE_SOON_DAYS, buildDcDynamics, completionTimes, computeDcStats, filterDcRequests,
-} from '../../utils/dcRequestStats'
+import { buildDcDynamics, completionTimes, computeDcStats, filterDcRequests } from '../../utils/dcRequestStats'
 import { BarChart, ProgressBar, StatusDonut } from './ReportCharts'
 
-// Отчёт «Заявки на ДС»: сколько заявок на каком этапе, суммы «Было подано» / «Утверждено», сроки
-// утверждения, итог проверки по договору, задачи, разрезы по объектам, ответственным, типам ДС,
-// материалам и контрагентам. Расчёт — utils/dcRequestStats.js. Данные грузит сам, при первом открытии
-// вкладки: заявки и журнал смен статуса нужны только здесь.
+// Отчёт «Заявки на ДС»: сколько заявок на каком этапе, суммы «Было подано» / «Утверждено», итог
+// проверки по договору, задачи, разрезы по объектам, ответственным, типам ДС, материалам и контрагентам.
+// Расчёт — utils/dcRequestStats.js. Данные грузит сам, при первом открытии вкладки: заявки и журнал смен
+// статуса нужны только здесь.
 
 // Суммы ВОР (миграция 20270104) входят в «Было подано» / «Утверждено» (requestTotals); колонок ещё нет — без них.
 // Ответственный — пользователь портала (миграция 20270313, responsible_user_id / responsible_name); без колонок — прежний контакт.
 const selectFields = (vor, resp) => `id, object_id, counterparty_id, responsible_contact_id,${resp ? ' responsible_user_id, responsible_name,' : ''} ds_number, status, check_status, checked_at,
-  ds_type, material_type, amount_before, amount_after,${vor ? ' vor_amount_before, vor_amount_after,' : ''} expected_approval_date, created_at, deleted_at,
+  ds_type, material_type, amount_before, amount_after,${vor ? ' vor_amount_before, vor_amount_after,' : ''} created_at, deleted_at,
   objects(id, name, status),
   counterparties(id, name),
   responsible:contacts!responsible_contact_id(id, full_name),
@@ -59,10 +57,6 @@ const num = (v) => (v ? v : '—')
 const fmtMoney = (n) => `${new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(Math.round(n || 0))} ₽`
 const money = (v) => (v ? fmtMoney(v) : '—')
 const fmtPct = (v) => `${v > 0 ? '+' : ''}${v.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} %`
-const fmtDate = (s) => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || ''))
-  return m ? `${m[3]}.${m[2]}.${m[1]}` : '—'
-}
 
 function QueueItem({ tone, label, hint, value }) {
   return (
@@ -76,7 +70,7 @@ function QueueItem({ tone, label, hint, value }) {
   )
 }
 
-// Разрез: объект, ответственный, тип ДС… — этапы, просрочка, суммы, доля завершённых.
+// Разрез: объект, ответственный, тип ДС… — этапы, суммы, доля завершённых.
 function GroupTable({ rows, nameTitle, empty, limit = null, unassignedId }) {
   const [showAll, setShowAll] = useState(false)
   if (rows.length === 0) return <div className="section-empty">{empty}</div>
@@ -93,7 +87,6 @@ function GroupTable({ rows, nameTitle, empty, limit = null, unassignedId }) {
               <th className="num">В работе</th>
               <th className="num">Завершено</th>
               <th className="num">Всего</th>
-              <th className="num" title="Срок утверждения прошёл, заявка не завершена">Просрочено</th>
               <th className="money-col">Было подано</th>
               <th className="money-col">Утверждено</th>
               <th className="bar-col">Завершено, доля</th>
@@ -108,7 +101,6 @@ function GroupTable({ rows, nameTitle, empty, limit = null, unassignedId }) {
                 <td className="num">{num(g.in_work)}</td>
                 <td className="num">{num(g.completed)}</td>
                 <td className="num strong">{g.total}</td>
-                <td className={`num${g.overdue ? ' strong accent-warn' : ''}`}>{num(g.overdue)}</td>
                 <td className="money-col">{money(g.submitted)}</td>
                 <td className="money-col">{money(g.approved)}</td>
                 <td className="bar-col"><ProgressBar value={g.completed} total={g.total} /></td>
@@ -228,7 +220,6 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
   )
 
   const a = s.amounts
-  const d = s.deadlines
   const statusSegments = STATUS_SEGMENTS.map(seg => ({ label: STATUS_LABEL[seg.key], color: seg.color, value: s.byStatus[seg.key] || 0 }))
   const verdictSegments = VERDICT_SEGMENTS.map(seg => ({ label: seg.label, color: seg.color, value: s.verdicts[seg.key] || 0 }))
 
@@ -284,11 +275,6 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
                   : 'нет заявок с обеими суммами'}
               </div>
             </div>
-            <div className={`kpi-card ${d.overdue > 0 ? 'kpi-card--warn' : ''}`}>
-              <div className="kpi-label">Просрочен срок утверждения</div>
-              <div className={`kpi-value ${d.overdue > 0 ? 'accent-warn' : ''}`}>{d.overdue}</div>
-              <div className="kpi-foot">в ближайшие {DC_DUE_SOON_DAYS} дн.: {d.dueSoon} · без срока: {d.noDeadline}</div>
-            </div>
             <div className="kpi-card">
               <div className="kpi-label">Проверка по договору</div>
               <div className="kpi-value">{formatDuration(s.durations.checkMedianMs)}</div>
@@ -332,12 +318,6 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
             <section className="dash-card dash-card--attention">
               <header className="dash-card-head"><h3>Требуют внимания</h3></header>
               <div className="attn-list">
-                <QueueItem tone="danger" label="Просрочен срок утверждения" value={d.overdue}
-                  hint="срок прошёл, заявка не завершена" />
-                <QueueItem tone="warn" label={`Срок в ближайшие ${DC_DUE_SOON_DAYS} дней`} value={d.dueSoon}
-                  hint="включая сегодня" />
-                <QueueItem tone="warn" label="Без срока утверждения" value={d.noDeadline}
-                  hint="срок в заявке не указан" />
                 <QueueItem tone="warn" label="Есть невыполненные задачи" value={s.tasks.requestsWithOpen}
                   hint={`задач всего: ${s.tasks.total}, выполнено: ${s.tasks.done} (${pct(s.tasks.done, s.tasks.total)}%)`} />
               </div>
@@ -394,45 +374,6 @@ function DcRequestStats({ scopedObjectIds = [], canOpenRegistry = false }) {
               <StatusDonut total={s.total} segments={verdictSegments} label="Итог проверки заявок на ДС" caption="заявок" />
             </section>
           </div>
-
-          <section className="report-section">
-            <header className="section-head">
-              <h3>Просроченные заявки</h3>
-              <span className="section-meta">{d.overdue}</span>
-            </header>
-            {d.overdueList.length === 0 ? (
-              <div className="section-empty">Просроченных заявок нет</div>
-            ) : (
-              <div className="kps-table-wrap">
-                <table className="dense-table dcs-overdue">
-                  <thead>
-                    <tr>
-                      <th>Объект</th>
-                      <th>Контрагент</th>
-                      <th>№ ДС</th>
-                      <th>Ответственный</th>
-                      <th>Этап</th>
-                      <th className="num">Срок</th>
-                      <th className="num">Просрочка, дн.</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {d.overdueList.map(r => (
-                      <tr key={r.id}>
-                        <td>{r.object}</td>
-                        <td>{r.counterparty}</td>
-                        <td className="dcs-nowrap">{r.dsNumber || '—'}</td>
-                        <td>{r.responsible}</td>
-                        <td>{STATUS_LABEL[r.status]}</td>
-                        <td className="num">{fmtDate(r.due)}</td>
-                        <td className="num strong accent-warn">{r.days}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
 
           <section className="report-section">
             <header className="section-head">

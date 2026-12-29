@@ -1227,13 +1227,17 @@
 }
 
 /* ===== Вкладка «Заявки на ДС» ===== */
+/* Четыре карточки встают по четыре или по две: при трёх в ряд оставалась бы пустая ячейка. */
+.dcs-kpi { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) {
+  .dcs-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* Суммы в карточках длинные (миллиарды) — мельче обычного числа и в одну строку. */
 .dcs-kpi .kpi-value.dcs-money { font-size: 1.25rem; line-height: 1.75rem; white-space: nowrap; }
 .dense-table td.dcs-money-cell { white-space: nowrap; }
 .dcs-groups { min-width: 62rem; }
 .dcs-groups td:first-child { min-width: 12rem; }
 .dcs-groups thead th { vertical-align: bottom; }
-.dcs-overdue { min-width: 48rem; }
 .dcs-nowrap { white-space: nowrap; }
 .dcs-more { margin-top: 0.5rem; align-self: flex-start; }
 
