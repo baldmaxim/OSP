@@ -107,6 +107,49 @@ const assertSentOnce = async (v, id, texts) => {
   assert.equal(await win(v).locator('.dc-talk-list').getByText('Загрузка…').count(), 0)
 }
 
+const WAIT = 'Файлы можно добавить после отправки сообщения.'
+const switchUser = (v, id) => v.page.evaluate((to) => { window.__testRole.user = to ? { id: to } : null }, id)
+// Задержать загрузку файла: запись о нём ждёт release(). window.__uploads — сколько загрузок начато.
+const holdUpload = (v) => v.page.evaluate(() => {
+  window.__uploads = 0
+  const gate = new Promise((resolve) => { window.__release = resolve })
+  window.__fakeHold = (q) => {
+    if (q.table !== 's3_documents' || q.op !== 'insert') return {}
+    window.__uploads += 1
+    return { wait: gate }
+  }
+})
+// Дождаться, пока всё начатое после release() отработает.
+const settled = async (v) => {
+  await v.page.waitForFunction(() => window.__supabaseStats.active === 0)
+  await v.page.waitForTimeout(300)
+}
+// Задержать чтения переписки: ответ ждёт __releaseRead().
+const holdReads = (v) => v.page.evaluate((table) => {
+  const gate = new Promise((resolve) => { window.__releaseRead = resolve })
+  window.__fakeHold = (q) => (q.table === table && q.op === 'select' && q.filters.some((f) => f.col === 'request_id') ? { wait: gate } : {})
+}, v.screen.table)
+// Файл — событием на элементе: 'dragover' | 'drop' | 'paste'. Ответ — отменил ли портал действие браузера.
+const fire = (target, type) => target.evaluate((el, name) => {
+  const data = new DataTransfer()
+  data.items.add(new File(['%PDF-1.4'], 'Позже.pdf', { type: 'application/pdf' }))
+  const init = { bubbles: true, cancelable: true }
+  const event = name === 'paste' ? new ClipboardEvent(name, { ...init, clipboardData: data }) : new DragEvent(name, { ...init, dataTransfer: data })
+  el.dispatchEvent(event)
+  return event.defaultPrevented
+}, type)
+// Карточка заявки на доске и число на ней.
+const boardCard = (v, id) => v.page.locator(`${v.screen.board}[data-id="${id}"]`)
+const cardNumber = async (v, id, selector) => {
+  const found = boardCard(v, id).locator(selector)
+  return (await found.count()) ? Number(await found.innerText()) : 0
+}
+const waitCardNumber = (v, id, selector, value) => v.page.waitForFunction(
+  ([card, css, n]) => Number(document.querySelector(card)?.querySelector(css)?.textContent || 0) === n,
+  [`${v.screen.board}[data-id="${id}"]`, selector, value], { timeout: 20000 })
+const FILES = '.dc-count[title="Файлы заявки"]'
+const TALK = '.dc-count--talk'
+
 before(async () => {
   if (!launch) return
   stand = await startStand(REPO)
@@ -257,206 +300,6 @@ describe('Черновик сообщения: окно заявки на про
       assert.deepEqual(v.dialogs, [])
     })
   })
-
-  it('отправка в пути: ушли и вернулись до конца — «Отправка…», второй раз не отправить', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await attach(v, 'Акт.pdf')
-      await sendHeld(v, 'Первое')
-      assert.deepEqual(await pendingNames(v), [])
-      await leave(v)
-      await back(v)
-      await open(v, 'dcr-4')
-      assert.equal(await sendButton(v).innerText(), 'Отправка…')
-      assert.equal(await sendButton(v).isDisabled(), true)
-      assert.equal(await win(v).getByRole('button', { name: 'Прикрепить файл' }).isDisabled(), true)
-      assert.equal(await field(v).inputValue(), '')
-      await field(v).fill('Второе')
-      await field(v).press('Enter')
-      await release(v)
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-      await assertIdle(v)
-      await assertDraft(v, 'Второе', [])
-      assert.equal(await win(v).locator('.dc-talk-msg .dc-talk-file').count(), 1)
-      assert.deepEqual(await chatFiles(v, 'dcr-4'), ['Акт.pdf'])
-      // Файл сообщения — и в «Документах» открытого заново окна.
-      await win(v).locator('.rq-part[data-section="chat"]').getByText('Акт.pdf').waitFor()
-      assert.deepEqual(v.dialogs, [])
-    })
-  })
-
-  it('отправка в пути: ушли, она закончилась, вернулись — сообщение одно, поле пустое', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое')
-      await leave(v)
-      await release(v)
-      await waitStored(v, 'dcr-4', 1)
-      await back(v)
-      await open(v, 'dcr-4')
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-      await assertIdle(v)
-      await assertDraft(v, '', [])
-    })
-  })
-
-  it('набранное до конца отправки остаётся в поле', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое')
-      await field(v).fill('Новое')
-      await release(v)
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-      await assertIdle(v)
-      await assertDraft(v, 'Новое', [])
-    })
-  })
-
-  it('отправка закончилась, пока открытая заново переписка грузится: не повисает, сообщение одно', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое')
-      await leave(v)
-      await back(v)
-      // Чтения нового окна до конца отправки отвечают списком без сообщения и только после неё; release() снимает задержку —
-      // перечитывание после отправки уже не ждёт.
-      await v.page.evaluate(() => {
-        const gate = new Promise((resolve) => { window.__releaseRead = resolve })
-        window.__fakeHold = (q) => (q.table === 'doc_check_request_comments' && q.op === 'select'
-          && q.filters.some((f) => f.col === 'request_id') ? { wait: gate, stale: true } : {})
-      })
-      await openCard(v, 'dcr-4')
-      await win(v).locator('.dc-talk-list').getByText('Загрузка…').waitFor()
-      await release(v)
-      await waitMessages(v, 1)
-      await v.page.evaluate(() => window.__releaseRead())
-      await v.page.waitForTimeout(200)
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-    })
-  })
-
-  it('открытая заново переписка уже прочитала отправленное — в списке оно одно', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое', { written: true })
-      await waitStored(v, 'dcr-4', 1)
-      await leave(v)
-      await back(v)
-      await open(v, 'dcr-4')
-      await waitMessages(v, 1)
-      assert.equal(await sendButton(v).innerText(), 'Отправка…')
-      await release(v)
-      await assertIdle(v)
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-    })
-  })
-
-  it('то же окно прочитало отправленное раньше ответа на отправку — в списке оно одно', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое', { written: true })
-      await waitStored(v, 'dcr-4', 1)
-      // Вернулись на вкладку браузера: переписка перечитывается (не чаще раза в 30 с).
-      await v.page.clock.fastForward(31000)
-      await v.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-      await waitMessages(v, 1)
-      await release(v)
-      await assertIdle(v)
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-    }, { clock: true })
-  })
-
-  it('заранее прочитанная переписка (нажали на карточку до конца отправки) не прячет отправленное', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое')
-      await close(v)
-      assert.deepEqual(v.dialogs, [QUESTION], 'идущая отправка — тоже неотправленное')
-      const box = await v.page.locator(DP.card('dcr-4')).first().boundingBox()
-      await v.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-      await v.page.mouse.down()
-      await v.page.waitForTimeout(200)
-      await release(v)
-      await waitStored(v, 'dcr-4', 1)
-      await v.page.waitForTimeout(200)
-      await v.page.mouse.up()
-      await win(v).waitFor()
-      await field(v).waitFor()
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-    })
-  })
-
-  it('не отправилось при открытом окне: текст и файлы — в поле перед набранным позже, повтор шлёт один раз', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await attach(v, 'Акт.pdf')
-      await sendHeld(v, 'Первое', { error: DENIED })
-      await field(v).fill('Второе')
-      await release(v)
-      await assertIdle(v)
-      assert.deepEqual(v.dialogs, [FAILED])
-      await assertDraft(v, 'Первое\nВторое', ['Акт.pdf'])
-      await v.page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.owner_id === 'dcr-4' && d.doc_category === 'doc_check_chat'))
-      assert.deepEqual(await stored(v, 'dcr-4'), [])
-      assert.deepEqual(await bodies(v), [])
-      await sendButton(v).click()
-      await assertSentOnce(v, 'dcr-4', ['Первое\nВторое'])
-      await assertDraft(v, '', [])
-      assert.deepEqual(await chatFiles(v, 'dcr-4'), ['Акт.pdf'])
-    })
-  })
-
-  it('не отправилось при закрытом окне: сообщение об ошибке, текст и файлы ждут у заявки', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await attach(v, 'Акт.pdf')
-      await sendHeld(v, 'Первое', { error: DENIED })
-      await leave(v)
-      await release(v)
-      await v.page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.owner_id === 'dcr-4' && d.doc_category === 'doc_check_chat'))
-      await back(v)
-      assert.deepEqual(v.dialogs, [FAILED])
-      await open(v, 'dcr-4')
-      await assertDraft(v, 'Первое', ['Акт.pdf'])
-      assert.deepEqual(await stored(v, 'dcr-4'), [])
-      await sendButton(v).click()
-      await assertSentOnce(v, 'dcr-4', ['Первое'])
-    })
-  })
-
-  it('согласие закрыть не отменяет начатую отправку: не ушла — её текст вернулся, набранное позже стёрто', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'Первое', { error: DENIED })
-      await field(v).fill('Второе')
-      await close(v)
-      await release(v)
-      await v.page.waitForFunction(() => window.__supabaseStats.active === 0)
-      await v.page.waitForTimeout(200)
-      assert.deepEqual(v.dialogs, [QUESTION, FAILED])
-      await open(v, 'dcr-4')
-      await assertDraft(v, 'Первое', [])
-    })
-  })
-
-  it('после отказа текст длиннее предела не режется и не отправляется, причина — под полем', async () => {
-    await run(DP, '', async (v) => {
-      await open(v, 'dcr-4')
-      await sendHeld(v, 'а'.repeat(3000), { error: DENIED })
-      await field(v).fill('б'.repeat(2000))
-      await release(v)
-      await assertIdle(v)
-      assert.equal((await field(v).inputValue()).length, 5001)
-      assert.equal(await sendButton(v).isDisabled(), true)
-      await win(v).getByText('Сообщение длиннее 4000 знаков — сократите его, чтобы отправить.').waitFor()
-      await field(v).press('Enter')
-      assert.deepEqual(await stored(v, 'dcr-4'), [])
-      assert.equal((await field(v).inputValue()).length, 5001)
-      await field(v).fill('коротко')
-      await sendButton(v).click()
-      await assertSentOnce(v, 'dcr-4', ['коротко'])
-    })
-  })
 })
 
 describe('Черновик сообщения: окно «Заявки на ДС»', { skip, timeout: 600000 }, () => {
@@ -486,41 +329,418 @@ describe('Черновик сообщения: окно «Заявки на ДС
       assert.deepEqual(v.dialogs, [QUESTION, QUESTION])
     })
   })
-
-  it('отправка в пути: ушли и вернулись до конца; сообщение одно', async () => {
-    await run(DS, '', async (v) => {
-      await open(v, 'd3')
-      await sendHeld(v, 'Первое')
-      await leave(v)
-      await back(v)
-      await open(v, 'd3')
-      assert.equal(await sendButton(v).innerText(), 'Отправка…')
-      await field(v).fill('Второе')
-      await field(v).press('Enter')
-      await release(v)
-      await assertSentOnce(v, 'd3', ['Первое'])
-      await assertIdle(v)
-      await assertDraft(v, 'Второе', [])
-    })
-  })
-
-  it('не отправилось, пока открыта другая вкладка окна: поле с вернувшимся текстом — по его высоте', async () => {
-    await run(DS, '', async (v) => {
-      await open(v, 'd3')
-      const height = async () => (await field(v).boundingBox()).height
-      const empty = await height()
-      await sendHeld(v, 'Раз\nДва\nТри\nЧетыре', { error: DENIED })
-      await win(v).getByRole('tab', { name: 'История' }).click()
-      await release(v)
-      // Текст вернулся в поле, пока оно спрятано.
-      await v.page.waitForFunction(() => document.querySelector('.dcb-window .dc-inline-add textarea').value !== '')
-      assert.deepEqual(v.dialogs, [FAILED])
-      await win(v).getByRole('tab', { name: 'Общая' }).click()
-      await assertDraft(v, 'Раз\nДва\nТри\nЧетыре', [])
-      assert.ok(await height() > empty * 1.5, `высота поля ${await height()} при пустом ${empty}`)
-    })
-  })
 })
+
+// Идущая отправка — и так, и в StrictMode (как в приложении).
+for (const strict of [false, true]) {
+  describe(`Черновик сообщения: идущая отправка${strict ? ' (StrictMode)' : ''}`, { skip, timeout: 600000 }, () => {
+    const sending = (screen, body, more = '', options) => run(screen, `${more}${strict ? '&strict=1' : ''}`, body, options)
+    it('отправка в пути: ушли и вернулись до конца — «Отправка…», второй раз не отправить', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await sendHeld(v, 'Первое')
+        assert.deepEqual(await pendingNames(v), [])
+        await leave(v)
+        await back(v)
+        await open(v, 'dcr-4')
+        assert.equal(await sendButton(v).innerText(), 'Отправка…')
+        assert.equal(await sendButton(v).isDisabled(), true)
+        assert.equal(await win(v).getByRole('button', { name: 'Прикрепить файл' }).isDisabled(), true)
+        assert.equal(await field(v).inputValue(), '')
+        await field(v).fill('Второе')
+        await field(v).press('Enter')
+        await release(v)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+        await assertIdle(v)
+        await assertDraft(v, 'Второе', [])
+        assert.equal(await win(v).locator('.dc-talk-msg .dc-talk-file').count(), 1)
+        assert.deepEqual(await chatFiles(v, 'dcr-4'), ['Акт.pdf'])
+        // Файл сообщения — и в «Документах» открытого заново окна.
+        await win(v).locator('.rq-part[data-section="chat"]').getByText('Акт.pdf').waitFor()
+        assert.deepEqual(v.dialogs, [])
+      })
+    })
+
+    it('отправка в пути: ушли, она закончилась, вернулись — сообщение одно, поле пустое', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое')
+        await leave(v)
+        await release(v)
+        await waitStored(v, 'dcr-4', 1)
+        await back(v)
+        await open(v, 'dcr-4')
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+        await assertIdle(v)
+        await assertDraft(v, '', [])
+      })
+    })
+
+    it('набранное до конца отправки остаётся в поле', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое')
+        await field(v).fill('Новое')
+        await release(v)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+        await assertIdle(v)
+        await assertDraft(v, 'Новое', [])
+      })
+    })
+
+    it('отправка закончилась, пока открытая заново переписка грузится: не повисает, сообщение одно', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое')
+        await leave(v)
+        await back(v)
+        // Чтения нового окна до конца отправки отвечают списком без сообщения и только после неё; release() снимает задержку —
+        // перечитывание после отправки уже не ждёт.
+        await v.page.evaluate(() => {
+          const gate = new Promise((resolve) => { window.__releaseRead = resolve })
+          window.__fakeHold = (q) => (q.table === 'doc_check_request_comments' && q.op === 'select'
+            && q.filters.some((f) => f.col === 'request_id') ? { wait: gate, stale: true } : {})
+        })
+        await openCard(v, 'dcr-4')
+        await win(v).locator('.dc-talk-list').getByText('Загрузка…').waitFor()
+        await release(v)
+        await waitMessages(v, 1)
+        await v.page.evaluate(() => window.__releaseRead())
+        await v.page.waitForTimeout(200)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+      })
+    })
+
+    it('открытая заново переписка уже прочитала отправленное — в списке оно одно', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое', { written: true })
+        await waitStored(v, 'dcr-4', 1)
+        await leave(v)
+        await back(v)
+        await open(v, 'dcr-4')
+        await waitMessages(v, 1)
+        assert.equal(await sendButton(v).innerText(), 'Отправка…')
+        await release(v)
+        await assertIdle(v)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+      })
+    })
+
+    it('то же окно прочитало отправленное раньше ответа на отправку — в списке оно одно', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое', { written: true })
+        await waitStored(v, 'dcr-4', 1)
+        // Вернулись на вкладку браузера: переписка перечитывается (не чаще раза в 30 с).
+        await v.page.clock.fastForward(31000)
+        await v.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+        await waitMessages(v, 1)
+        await release(v)
+        await assertIdle(v)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+      }, '', { clock: true })
+    })
+
+    it('заранее прочитанная переписка (нажали на карточку до конца отправки) не прячет отправленное', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое')
+        await close(v)
+        assert.deepEqual(v.dialogs, [QUESTION], 'идущая отправка — тоже неотправленное')
+        const box = await v.page.locator(DP.card('dcr-4')).first().boundingBox()
+        await v.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+        await v.page.mouse.down()
+        await v.page.waitForTimeout(200)
+        await release(v)
+        await waitStored(v, 'dcr-4', 1)
+        await v.page.waitForTimeout(200)
+        await v.page.mouse.up()
+        await win(v).waitFor()
+        await field(v).waitFor()
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+      })
+    })
+
+    it('не отправилось при открытом окне: текст и файлы — в поле перед набранным позже, повтор шлёт один раз', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await sendHeld(v, 'Первое', { error: DENIED })
+        await field(v).fill('Второе')
+        await release(v)
+        await assertIdle(v)
+        assert.deepEqual(v.dialogs, [FAILED])
+        await assertDraft(v, 'Первое\nВторое', ['Акт.pdf'])
+        await v.page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.owner_id === 'dcr-4' && d.doc_category === 'doc_check_chat'))
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
+        assert.deepEqual(await bodies(v), [])
+        await sendButton(v).click()
+        await assertSentOnce(v, 'dcr-4', ['Первое\nВторое'])
+        await assertDraft(v, '', [])
+        assert.deepEqual(await chatFiles(v, 'dcr-4'), ['Акт.pdf'])
+      })
+    })
+
+    it('не отправилось при закрытом окне: сообщение об ошибке, текст и файлы ждут у заявки', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await sendHeld(v, 'Первое', { error: DENIED })
+        await leave(v)
+        await release(v)
+        await v.page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.owner_id === 'dcr-4' && d.doc_category === 'doc_check_chat'))
+        await back(v)
+        assert.deepEqual(v.dialogs, [FAILED])
+        await open(v, 'dcr-4')
+        await assertDraft(v, 'Первое', ['Акт.pdf'])
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
+        await sendButton(v).click()
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+      })
+    })
+
+    it('согласие закрыть не отменяет начатую отправку: не ушла — её текст вернулся, набранное позже стёрто', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое', { error: DENIED })
+        await field(v).fill('Второе')
+        await close(v)
+        await release(v)
+        await v.page.waitForFunction(() => window.__supabaseStats.active === 0)
+        await v.page.waitForTimeout(200)
+        assert.deepEqual(v.dialogs, [QUESTION, FAILED])
+        await open(v, 'dcr-4')
+        await assertDraft(v, 'Первое', [])
+      })
+    })
+
+    it('после отказа текст длиннее предела не режется и не отправляется, причина — под полем', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'а'.repeat(3000), { error: DENIED })
+        await field(v).fill('б'.repeat(2000))
+        await release(v)
+        await assertIdle(v)
+        assert.equal((await field(v).inputValue()).length, 5001)
+        assert.equal(await sendButton(v).isDisabled(), true)
+        await win(v).getByText('Сообщение длиннее 4000 знаков — сократите его, чтобы отправить.').waitFor()
+        await field(v).press('Enter')
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
+        assert.equal((await field(v).inputValue()).length, 5001)
+        await field(v).fill('коротко')
+        await sendButton(v).click()
+        await assertSentOnce(v, 'dcr-4', ['коротко'])
+      })
+    })
+
+    it('отправка в пути: ушли и вернулись до конца; сообщение одно', async () => {
+      await sending(DS, async (v) => {
+        await open(v, 'd3')
+        await sendHeld(v, 'Первое')
+        await leave(v)
+        await back(v)
+        await open(v, 'd3')
+        assert.equal(await sendButton(v).innerText(), 'Отправка…')
+        await field(v).fill('Второе')
+        await field(v).press('Enter')
+        await release(v)
+        await assertSentOnce(v, 'd3', ['Первое'])
+        await assertIdle(v)
+        await assertDraft(v, 'Второе', [])
+      })
+    })
+
+    it('не отправилось, пока открыта другая вкладка окна: поле с вернувшимся текстом — по его высоте', async () => {
+      await sending(DS, async (v) => {
+        await open(v, 'd3')
+        const height = async () => (await field(v).boundingBox()).height
+        const empty = await height()
+        await sendHeld(v, 'Раз\nДва\nТри\nЧетыре', { error: DENIED })
+        await win(v).getByRole('tab', { name: 'История' }).click()
+        await release(v)
+        // Текст вернулся в поле, пока оно спрятано.
+        await v.page.waitForFunction(() => document.querySelector('.dcb-window .dc-inline-add textarea').value !== '')
+        assert.deepEqual(v.dialogs, [FAILED])
+        await win(v).getByRole('tab', { name: 'Общая' }).click()
+        await assertDraft(v, 'Раз\nДва\nТри\nЧетыре', [])
+        assert.ok(await height() > empty * 1.5, `высота поля ${await height()} при пустом ${empty}`)
+      })
+    })
+
+    it('вышли и вошёл другой, пока грузился файл: сообщения нет, другому ничего не видно, у автора черновик на месте', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await field(v).fill('Набрано первым')
+        await holdUpload(v)
+        await field(v).press('Enter')
+        await v.page.waitForFunction(() => window.__uploads === 1)
+        await leave(v)
+        await switchUser(v, 'user-2')
+        await v.page.evaluate(() => window.__release())
+        await settled(v)
+        assert.deepEqual(await stored(v, 'dcr-4'), [], 'сообщения от имени другого нет')
+        assert.deepEqual(await chatFiles(v, 'dcr-4'), [], 'черновик вложения убран')
+        await back(v)
+        await open(v, 'dcr-4')
+        await assertDraft(v, '', [])
+        await assertIdle(v)
+        await close(v)
+        await leave(v)
+        await switchUser(v, 'user-1')
+        await back(v)
+        await open(v, 'dcr-4')
+        await assertDraft(v, 'Набрано первым', ['Акт.pdf'])
+        assert.deepEqual(v.dialogs, [])
+        await sendButton(v).click()
+        await assertSentOnce(v, 'dcr-4', ['Набрано первым'])
+      })
+    })
+
+    it('вышли, пока грузился первый из двух файлов: второй не загружается, сообщения нет', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf', 'Смета.pdf')
+        await field(v).fill('Набрано первым')
+        await holdUpload(v)
+        await field(v).press('Enter')
+        await v.page.waitForFunction(() => window.__uploads === 1)
+        await leave(v)
+        await switchUser(v, null)
+        await v.page.evaluate(() => window.__release())
+        await settled(v)
+        assert.equal(await v.page.evaluate(() => window.__uploads), 1, 'загрузок начато')
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
+        assert.deepEqual(await chatFiles(v, 'dcr-4'), [])
+        await switchUser(v, 'user-1')
+        await back(v)
+        await open(v, 'dcr-4')
+        await assertDraft(v, 'Набрано первым', ['Акт.pdf', 'Смета.pdf'])
+        assert.deepEqual(v.dialogs, [])
+      })
+    })
+
+    it('отказ пришёл, когда вошёл уже другой: сообщения об ошибке ему нет', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое', { error: DENIED })
+        await leave(v)
+        await switchUser(v, 'user-2')
+        await release(v)
+        await settled(v)
+        assert.deepEqual(v.dialogs, [])
+        await switchUser(v, 'user-1')
+        await back(v)
+        await open(v, 'dcr-4')
+        await assertDraft(v, 'Первое', [])
+      })
+    })
+
+    for (const [name, screen, id] of [['ДП/ДС', DP, 'dcr-4'], ['«Заявки на ДС»', DS, 'd3']]) {
+      for (const gone of ['закрыли окно', 'ушли со страницы, пока грузился файл, и вернулись']) {
+        it(`${name}: ${gone}, отправка дошла — на карточке новые числа сообщений и файлов`, async () => {
+          await sending(screen, async (v) => {
+            const files = await cardNumber(v, id, FILES)
+            assert.equal(await cardNumber(v, id, TALK), 0)
+            await open(v, id)
+            await attach(v, 'Акт.pdf')
+            if (gone === 'закрыли окно') {
+              await sendHeld(v, 'Первое')
+              await close(v)
+            } else {
+              await holdUpload(v)
+              await field(v).fill('Первое')
+              await field(v).press('Enter')
+              await v.page.waitForFunction(() => window.__uploads === 1)
+              await leave(v)
+              await back(v)
+              await boardCard(v, id).waitFor()
+              // Новая страница всё своё прочитала, файла в базе ещё нет — в пути только задержанная загрузка.
+              await v.page.waitForFunction(() => window.__supabaseStats.active === 1)
+              await v.page.waitForTimeout(300)
+              assert.equal(await cardNumber(v, id, FILES), files)
+            }
+            await release(v)
+            await waitStored(v, id, 1)
+            await waitCardNumber(v, id, TALK, 1)
+            await waitCardNumber(v, id, FILES, files + 1)
+          })
+        })
+      }
+    }
+
+    it('файл бросили или вставили во время отправки: рамки-подсказки нет, причина сказана', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await sendHeld(v, 'Первое')
+        const list = win(v).locator('.dc-talk-list')
+        assert.equal(await fire(list, 'dragover'), true, 'браузер не откроет файл')
+        assert.equal(await win(v).locator('.dc-talk-drop').count(), 0)
+        assert.doesNotMatch(await win(v).locator('.dc-talk').getAttribute('class'), /is-over/)
+        assert.equal(await fire(list, 'drop'), true)
+        assert.deepEqual(v.dialogs, [WAIT], 'бросили')
+        assert.equal(await fire(field(v), 'paste'), true)
+        assert.deepEqual(v.dialogs, [WAIT, WAIT], 'вставили в поле')
+        await fire(win(v).locator('.dc-info').first(), 'paste')
+        assert.deepEqual(v.dialogs, [WAIT, WAIT, WAIT], 'вставили в окно')
+        const shot = win(v).getByRole('button', { name: 'Вставить скриншот' })
+        assert.equal(await shot.isDisabled(), false)
+        await shot.click()
+        assert.deepEqual(v.dialogs, [WAIT, WAIT, WAIT, WAIT], 'кнопка скриншота')
+        await release(v)
+        await assertSentOnce(v, 'dcr-4', ['Первое'])
+        await assertDraft(v, '', [])
+        // Отправилось — подсказка и приём файлов снова работают.
+        await fire(list, 'dragover')
+        await win(v).locator('.dc-talk-drop').waitFor()
+        await fire(list, 'drop')
+        await win(v).locator('.dc-talk-pending-item').waitFor()
+        assert.equal(v.dialogs.length, 4)
+      })
+    })
+
+    it('отправка из прежнего окна дошла, пока новое читает переписку: по возвращении с «Истории» она в конце', async () => {
+      await sending(DS, async (v) => {
+        await v.page.setViewportSize({ width: 1700, height: 700 })
+        await open(v, 'd1')
+        await win(v).locator('.dc-talk-msg').nth(39).waitFor()
+        await sendHeld(v, 'Первое')
+        await leave(v)
+        await back(v)
+        await holdReads(v)
+        await openCard(v, 'd1')
+        await win(v).locator('.dc-talk-list').getByText('Загрузка…').waitFor()
+        // release() снимает задержки — чтения остаются задержанными.
+        await v.page.evaluate(() => { const reads = window.__fakeHold; window.__release(); window.__fakeHold = reads })
+        await waitStored(v, 'd1', 41)
+        await v.page.waitForTimeout(300)
+        await win(v).getByRole('tab', { name: 'История' }).click()
+        await v.page.evaluate(() => window.__releaseRead())
+        await win(v).locator('.dc-talk-msg').nth(40).waitFor({ state: 'attached' })
+        await win(v).getByRole('tab', { name: 'Общая' }).click()
+        const below = await win(v).locator('.dc-talk-list').evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))
+        assert.equal(below, 0, 'до конца переписки')
+      }, '&dcTalkMany=40')
+    })
+
+    it('стенд: strict=1 строит приложение в StrictMode', async () => {
+      await sending(DS, async (v) => {
+        await v.page.evaluate(() => {
+          window.__reads = 0
+          window.__fakeHold = (q) => {
+            if (q.table === 'dc_request_comments' && q.op === 'select' && q.filters.some((f) => f.col === 'request_id')) window.__reads += 1
+            return {}
+          }
+        })
+        await open(v, 'd3')
+        // Эффект чтения переписки в StrictMode выполняется дважды.
+        assert.equal(await v.page.evaluate(() => window.__reads), strict ? 2 : 1)
+      })
+    })
+  })
+}
 
 describe('Щелчок мимо не закрывает окна с вводом', { skip, timeout: 600000 }, () => {
   const AS_BOSS = '&asRole=construction_manager&asUser=boss-1&asName=Строев%20Борис%20Иванович&scope=obj-1'

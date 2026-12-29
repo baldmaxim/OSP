@@ -73,6 +73,7 @@
 //   realCard=1 — маршрут /contracts/<id> открывает настоящую карточку договора (ContractDetailPage), а не текст с адресом: так проверяется
 //             возврат из карточки в реестр («←», «Назад»); «Назад» браузера — window.__navigate(-1).
 //   dpAlert=1 — большое окно по заявкам (DpRequestAlert) поверх любой страницы, как в App.jsx;
+//   strict=1 — приложение в StrictMode, как в src/main.jsx: эффекты при построении выполняются дважды;
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
@@ -85,7 +86,7 @@ import { seedVersions as seedLiveVersions } from './fake-estimat.js'
 import './gpr-stand.js'
 // Данные вкладки «ГСР» карточки объекта — только при ?gsr=<режим> (object-gsr-stand.js; адрес — /general/objects/obj-gsr?tab=gsr).
 import './object-gsr-stand.js'
-import { lazy, Suspense, useEffect } from 'react'
+import { lazy, StrictMode, Suspense, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import '../../../src/index.css'
@@ -226,7 +227,7 @@ const phoneTopbar = (
 )
 
 seedLiveVersions()
-createRoot(document.getElementById('root')).render(
+const app = (
   <MemoryRouter initialEntries={[route]}>
     <NavBridge />
     {params.get('dpAlert') === '1' && <Suspense fallback={null}><DpRequestAlert /></Suspense>}
@@ -238,5 +239,6 @@ createRoot(document.getElementById('root')).render(
         <main className="main-content">{routes}</main>
       </div>
     ) : routes}
-  </MemoryRouter>,
+  </MemoryRouter>
 )
+createRoot(document.getElementById('root')).render(params.get('strict') === '1' ? <StrictMode>{app}</StrictMode> : app)
