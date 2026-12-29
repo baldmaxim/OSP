@@ -72,6 +72,7 @@
 //             перекрывало строки — тесты реестра падали раз в неделю.
 //   realCard=1 — маршрут /contracts/<id> открывает настоящую карточку договора (ContractDetailPage), а не текст с адресом: так проверяется
 //             возврат из карточки в реестр («←», «Назад»); «Назад» браузера — window.__navigate(-1).
+//   dpAlert=1 — большое окно по заявкам (DpRequestAlert) поверх любой страницы, как в App.jsx;
 // window.__navigate(путь) — переход между разделами без перезагрузки (данные в памяти сохраняются):
 //             так проверяется, что правка в одном разделе видна в другом (/tenders/construction ↔ /vors).
 //   gpr     — вкладка «ГПР» карточки объекта: /general/objects/obj-gpr?tab=gpr и gpr=sample | empty | missing | history | big (src=docx | deleted —
@@ -118,6 +119,7 @@ const KpReviewPage = lazy(() => import('../../../src/pages/KpReviewPage'))
 const DcRequestsPage = lazy(() => import('../../../src/pages/DcRequestsPage'))
 // «+ Заявка на заключение ДП» реестра договоров и большое окно о новой заявке — так же (dp-stand.jsx, данные — seed.js ?dcDpc=1).
 const DpStand = lazy(() => import('./dp-stand.jsx'))
+const DpRequestAlert = lazy(() => import('../../../src/components/dpRequests/DpRequestAlert'))
 // «Заявки на проверку ДП/ДС» — так же (DocCheckRequestsPage.css, рабочий слой).
 const DocCheckRequestsPage = lazy(() => import('../../../src/pages/DocCheckRequestsPage'))
 // «Планы затрат» — так же (CostPlansPage.css, рабочий слой).
@@ -227,6 +229,7 @@ seedLiveVersions()
 createRoot(document.getElementById('root')).render(
   <MemoryRouter initialEntries={[route]}>
     <NavBridge />
+    {params.get('dpAlert') === '1' && <Suspense fallback={null}><DpRequestAlert /></Suspense>}
     {params.get('shell') === '1' ? (
       <div className="layout">
         {params.get('sidebar') === '1'
