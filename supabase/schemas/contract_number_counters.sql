@@ -13,7 +13,8 @@ ALTER TABLE objects ADD COLUMN IF NOT EXISTS contract_code TEXT
 CREATE UNIQUE INDEX IF NOT EXISTS objects_contract_code_uniq ON objects (contract_code_key(contract_code)) WHERE contract_code IS NOT NULL;
 
 -- Счётчик: последний выданный номер на код и год. Только растёт; пишут выдача (contract_number_issue) и contract_number_counter_raise —
--- номер не из счётчика (заявка, импорт, администратор) поднимает его не дальше чем на 100; его зовёт и триггер contracts_number_counter
+-- номер не из счётчика (заявка, импорт, администратор) поднимает его не дальше чем на 100, а дальше — только если рядом (в пределах 100)
+-- есть другой номер серии; его зовёт и триггер contracts_number_counter
 -- (AFTER INSERT OR UPDATE OF contract_number, record_type ON contracts, только record_type = 'dp'). Читает сотрудник.
 CREATE TABLE IF NOT EXISTS contract_number_counters (
   -- Ключ кода объекта (подряд) либо «КОД/ДР», «КОД/ДА», «КОД/ДУ» (20270431): у каждого вида свой счётчик с 001.

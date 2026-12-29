@@ -63,6 +63,7 @@ const O = {
   cap: '00000000-0000-4000-8000-0000000ca209', gap: '00000000-0000-4000-8000-0000000ca210',
   yo: '00000000-0000-4000-8000-0000000ca211', dup: '00000000-0000-4000-8000-0000000ca212',
   access: '00000000-0000-4000-8000-0000000ca213', seed: '00000000-0000-4000-8000-0000000ca214',
+  series: '00000000-0000-4000-8000-0000000ca215',
 }
 const CP = { a: '00000000-0000-4000-8000-0000000ca301', b: '00000000-0000-4000-8000-0000000ca302' }
 // Договоры, внесённые до миграции: без номера, два с одним номером, номер по схеме, записанный с «№» и пробелами (счётчик его не видел).
@@ -93,7 +94,8 @@ const PEOPLE = `
     ('${O.imp}', 'Тест: импорт', 'З', 'main_construction', 'ТИМП'),
     ('${O.cap}', 'Тест: дальние номера', 'И', 'main_construction', 'ТПОТОЛ'), ('${O.gap}', 'Тест: полоса', 'К', 'main_construction', 'ТПОЛОС'),
     ('${O.yo}', 'Тест: ё', 'Л', 'main_construction', 'ТЁЛКА'), ('${O.dup}', 'Тест: дубли', 'М', 'main_construction', 'ТДУБЛ'),
-    ('${O.access}', 'Тест: доступ', 'Н', 'main_construction', 'ТДОСТ'), ('${O.seed}', 'Тест: прежние номера', 'О', 'main_construction', 'ТЗАЛИВ');
+    ('${O.access}', 'Тест: доступ', 'Н', 'main_construction', 'ТДОСТ'), ('${O.seed}', 'Тест: прежние номера', 'О', 'main_construction', 'ТЗАЛИВ'),
+    ('${O.series}', 'Тест: серии', 'П', 'main_construction', 'ТСЕРИЯ');
   insert into public.counterparties (id, name) values ('${CP.a}', 'ООО Тест Альфа'), ('${CP.b}', 'ООО Тест Бета');
   insert into public.user_roles (user_id, role, is_approved, is_blocked, full_name, email, counterparty_id) values
     ('${U.contractor}', 'contractor', true, false, 'Подрядный П. П.', 'num-c@example.invalid', '${CP.a}');`
@@ -108,7 +110,9 @@ const LEGACY = `
   insert into public.contracts (record_type, object_id, status, contract_number) values
     ('dp', '${O.seed}', 'in_work', '№ ТЗАЛИВ-ДП-${YY}-005'), ('dp', '${O.seed}', 'in_work', '№ ТЗАЛИВ-ДП-${YY}-105'),
     ('dp', '${O.seed}', 'in_work', '№ ТЗАЛИВ-ДП-${YY}-206'), ('dp', '${O.seed}', 'in_work', '№ ТЗАЛИВ-ДП-${YY}-202601'),
-    ('dp', '${O.seed}', 'in_work', 'X|${YEAR}|0');`
+    ('dp', '${O.seed}', 'in_work', 'X|${YEAR}|0');
+  insert into public.contracts (record_type, object_id, status, contract_number)
+    select 'dp', '${O.seed}', 'in_work', '№ ТЗАЛИВ-ДА-${YY}-' || g from generate_series(101, 116) g;`
 
 // Номера для сверки ключа базы и страницы.
 const SAMPLES = [
@@ -273,11 +277,15 @@ for (const stand of [
     it('проверка: до миграции — FAIL, а не ошибка; после — все OK; повтор безопасен; прежние договоры без вида и номера', () => {
       assert.match(checkBefore, /^FAIL /m)
       assert.ok(checkBefore.split('\n').every((l) => /^(OK|FAIL) /.test(l)), checkBefore)
+      const counters = () => sql(`select string_agg(code_key || year || '=' || last_number, ' ' order by code_key, year) from public.contract_number_counters`)
+      const first = counters()
       apply()
+      assert.equal(counters(), first, 'повторный прогон миграции счётчики не двигает')
       const out = checkOut()
       assert.doesNotMatch(out, /^FAIL/m, out)
-      assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 12, out)
-      assert.match(out, /без номера: 3 из 13; номеров, которые повторяются: 1/)
+      assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 13, out)
+      assert.match(out, /без номера: 3 из 29; номеров, которые повторяются: 1/)
+      assert.match(out, new RegExp(`больше счётчика: 1 \\(ТЗАЛИВ за ${YEAR} год — счётчик 105, наибольший номер 202601\\)`))
       assert.match(out, new RegExp(`на 100: 1 \\(ТЗАЛИВ за ${YEAR} год — 105 при договорах: 4\\)`))
       assert.equal(sql(`select string_agg(${both}, ' | ' order by id) from public.contracts where id::text like '%ca40_'`),
         `— — | СТАР-5 — | № стар - 5 — | № ТИНДЖ - ДП-${YY}-002 — | УШЁЛ-1 — | № ТИНДЖ - ДР-${YY}-004 —`)
@@ -285,6 +293,7 @@ for (const stand of [
       assert.equal(docOf(WAS.check), 'АРХИВ-1 —')
       assert.equal(counter('ТИНДЖ/ДР'), 4, 'номер реализации, вписанный раньше вручную, счётчик увидел')
       assert.equal(counter('ТЗАЛИВ'), 105, 'начальное заполнение: не дальше чем на 100 за шаг; 206 и 202601 — опечатки')
+      assert.equal(counter('ТЗАЛИВ/ДА'), 116, 'начальное заполнение: серия, начатая не с 001')
     })
 
     it('прежние проверки прода (20270110…20270430) после миграции не получили ни одного нового FAIL', () => {
@@ -716,14 +725,14 @@ for (const stand of [
           for (const source of ['import', 'request', 'assign', null]) {
             // returning не нужен: посторонний строк не читает.
             const text = insert({ object_id: O.access, contract_number: number, number_source: source }).replace(/ returning .*$/, '')
-            assert.match(refusal(run, text), /Нет права менять реестр договоров/, `${name}: ${number} ${source}`)
+            assert.match(refusal(run, text), /Нет права менять договоры этого объекта или реестр договоров/, `${name}: ${number} ${source}`)
           }
         }
       }
       // Правка: сотруднику без права строки видны и правилами таблицы доступны — отказывает проверка; подрядчик и аноним строк не получают.
       for (const set of [`contract_number = ${lit(taken)}`, `contract_number = ${lit(free)}`, 'deleted_at = null', `number_source = 'assign'`]) {
         assert.match(refusal(who['сотрудник без права правки'], `update public.contracts set ${set} where id = '${other}'`),
-          /Нет права менять реестр договоров/, set)
+          /Нет права менять договоры этого объекта или реестр договоров/, set)
       }
       for (const name of Object.keys(who).filter((n) => n === 'подрядчик' || n === 'без входа')) {
         for (const number of [taken, free]) {
@@ -747,7 +756,7 @@ for (const stand of [
         try {
           for (const number of [no('ТКИНГ', 1), no('ТКИНГ', 60)]) {
             assert.throws(() => as(U.editor, insert({ object_id: O.king, number_source: 'import', contract_number: number })),
-              /Нет права менять реестр договоров/, number)
+              /Нет права менять договоры этого объекта или реестр договоров/, number)
           }
           assert.match(as(U.editor, insert({ object_id: O.access })), /^ТДОСТ-ДП-/)
           assert.match(as(U.admin, insert({ object_id: O.king })), /^ТКИНГ-ДП-/)
@@ -760,7 +769,7 @@ for (const stand of [
         sql('create policy osp_internal on public.contracts for all to public using (osp_private.bypass()) with check (osp_private.bypass())')
         try {
           assert.match(as(U.viewer, `set local application_name = 'osp:internal'; ${insert({ object_id: O.access })}`), /^ТДОСТ-ДП-/)
-          assert.throws(() => as(U.viewer, insert({ object_id: O.access })), /Нет права менять реестр договоров/)
+          assert.throws(() => as(U.viewer, insert({ object_id: O.access })), /Нет права менять договоры этого объекта или реестр договоров/)
         } finally {
           sql('drop policy osp_internal on public.contracts')
         }
@@ -797,21 +806,103 @@ for (const stand of [
       assert.equal(counter('ТПОТОЛ'), 1, 'импорт: дальше чем на 100')
       typed(500)
       const id = as(U.editor, insert({ object_id: O.cap, number_source: 'import' }, 'id'))
-      as(U.admin, update(id, `contract_number = '${no('ТПОТОЛ', 600)}'`))
-      assert.equal(counter('ТПОТОЛ'), 1, 'администратор: новый номер и правка')
+      as(U.admin, update(id, `contract_number = '${no('ТПОТОЛ', 700)}'`))
+      assert.equal(counter('ТПОТОЛ'), 1, 'администратор: новый номер и правка; 500, 700 и 999999 — одиночные')
       imported(101)
-      assert.equal(counter('ТПОТОЛ'), 101, 'ровно на 100 — поднимает')
-      assert.equal(issue(), no('ТПОТОЛ', 103), '102 занят — пропущен')
+      assert.equal(counter('ТПОТОЛ'), 102, 'ровно на 100 — поднимает; 102, бывший за пределом, теперь рядом — как при обратном порядке')
+      assert.equal(issue(), no('ТПОТОЛ', 103))
       typed(300, 'ДР')
       assert.equal(counter('ТПОТОЛ/ДР'), 0)
       assert.equal(issue('sale'), no('ТПОТОЛ', 1, 'ДР'))
     })
 
+    const bulk = (mark, from, to, year = YY) => `insert into public.contracts (record_type, object_id, status, contract_number, number_source)
+      select 'dp', '${O.series}', 'in_work', 'ТСЕРИЯ-${mark}-${year}-' || g, 'import' from generate_series(${from}, ${to}, ${from <= to ? 1 : -1}) g`
+
+    it('серия, начатая не с 001, двигает счётчик: одной командой в любом порядке и из заявок', () => {
+      as(U.editor, bulk('ДП', 120, 135))
+      assert.equal(counter('ТСЕРИЯ'), 135, 'по возрастанию')
+      assert.equal(as(U.editor, insert({ object_id: O.series })), no('ТСЕРИЯ', 136), '001–119 могут быть на бумаге — не выдаются')
+      as(U.editor, bulk('ДР', 135, 120))
+      assert.equal(counter('ТСЕРИЯ/ДР'), 135, 'по убыванию')
+      assert.equal(as(U.editor, insert({ object_id: O.series, contract_kind: 'sale' })), no('ТСЕРИЯ', 136, 'ДР'))
+      const filed = (n) => request(U.author, { object: O.series, type: 'check_contract', number: no('ТСЕРИЯ', n, 'ДА') })
+      filed(240)
+      assert.equal(counter('ТСЕРИЯ/ДА'), 0, 'первая заявка серии — одиночный номер')
+      filed(230)
+      assert.equal(counter('ТСЕРИЯ/ДА'), 240)
+      // Прошлый год: 101 — за пределом, пока не записан 100; итог тот же, что по возрастанию.
+      const past = String((YEAR - 1) % 100).padStart(2, '0')
+      as(U.editor, bulk('ДП', 101, 100, past))
+      assert.equal(counter('ТСЕРИЯ', YEAR - 1), 101)
+    })
+
+    it('сосед — в пределах 100 в любую сторону, и в «Удалённых»; одиночный дальний номер и сосед за 101 счётчик не двигают', () => {
+      const typed = (n, extra = {}) => as(U.admin, insert({ object_id: O.series, contract_kind: 'service', contract_number: no('ТСЕРИЯ', n, 'ДУ'), ...extra }))
+      const at = () => counter('ТСЕРИЯ/ДУ')
+      typed(500)
+      typed(601)
+      assert.equal(at(), 0, 'между 500 и 601 — 101')
+      typed(400)
+      assert.equal(at(), 500, 'сосед выше ровно на 100: счётчик — к большему из двух')
+      typed(900, { deleted_at: new Date().toISOString() })
+      assert.equal(at(), 500)
+      typed(1000)
+      assert.equal(at(), 1000, 'сосед ниже — в «Удалённых»')
+    })
+
+    it('«Присвоить» из формы, открытой до чужой смены номера, — отказ: вписанный номер не затирается', () => {
+      // Так пишет страница: вместе с «Присвоить» — номер, который у договора был при открытии формы.
+      const stale = (id, value) => update(id, `number_source = 'assign', contract_kind = 'lease', contract_number = ${value}`)
+      const refused = (id, value) => `do $t$ begin ${stale(id, value).replace(/ returning .*$/, '')};
+        exception when others then raise exception '% %', sqlstate, sqlerrm; end $t$`
+      const number = (id) => sql(`select coalesce(contract_number, '—') from public.contracts where id = '${id}'`)
+      const was = counter('ТСЕРИЯ/ДА')
+      const id = as(U.editor, insert({ object_id: O.series, number_source: 'import' }, 'id'))
+      as(U.editor, update(id, `contract_number = '15/26-АР'`))
+      for (const [uid, value] of [[U.editor, 'null'], [U.editor, `''`], [U.admin, `'15/26'`]]) {
+        assert.throws(() => as(uid, refused(id, value)), /23514 Номер договора уже изменили — откройте договор заново/, value)
+      }
+      assert.deepEqual([number(id), counter('ТСЕРИЯ/ДА')], ['15/26-АР', was])
+      assert.equal(as(U.editor, stale(id, `'15/26-АР'`)), `${no('ТСЕРИЯ', was + 1, 'ДА')} scheme`, 'свежая форма')
+      // Пусто и NULL — одно и то же.
+      const blank = as(U.editor, insert({ object_id: O.series, number_source: 'import', contract_number: '' }, 'id'))
+      assert.equal(as(U.editor, stale(blank, 'null')), `${no('ТСЕРИЯ', was + 2, 'ДА')} scheme`)
+    })
+
+    it('завершённый договор без вида и number_source — импорт прежней страницы: номер как прислан, пустой остаётся пустым', () => {
+      const old = (contract_number, extra = {}) => insert({ object_id: O.imp, status: 'completed', ...(contract_number === null ? {} : { contract_number }), ...extra }, triple)
+      const past = `ТИМП-ДП-${String((YEAR - 1) % 100).padStart(2, '0')}-077`
+      const was = counter('ТИМП')
+      assert.equal(as(U.editor, old(null)), '— import —')
+      assert.equal(as(U.editor, old('б/н')), 'б/н import —')
+      assert.equal(as(U.editor, old(past)), `${past} import —`, 'номер другого года — не отказ')
+      const own = no('ТИМП', was + 50)
+      assert.equal(as(U.editor, old(own)), `${own} import —`, 'номер по схеме не подменяется следующим')
+      assert.equal(as(U.editor, old('№ 77/25')), '№ 77/25 import —')
+      assert.throws(() => as(U.editor, old('№77/25')), /уже есть у договора ID/, 'повтор по-прежнему отказ')
+      assert.equal(counter('ТИМП'), was + 50)
+      // Не завершён, с видом (так пишет нынешняя форма) или администратором с видом — номер по схеме, как раньше.
+      assert.equal(as(U.editor, insert({ object_id: O.imp }, triple)), `${no('ТИМП', was + 51)} scheme podryad`)
+      assert.equal(as(U.editor, old(null, { contract_kind: 'podryad' })), `${no('ТИМП', was + 52)} scheme podryad`)
+    })
+
+    it('в большой серии соседи ищутся по ключам, а не перебором договоров', () => {
+      sql(bulk('ДП', 5000, 8999, '33'))
+      assert.equal(counter('ТСЕРИЯ', 2033), 8999)
+      sql(`delete from public.contract_number_counters where code_key = 'ТСЕРИЯ' and year = 2033; analyze public.contracts`)
+      const [, read] = as(U.admin, `${insert({ object_id: O.series, contract_number: 'ТСЕРИЯ-ДП-33-9050' })};
+        select 'строк перебором: ' || seq_tup_read from pg_stat_xact_user_tables where relname = 'contracts'`).split('\n')
+      assert.equal(counter('ТСЕРИЯ', 2033), 9050)
+      assert.ok(Number(read.split(': ')[1]) < 4000, read)
+    })
+
     it('занятая далеко впереди полоса: выдача проходит её одним шагом, свободный номер внутри не пропускает', () => {
       sql(`insert into public.contracts (record_type, object_id, status, contract_number, number_source)
         select 'dp', '${O.gap}', 'in_work', 'ТПОЛОС-ДП-${YY}-' || lpad(g::text, greatest(3, length(g::text)), '0'), 'import' from generate_series(102, 1500) g where g <> 700`)
-      assert.equal(counter('ТПОЛОС'), 0)
-      sql(`insert into public.contract_number_counters (code_key, year, last_number) values ('ТПОЛОС', ${YEAR}, 101)`)
+      assert.equal(counter('ТПОЛОС'), 1500, 'серия, начатая не с 001')
+      // Служебная операция опускает счётчик (как в заголовке проверки): занятые номера выдача пропускает.
+      sql(`update public.contract_number_counters set last_number = 101 where code_key = 'ТПОЛОС' and year = ${YEAR}`)
       const issue = () => as(U.editor, `with x as (${insert({ object_id: O.gap })}) select contract_number from x;
         select 'правок счётчика: ' || n_tup_upd from pg_stat_xact_user_tables where relname = 'contract_number_counters'`).split('\n')
       for (const n of [700, 1501]) {
@@ -886,6 +977,35 @@ for (const stand of [
       assert.match(contractLog(id, 'field_updated'), /^Тип заявки ID \d+ сменён на «Заключение: договор реализации», вид договора прежний — «Подряд»: проверьте вид и при необходимости нажмите «Присвоить по новому виду»$/)
       for (const type of ['check_sale', 'check_contract', 'conclude_dp']) retype(id, type)
       assert.equal(notes(), '1', 'тот же вид, неизвестный вид и возврат к своему — без пометок')
+      retype(id, 'conclude_other')
+      assert.equal(notes(), '2', '«Прочий договор» с подрядом не сходится')
+      assert.equal(state(), was)
+    })
+
+    it('новый тип своего вида не называет, но прежний с ним не сходится — пометка; сбой пометки правку заявки не отменяет', () => {
+      const id = request(U.author, { object: O.dup, cp: CP.b, type: 'conclude_sale' })
+      const notes = () => Number(sql(`select count(*) from public.contract_audit_log l join public.contracts c on c.id = l.contract_id
+        where c.doc_check_request_id = '${id}' and l.event_type = 'field_updated' and l.description like 'Тип заявки ID%'`))
+      retype(id, 'check_contract')
+      assert.equal(notes(), 1, 'реализация под «Проверкой договора»')
+      retype(id, 'conclude_other')
+      assert.equal(notes(), 2, 'реализация под «Прочим договором»')
+      for (const kind of ['lease', 'service']) {
+        retype(id, 'check_contract')
+        sql(`set application_name = 'osp:internal'; update public.contracts set contract_kind = '${kind}' where doc_check_request_id = '${id}'`)
+        const was = notes()
+        retype(id, 'conclude_other')
+        assert.equal(notes(), was, `${kind} под «Прочим договором» — без пометки`)
+      }
+      sql(`set application_name = 'osp:internal'; update public.contracts set contract_kind = 'sale' where doc_check_request_id = '${id}';
+        alter table public.contract_audit_log add constraint num_test_no_note check (description not like 'Тип заявки ID%') not valid`)
+      try {
+        retype(id, 'check_contract')
+        assert.equal(sql(`select doc_type from public.doc_check_requests where id = '${id}'`), 'check_contract')
+        assert.match(requestLog(id), /Пометка о смене типа в «Историю» договора ID \d+ не записана: .*num_test_no_note/)
+      } finally {
+        sql('alter table public.contract_audit_log drop constraint num_test_no_note')
+      }
     })
 
     it('откат к 20270430: номера и счётчики остаются, договоры из заявок без номера; миграция встаёт снова и номеров не повторяет', () => {
@@ -893,9 +1013,22 @@ for (const stand of [
       const counters = () => sql(`select string_agg(code_key || year || '=' || last_number, ' ' order by code_key, year) from public.contract_number_counters`)
       const was = [state(), counters()]
       const sale = counter('ТКИНГ/ДР')
-      psqlAt(db.port, null, { file: ROLLBACK })
-      psqlAt(db.port, null, { file: ROLLBACK })
-      assert.deepEqual([state(), counters()], was)
+      // Счётчик опущен служебной операцией: сразу за ним — занятая полоса 102–1501; дальше — одиночный номер.
+      sql(`update public.contract_number_counters set last_number = 101 where code_key = 'ТПОЛОС' and year = ${YEAR}`)
+      as(U.admin, insert({ object_id: O.gap, contract_number: no('ТПОЛОС', 3000) }))
+      const expected = [state(), was[1]]
+      // Откат на базе Яндекса выполняет владелец таблиц, правила по строкам действуют и на него.
+      const rollback = () => {
+        const res = spawnSync('psql', ['-h', '127.0.0.1', '-p', String(db.port), '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
+          ...(stand.yandex ? ['-c', `set session authorization ${OWNER}`] : []), '-f', ROLLBACK],
+        { encoding: 'utf8', env: { ...process.env, PGPASSWORD: '', PGSSLMODE: 'disable', PGOPTIONS: '-c client_min_messages=notice' } })
+        assert.equal(res.status, 0, res.stderr)
+        return res.stderr
+      }
+      assert.match(rollback(), new RegExp(`Серия ТПОЛОС-ДП за ${YEAR} год: счётчик 1501, дальше заняты номера 3000\\.`))
+      rollback()
+      assert.deepEqual([state(), counters()], expected)
+      assert.equal(counter('ТПОЛОС'), 1501, 'прежняя страница получит свободный номер')
       assert.equal(sql(`select count(*) from information_schema.columns where table_name = 'contracts'
         and column_name in ('number_source', 'number_key', 'contract_kind')`), '0')
       assert.equal(sql(`select count(*) from pg_proc where proname in ('contract_number_issue', 'contract_kind_mark', 'contract_kind_of_request',

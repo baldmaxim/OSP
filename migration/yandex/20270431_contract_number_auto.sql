@@ -13,10 +13,10 @@
 -- Нужны 20270110, 20270226, 20270228 и 20270430. Повтор безопасен. Проверка — 20270431_contract_number_auto.check.sql, для прода —
 -- migration/backup/checks/20270431.sql; откат — migration/rollback/20270431_contract_number_auto_rollback.sql. В нерабочее время: колонка
 -- number_key ненадолго блокирует договоры. Сайт — сразу следом.
--- Прежняя страница после миграции (и открытые вкладки со старой сборкой): в импорте из Excel она не шлёт number_source, поэтому строка
--- без номера получает вид «подряд» и номер по схеме (даже завершённая); строка с номером по схеме этого объекта и года у не
--- администратора получает вместо него следующий по счётчику, с другим своим номером — отказ. Поэтому между migrate и both из Excel
--- ничего не загружать.
+-- Прежняя страница после миграции (и открытые вкладки со старой сборкой) number_source в импорте из Excel не шлёт. Строка «Завершено»
+-- записывается как импорт: номер из файла, пустой остаётся пустым, вида нет. Остальные строки — как из формы: без номера получают вид
+-- «подряд» и номер по схеме; номер по схеме этого объекта и года у не администратора заменяется следующим по счётчику, с другим своим
+-- номером — отказ. Поэтому между migrate и both из Excel ничего не загружать.
 DO $$
 BEGIN
   IF to_regclass('public.contract_number_counters') IS NULL
@@ -121,21 +121,36 @@ COMMENT ON COLUMN public.contract_number_counters.code_key IS
   'Ключ счётчика: ключ кода объекта (подряд); «КОД/ДР», «КОД/ДА», «КОД/ДУ» — реализация, аренда, услуги';
 
 -- ── Подъём счётчика ───────────────────────────────────────────────────────────────────────────────────
--- Номер, пришедший не из счётчика (заявка, импорт, администратор, начальное заполнение), поднимает счётчик, только если он не дальше
--- чем на 100 от текущего значения: одна опечатка не должна увести нумерацию объекта. Дальний номер выдача пропустит, когда дойдёт
--- до него. Строка счётчика блокируется в любом случае (решение по замечанию судейства 30.12.2026).
-CREATE OR REPLACE FUNCTION public.contract_number_counter_raise(p_key text, p_year integer, p_number integer) RETURNS void
+-- Номер, пришедший не из счётчика (заявка, импорт, администратор, начальное заполнение), поднимает счётчик, если он не дальше чем на 100
+-- от текущего значения: одна опечатка не должна увести нумерацию объекта. Номер дальше поднимает его, только если у другого договора
+-- той же серии (и удалённого) есть номер не дальше чем на 100 от него в любую сторону: это серия, начатая не с 001 (импорт ДП-26-120…135),
+-- а не опечатка, и счётчик идёт к большему из двух — иначе выдача раздала бы номера 001–119, которые могут быть на бумаге. Номер, бывший
+-- за пределом и попавший в него после подъёма, поднимает счётчик тоже: итог не зависит от порядка строк. Одиночный дальний номер выдача
+-- пропустит, когда дойдёт до него. Соседи ищутся по точным ключам (contracts_number_key_idx), а не перебором серии; выданный номер
+-- (равный счётчику) соседей не ищет. p_contract — сам записываемый договор. Строка счётчика блокируется в любом случае.
+CREATE OR REPLACE FUNCTION public.contract_number_counter_raise(p_key text, p_year integer, p_number integer, p_contract uuid)
+  RETURNS void
   LANGUAGE plpgsql SECURITY DEFINER
   SET search_path = public, pg_temp
   SET application_name = 'osp:internal'
 AS $$
 DECLARE
   v_last integer;
+  v_far boolean;
+  v_near integer;
 BEGIN
   SELECT c.last_number INTO v_last FROM public.contract_number_counters c WHERE c.code_key = p_key AND c.year = p_year FOR UPDATE;
-  IF p_number > coalesce(v_last, 0) + 100 THEN RETURN; END IF;
+  v_last := coalesce(v_last, 0);
+  v_far := p_number > v_last + 100;
+  -- Дальний номер: соседи по обе стороны. Близкий: номера, что были за пределом, а теперь в пределах 100 от него.
+  SELECT max(split_part(k.number_key, '|', 3)::integer) INTO v_near
+  FROM public.contracts k
+  WHERE k.number_key = ANY (ARRAY(SELECT p_key || '|' || p_year || '|' || g
+                                  FROM generate_series(CASE WHEN v_far THEN p_number - 100 ELSE v_last + 101 END, p_number + 100) g))
+    AND k.record_type = 'dp' AND k.id <> p_contract;
+  IF v_far AND v_near IS NULL THEN RETURN; END IF;
   INSERT INTO public.contract_number_counters AS c (code_key, year, last_number)
-  VALUES (p_key, p_year, p_number)
+  VALUES (p_key, p_year, greatest(p_number, v_near))
   ON CONFLICT (code_key, year) DO UPDATE
     SET last_number = EXCLUDED.last_number, updated_at = now()
     WHERE c.last_number < EXCLUDED.last_number;
@@ -154,7 +169,7 @@ BEGIN
   IF NEW.record_type IS DISTINCT FROM 'dp' THEN RETURN NULL; END IF;
   k := public.contract_number_key(NEW.contract_number);
   IF k IS NULL THEN RETURN NULL; END IF;
-  PERFORM public.contract_number_counter_raise(split_part(k, '|', 1), split_part(k, '|', 2)::int, split_part(k, '|', 3)::int);
+  PERFORM public.contract_number_counter_raise(split_part(k, '|', 1), split_part(k, '|', 2)::int, split_part(k, '|', 3)::int, NEW.id);
   RETURN NULL;
 END
 $$;
@@ -166,13 +181,13 @@ DECLARE
 BEGIN
   FOR r IN
     SELECT split_part(k.number_key, '|', 1) AS key, split_part(k.number_key, '|', 2)::integer AS year,
-           split_part(k.number_key, '|', 3)::integer AS number
+           split_part(k.number_key, '|', 3)::integer AS number, k.id
     FROM public.contracts k
     WHERE k.record_type = 'dp' AND k.number_key ~ '^[^|]+[|]20[0-9]{2}[|][1-9][0-9]{0,5}$'
       AND public.contract_code_key(regexp_replace(split_part(k.number_key, '|', 1), '/(ДР|ДА|ДУ)$', '')) IS NOT NULL
     ORDER BY 1, 2, 3
   LOOP
-    PERFORM public.contract_number_counter_raise(r.key, r.year, r.number);
+    PERFORM public.contract_number_counter_raise(r.key, r.year, r.number, r.id);
   END LOOP;
 END
 $seed$;
@@ -254,7 +269,7 @@ BEGIN
   IF v_ok AND to_regprocedure('public.osp_object_scope()') IS NOT NULL THEN
     SELECT s.ids IS NULL OR coalesce(NEW.object_id = ANY (s.ids), false) INTO v_ok FROM (SELECT public.osp_object_scope() AS ids) s;
   END IF;
-  IF NOT v_ok THEN RAISE EXCEPTION 'Нет права менять реестр договоров' USING ERRCODE = '42501'; END IF;
+  IF NOT v_ok THEN RAISE EXCEPTION 'Нет права менять договоры этого объекта или реестр договоров' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END
 $$;
@@ -275,7 +290,10 @@ CREATE TRIGGER contracts_number_access
 --    база выдаёт следующий. Номер другого года — отказ: настоящий номер подписанного договора молча не подменяется. Страница,
 --    посчитавшая номер 31 декабря и сохранившая после полуночи, тоже получит отказ — ничего не записано и номер не потрачен.
 --  • number_source = 'assign' — «Присвоить»: выдать номер по схеме договору без номера или с номером другого объекта или вида; у кого
---    номер по схеме этого объекта и вида уже есть, остаётся при нём. В базе это значение не хранится.
+--    номер по схеме этого объекта и вида уже есть, остаётся при нём. Иначе присланный номер обязан быть тем же, что в базе (пусто и NULL —
+--    одно): форма, открытая до чужой правки, получает отказ, а не затирает вписанный номер. В базе значение 'assign' не хранится.
+--  • Новый договор вошедшего (не из заявки) без вида, без number_source и сразу «Завершено» — импорт прежней страницы: номер как прислан,
+--    пустой остаётся пустым, вида нет.
 --  • Договоры, внесённые до миграции, и импортированные: номер правят все, кто правит реестр.
 --  • Без вошедшего (миграции, служебные задания) и для номера из заявки (запись из триггера доски) — без проверки, кто вписал.
 --  • Полный номер не повторяется: проверяются новый номер, смена номера и восстановление из «Удалённых»; прежние повторы не мешают
@@ -306,6 +324,13 @@ BEGIN
     NEW.number_source := NULL;
     NEW.contract_kind := NULL;
     RETURN NEW;
+  END IF;
+  -- Импорт прежней страницы number_source не шлёт: завершённый договор без вида, записанный вошедшим не из заявки, — это он. Номер — как
+  -- прислан, пустой остаётся пустым.
+  IF TG_OP = 'INSERT' AND v_user AND pg_trigger_depth() = 1 AND v_ask IS NULL AND NEW.contract_kind IS NULL AND NEW.status = 'completed'
+     AND NEW.doc_check_request_id IS NULL THEN
+    v_ask := 'import';
+    NEW.number_source := 'import';
   END IF;
   IF TG_OP = 'INSERT' AND NEW.contract_kind IS NULL AND v_ask IS DISTINCT FROM 'import'
      AND NOT (NEW.doc_check_request_id IS NOT NULL AND (pg_trigger_depth() > 1 OR NOT v_user)) THEN
@@ -344,6 +369,9 @@ BEGIN
       ELSIF v_old_own THEN
         NEW.contract_number := OLD.contract_number;
         v_key := v_old_key;
+      ELSIF btrim(coalesce(NEW.contract_number, '')) <> btrim(coalesce(OLD.contract_number, '')) THEN
+        -- Форма открыта до того, как коллега сменил номер: выдача затёрла бы вписанное им.
+        RAISE EXCEPTION 'Номер договора уже изменили — откройте договор заново' USING ERRCODE = '23514';
       ELSIF v_code IS NULL THEN
         RAISE EXCEPTION 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор' USING ERRCODE = '23514';
       ELSIF v_user AND v_locked AND v_old_key IS NOT NULL AND v_old_key !~ v_scheme AND NOT public.is_admin() THEN
@@ -376,7 +404,7 @@ BEGIN
   IF v_key IS NOT NULL AND (TG_OP = 'INSERT' OR v_key IS DISTINCT FROM v_old_key OR (OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS NULL)) THEN
     IF v_key ~ v_scheme AND public.contract_code_key(regexp_replace(split_part(v_key, '|', 1), '/(ДР|ДА|ДУ)$', '')) IS NOT NULL THEN
       PERFORM public.contract_number_counter_raise(split_part(v_key, '|', 1), split_part(v_key, '|', 2)::integer,
-                                                   split_part(v_key, '|', 3)::integer);
+                                                   split_part(v_key, '|', 3)::integer, NEW.id);
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('contracts.number_key|' || v_key, 0));
     IF v_key ~ v_scheme OR NEW.deleted_at IS NULL THEN
@@ -818,14 +846,24 @@ BEGIN
       PERFORM public.doc_check_registry_note(NEW.id, 'registry_skipped', jsonb_build_object('reason', 'error', 'error', SQLERRM),
         'Вид договора реестра ID ' || k.display_id || ' не проставлен: ' || SQLERRM);
     END;
-  ELSIF NEW.doc_type IS DISTINCT FROM OLD.doc_type AND k.record_type = 'dp' AND k.contract_kind IS DISTINCT FROM v_kind
-        AND v_kind IS DISTINCT FROM public.contract_kind_of_request(OLD.doc_type) AND k.contract_kind IS NOT NULL AND v_kind IS NOT NULL THEN
+  ELSIF NEW.doc_type IS DISTINCT FROM OLD.doc_type AND k.record_type = 'dp' AND k.contract_kind IS NOT NULL
+        AND ((v_kind IS DISTINCT FROM k.contract_kind AND v_kind IS DISTINCT FROM public.contract_kind_of_request(OLD.doc_type)
+              AND v_kind IS NOT NULL)
+             -- Тип своего вида не называет, но прежний с ним не сходится: «Проверка договора» — не реализация,
+             -- «Заключение: прочий договор» — не подряд и не реализация.
+             OR (NEW.doc_type = 'check_contract' AND k.contract_kind = 'sale')
+             OR (NEW.doc_type = 'conclude_other' AND k.contract_kind IN ('podryad', 'sale'))) THEN
     -- Вид и номер не меняются; расхождение видно в «Истории» договора.
-    INSERT INTO public.contract_audit_log (contract_id, event_type, field_name, description, changed_by_role, changed_by_name)
-    VALUES (k.id, 'field_updated', 'contract_kind',
-            'Тип заявки ID ' || v_num || ' сменён на «' || v_title || '», вид договора прежний — «'
-              || CASE k.contract_kind WHEN 'podryad' THEN 'Подряд' WHEN 'sale' THEN 'Реализация' WHEN 'lease' THEN 'Аренда' ELSE 'Услуги' END
-              || '»: проверьте вид и при необходимости нажмите «Присвоить по новому виду»', v_role, v_name);
+    BEGIN
+      INSERT INTO public.contract_audit_log (contract_id, event_type, field_name, description, changed_by_role, changed_by_name)
+      VALUES (k.id, 'field_updated', 'contract_kind',
+              'Тип заявки ID ' || v_num || ' сменён на «' || v_title || '», вид договора прежний — «'
+                || CASE k.contract_kind WHEN 'podryad' THEN 'Подряд' WHEN 'sale' THEN 'Реализация' WHEN 'lease' THEN 'Аренда' ELSE 'Услуги' END
+                || '»: проверьте вид и при необходимости нажмите «Присвоить по новому виду»', v_role, v_name);
+    EXCEPTION WHEN OTHERS THEN
+      PERFORM public.doc_check_registry_note(NEW.id, 'registry_skipped', jsonb_build_object('reason', 'error', 'error', SQLERRM),
+        'Пометка о смене типа в «Историю» договора ID ' || k.display_id || ' не записана: ' || SQLERRM);
+    END;
   END IF;
 
   -- Заявка ушла из «Новых»: «Новая заявка» → «В работе», «Принят в работу» — сегодня, если не стоит. «Отмена заявки» и «Нет визы ИВ» —
@@ -879,7 +917,7 @@ REVOKE ALL ON FUNCTION public.contract_kind_of_request(text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.contract_number_note(text, uuid, text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.contracts_number_assign() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.contracts_number_access() FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.contract_number_counter_raise(text, integer, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.contract_number_counter_raise(text, integer, integer, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.contracts_number_counter() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.dp_conclusion_contract_create(uuid, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.doc_check_registry_doc_create(uuid, text) FROM PUBLIC;

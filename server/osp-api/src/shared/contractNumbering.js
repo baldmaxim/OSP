@@ -113,7 +113,8 @@ const INVISIBLE = /\u200b|\u200c|\u200d|\u2060|\ufeff/g
 const NO_NUMBER = /^(?:Б[./\\-]?Н\.?|БЕЗНОМЕРА)(?:ОТ[0-9]{1,4}(?:[./-][0-9]{1,2}[./-][0-9]{1,4}|[А-Я]+[0-9]{4})(?:Г\.?|ГОДА)?)?$/
 // Что не важно в номере: пробелы, «№», кавычки.
 const NOISE = /[\s№"«»']+/g
-// Подъём счётчика номером, вписанным не по очереди, — не дальше чем на столько (contract_number_counter_raise в базе).
+// Подъём счётчика номером, вписанным не по очереди, — не дальше чем на столько; дальше — только когда в серии есть другой номер не
+// дальше чем на столько от него (contract_number_counter_raise в базе).
 const COUNTER_STEP = 100
 
 // Ключ полного номера (= contract_number_full_key в базе): по нему номера сравниваются на повтор. Без пробелов, «№», кавычек и
@@ -179,8 +180,9 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
   const last = lastIssued(counters, counterKey(p.codeKey, p.kind), p.year)
   const pad = (n) => String(n).padStart(SEQ_DIGITS, '0')
   if (p.seq > last + COUNTER_STEP) {
-    warnings.push(`номер идёт далеко вперёд: следующий по счётчику — ${pad(last + 1)}. Счётчик ${p.year} года не сдвинется, `
-      + `а номер ${pad(p.seq)} при выдаче будет пропущен — проверьте, нет ли опечатки`)
+    warnings.push(`номер идёт далеко вперёд: следующий по счётчику — ${pad(last + 1)}. Счётчик ${p.year} года сдвинется к нему, `
+      + `только если в серии уже есть номер не дальше чем на ${COUNTER_STEP} от него; одиночный номер выдача пропустит, `
+      + 'когда дойдёт, — проверьте, нет ли опечатки')
   } else if (p.seq > last + 1) {
     const skipped = p.seq - last - 1
     warnings.push(`номер идёт не по порядку: следующий по счётчику — ${pad(last + 1)}; `
@@ -192,13 +194,6 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
   }
   return warnings
 }
-
-// Номер присваивает база (миграция 20270431): колонка number_source есть, если её вернула выборка select('*') хотя бы у одного
-// документа (как contractDivisionEnabled). Нет — форма и импорт работают, как до миграции.
-export const numberAutoEnabled = (docs) => (docs || []).some((d) => d && 'number_source' in d)
-
-// Вид договора есть в базе (миграция 20270431) — тем же способом: колонка contract_kind в выборке.
-export const contractKindEnabled = (docs) => (docs || []).some((d) => d && 'contract_kind' in d)
 
 // Номер, присвоенный базой, вписанный администратором или пришедший из заявки, меняет только администратор (проверяет база);
 // у договоров, внесённых раньше, и импортированных — все, кто правит реестр.

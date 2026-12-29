@@ -1,14 +1,22 @@
 -- Проверка после 20270431_contract_number_auto.sql. Каждая строка — «OK …» или «FAIL …».
 -- Только чтение. Выполняется на копии (rehearse.sh) и на проде в SQL Editor после миграции; до миграции отвечает FAIL, а не падает
 -- (только каталог; колонки договора — через to_jsonb). Поведение — tests/tender/contract-number-auto-db.test.mjs.
--- Три последние строки — числа для отчёта: договоры без номера и сколько номеров повторяется, документы «В работе» по отменённым заявкам
--- (их миграция не меняет) и счётчики, ушедшие далеко от числа договоров (опечатка в прежнем номере).
+-- Четыре последние строки — числа для отчёта: договоры без номера и сколько номеров повторяется, документы «В работе» по отменённым
+-- заявкам (их миграция не меняет), счётчики, ушедшие далеко от числа договоров (опечатка в прежнем номере), и серии, где есть номера
+-- больше счётчика (дальние: выдача их пропустит, когда дойдёт).
+--
+-- Как опустить счётчик, уже ушедший далеко (старая опечатка, две опечатки рядом): сверить перечень с владельцем, сами номера-опечатки
+-- по возможности исправить и служебной операцией поставить счётчику последний верный номер —
+--   update public.contract_number_counters set last_number = <номер>, updated_at = now()
+--     where code_key = '<КОД или КОД/ДР>' and year = <год>;
+-- Верных номеров в серии нет — строку удалить (меньше 1 значение не бывает). Занятые номера выдача пропустит сама. Два неисправленных
+-- дальних номера рядом друг с другом снова поднимут счётчик при повторном прогоне миграции, правке их номера или восстановлении.
 with
 fns as (
   select p.oid, p.proname, p.prosecdef, p.provolatile, p.prosrc from pg_proc p
   where p.oid in (to_regprocedure('public.contract_number_issue(uuid, text)'), to_regprocedure('public.contracts_number_assign()'),
                   to_regprocedure('public.contracts_number_access()'), to_regprocedure('public.contracts_number_counter()'),
-                  to_regprocedure('public.contract_number_counter_raise(text, integer, integer)'),
+                  to_regprocedure('public.contract_number_counter_raise(text, integer, integer, uuid)'),
                   to_regprocedure('public.dp_conclusion_contract_create(uuid, text)'),
                   to_regprocedure('public.doc_check_registry_doc_create(uuid, text)'),
                   to_regprocedure('public.doc_check_dp_conclusion_contract()'),
@@ -78,4 +86,17 @@ select 'OK счётчиков, ушедших дальше числа догов
 from (select c.code_key, c.year, c.last_number, (select count(*) from dp
                                                  where starts_with(dp.key_text, c.code_key || '|' || c.year || '|')) as docs
       from public.contract_number_counters c) far
-where far.last_number > far.docs + 100;
+where far.last_number > far.docs + 100
+union all
+select 'OK серий, где есть номера больше счётчика: ' || count(*)
+  || coalesce(' (' || string_agg(ahead.code_key || ' за ' || ahead.year || ' год — счётчик ' || ahead.last_number
+                                  || ', наибольший номер ' || ahead.top, '; ' order by ahead.code_key, ahead.year) || ')', '')
+from (select s.code_key, s.year, coalesce(c.last_number, 0) as last_number, s.top
+      from (select split_part(dp.number_key, '|', 1) as code_key, split_part(dp.number_key, '|', 2)::int as year,
+                   max(split_part(dp.number_key, '|', 3)::int) as top
+            from dp
+            where dp.number_key ~ '^[^|]+[|]20[0-9]{2}[|][1-9][0-9]{0,5}$'
+              and public.contract_code_key(regexp_replace(split_part(dp.number_key, '|', 1), '/(ДР|ДА|ДУ)$', '')) is not null
+            group by 1, 2) s
+      left join public.contract_number_counters c on c.code_key = s.code_key and c.year = s.year
+      where s.top > coalesce(c.last_number, 0)) ahead;

@@ -8,9 +8,9 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
 import {
-  CONTRACT_KINDS, DEFAULT_KIND, codeKey, codeProblem, cleanCode, contractKindEnabled, counterKey, formatContractNumber, fullNumberKey,
+  CONTRACT_KINDS, DEFAULT_KIND, codeKey, codeProblem, cleanCode, counterKey, formatContractNumber, fullNumberKey,
   isNumberLocked, isNumberRepeat, isSchemeNumberTaken, kindLabel, kindMark, lastIssued, manualNumberWarnings, moscowYear, nextContractNumber,
-  numberAutoEnabled, numberKey, parseContractNumber, parseSchemeNumber,
+  numberKey, parseContractNumber, parseSchemeNumber,
 } from '../../src/utils/contractNumbering.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -151,9 +151,9 @@ describe('Нумерация договоров: виды договора', () 
     assert.match(check('АЛИЯ-ДП-26-005').join(), /вид в номере \(ДП — подряд\) не совпадает с видом договора — реализация/)
     assert.match(check('АЛИЯ-ДР-26-002').join(), /уже выдавался: по счётчику 2026 года выдано 001–002/)
     assert.match(check('АЛИЯ-ДА-26-003', { kind: 'lease' }).join(), /следующий по счётчику — 001/)
-    // Дальше чем на 100 от счётчика: база его не двигает.
+    // Дальше чем на 100 от счётчика: база двигает его, только когда в серии есть номер рядом.
     assert.match(check('АЛИЯ-ДР-26-102').join(), /счётчик 2026 года продолжится с 103/)
-    assert.match(check('АЛИЯ-ДР-26-103').join(), /Счётчик 2026 года не сдвинется, а номер 103 при выдаче будет пропущен/)
+    assert.match(check('АЛИЯ-ДР-26-103').join(), /Счётчик 2026 года сдвинется к нему, только если в серии уже есть номер не дальше чем на 100 от него; одиночный номер выдача пропустит/)
     // Вид не указан — про вид не спрашиваем.
     assert.deepEqual(check('АЛИЯ-ДР-26-003', { kind: '' }), [])
     // Свой прежний номер не переспрашиваем; другой номер не по подряду своим не считается.
@@ -162,12 +162,6 @@ describe('Нумерация договоров: виды договора', () 
     assert.equal(check('АЛИЯ-ДР-26-002', { ownNumber: 'АЛИЯ-ДА-26-002' }).length, 1)
     // Видов в базе нет (kind не передан): ДР — свой номер человека.
     assert.deepEqual(manualNumberWarnings({ number: 'АЛИЯ-ДР-26-009', object: ALIA, counters }), [])
-  })
-
-  it('вид есть в базе — по колонке в выборке', () => {
-    assert.equal(contractKindEnabled([{ id: 1 }, { id: 2, contract_kind: null }]), true)
-    assert.equal(contractKindEnabled([{ id: 1, number_source: null }]), false)
-    assert.equal(contractKindEnabled(null), false)
   })
 })
 
@@ -213,10 +207,7 @@ describe('Нумерация договоров: полный номер без 
     assert.equal(fullNumberKey('X|2026|0'), 'Х¦2026¦0')
   })
 
-  it('номер присваивает база — по колонке в выборке; закрыт у присвоенных, вписанных администратором и пришедших из заявки', () => {
-    assert.equal(numberAutoEnabled([{ id: 1 }, { id: 2, number_source: null }]), true)
-    assert.equal(numberAutoEnabled([{ id: 1 }]), false)
-    assert.equal(numberAutoEnabled(null), false)
+  it('номер закрыт у присвоенных базой, вписанных администратором и пришедших из заявки', () => {
     for (const s of ['scheme', 'manual', 'request']) assert.equal(isNumberLocked({ number_source: s }), true, s)
     for (const s of ['import', null, undefined]) assert.equal(isNumberLocked({ number_source: s }), false, String(s))
     assert.equal(isNumberLocked(null), false)

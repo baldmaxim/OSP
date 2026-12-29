@@ -1,7 +1,9 @@
 -- АВАРИЙНЫЙ ОТКАТ 20270431_contract_number_auto: номер снова подставляет страница, договоры из заявок — как в 20270430 (без номера по
 -- схеме и без вида), свой номер вписывает любой, кто правит реестр, номера не по схеме снова могут повторяться; отмена заявки снова
 -- переводит её договор в «В работе».
--- Номера договоров НЕ меняются: присвоенные базой остаются, счётчики — тоже, в том числе «КОД/ДР», «КОД/ДА», «КОД/ДУ».
+-- Номера договоров НЕ меняются: присвоенные базой остаются. Счётчики не уменьшаются, в том числе «КОД/ДР», «КОД/ДА», «КОД/ДУ»; счётчик
+-- подряда, сразу за которым идут занятые номера, поднимается до конца этой полосы (прежняя страница занятые не пропускает), дальние
+-- полосы называются в NOTICE — прочитайте вывод.
 -- ВНИМАНИЕ: теряются вид договора (contracts.contract_kind) и признак «откуда номер» (contracts.number_source). Перед откатом снимите их
 -- выгрузкой:
 --   select id, display_id, contract_number, contract_kind, number_source from public.contracts
@@ -13,6 +15,8 @@
 --   DELETE FROM osp_meta.schema_migrations WHERE name = '20270431_contract_number_auto';
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+-- На базе Яндекса правила по строкам действуют и на владельца: счётчикам ниже нужна отметка служебной операции.
+SET LOCAL application_name = 'osp:internal';
 
 DO $$
 BEGIN
@@ -448,7 +452,47 @@ BEGIN
   RETURN NULL;
 END
 $$;
-DROP FUNCTION IF EXISTS public.contract_number_counter_raise(text, integer, integer);
+-- Счётчики подряда. Прежняя страница берёт «счётчик + 1» и занятые номера не пропускает, а после 20270431 занятая полоса может начинаться
+-- сразу за счётчиком (счётчик опускали служебной операцией): поднять его до конца этой полосы. Дальние полосы — в NOTICE.
+DO $$
+DECLARE
+  r record;
+BEGIN
+  -- Функции ключа уже нет — откат выполнен раньше, вместе с подъёмом счётчиков.
+  IF to_regprocedure('public.contract_number_full_key(text)') IS NULL THEN RETURN; END IF;
+  CREATE TEMP TABLE rollback_20270431_blocks ON COMMIT DROP AS
+  SELECT n.code_key, n.year, min(n.number) AS first, max(n.number) AS last
+  FROM (SELECT t.code_key, t.year, t.number, t.number - dense_rank() OVER (PARTITION BY t.code_key, t.year ORDER BY t.number) AS island
+        FROM (SELECT split_part(k.key, '|', 1) AS code_key, split_part(k.key, '|', 2)::integer AS year,
+                     split_part(k.key, '|', 3)::integer AS number
+              FROM (SELECT public.contract_number_full_key(c.contract_number) AS key FROM public.contracts c WHERE c.record_type = 'dp') k
+              WHERE k.key ~ '^[^|/]+[|]20[0-9]{2}[|][1-9][0-9]{0,5}$'
+                AND public.contract_code_key(split_part(k.key, '|', 1)) IS NOT NULL) t) n
+  GROUP BY n.code_key, n.year, n.island;
+
+  INSERT INTO public.contract_number_counters AS c (code_key, year, last_number)
+  SELECT b.code_key, b.year, b.last
+  FROM rollback_20270431_blocks b
+  LEFT JOIN public.contract_number_counters o ON o.code_key = b.code_key AND o.year = b.year
+  WHERE b.first <= coalesce(o.last_number, 0) + 1 AND b.last > coalesce(o.last_number, 0)
+  ON CONFLICT (code_key, year) DO UPDATE SET last_number = EXCLUDED.last_number, updated_at = now();
+
+  FOR r IN
+    SELECT b.code_key, b.year, coalesce(c.last_number, 0) AS last_number,
+           string_agg(CASE WHEN b.first = b.last THEN b.first::text ELSE b.first || '–' || b.last END, ', ' ORDER BY b.first) AS ranges
+    FROM rollback_20270431_blocks b
+    LEFT JOIN public.contract_number_counters c ON c.code_key = b.code_key AND c.year = b.year
+    WHERE b.first > coalesce(c.last_number, 0)
+    GROUP BY b.code_key, b.year, c.last_number
+    ORDER BY b.code_key, b.year
+  LOOP
+    RAISE NOTICE 'Серия %-ДП за % год: счётчик %, дальше заняты номера %. Дойдя до них, прежняя страница не сохранит договор: поднять счётчик до конца полосы',
+      r.code_key, r.year, r.last_number, r.ranges;
+  END LOOP;
+END
+$$;
+
+DROP FUNCTION IF EXISTS public.contract_number_counter_raise(text, integer, integer, uuid);
 DROP FUNCTION IF EXISTS public.contract_number_issue(uuid, text);
 DROP FUNCTION IF EXISTS public.contract_number_note(text, uuid, text, text);
 DROP FUNCTION IF EXISTS public.contract_number_year(timestamptz);

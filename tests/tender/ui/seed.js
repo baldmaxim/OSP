@@ -1579,7 +1579,8 @@ if (NUMBERING === 'legacy') {
     }
     if (!old) {
       if (row.number_source !== 'import') {
-        if (!key || (!admin && own(number))) return issue()
+        // Как в базе: у не администратора номер по схеме — просьба присвоить, только если его год — текущий по Москве.
+        if (!key || (!admin && own(number) && parseSchemeNumber(number).year === year)) return issue()
         if (!admin) return refuse('42501', 'Свой номер договора вписывает администратор. Оставьте номер пустым — он присвоится по схеме объекта')
         row.number_source = 'manual'
       }

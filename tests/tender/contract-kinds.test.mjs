@@ -156,6 +156,22 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
     })
   }
 
+  // Правило базы о годе (contracts_number_assign) стенд повторяет: страница такой записи не шлёт (номер у юриста — только для чтения).
+  it('стенд как база: номер по схеме другого года у юриста — отказ, а не подмена номером этого года', async () => {
+    const { page, errors, close } = await open(LAWYER)
+    try {
+      const write = (number) => page.evaluate((contract_number) => {
+        const q = { table: 'contracts', op: 'insert', filters: [], payload: [{ record_type: 'dp', object_id: 'obj-1', contract_kind: 'podryad', contract_number }] }
+        const res = window.__fakeHold(q)
+        return { code: res?.error?.code ?? null, number: q.payload[0].contract_number }
+      }, number)
+      const past = `СЕВ-ДП-${String(Number(YY) - 1).padStart(2, '0')}-014`
+      assert.deepEqual(await write(past), { code: '42501', number: past })
+      assert.deepEqual(await write(NO(14)), { code: null, number: NO(5) })
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
   it('администратор вписал номер другого вида — подпись и подтверждение', async () => {
     const { page, errors, dialogs, close } = await open(AUTO)
     try {
