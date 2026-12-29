@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import TenderPopover from '../TenderPopover'
 import { showToast } from '../../CopyToast'
 import { IconLink, IconPencil } from '../../icons/ActionIcons'
@@ -56,6 +56,17 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     if (refocus) inputRef.current?.focus()
   }, [refocus])
 
+  // После удачной записи фокус — на кнопку, пришедшую на смену якорю (нет ссылки ↔ ✎). Ставится, когда React уже закрыл окошко и заменил
+  // кнопку: раньше якорем была бы прежняя кнопка, и фокус пропадал вместе с ней. Если человек за время записи увёл фокус на другой
+  // элемент, не перехватываем.
+  const returnFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (open || !returnFocus.current) return
+    returnFocus.current = false
+    const active = document.activeElement
+    if (!active || active === document.body) anchorRef.current?.focus()
+  }, [open])
+
   const close = () => onOpenChange(false)
   // Пока запись идёт, окошко не закрывается (false — отказ: TenderPopover не переносит фокус на кнопку).
   const onPopClose = () => (savingRef.current ? false : close())
@@ -81,9 +92,8 @@ export default function KpSummaryLinkControl({ link, canEdit, open, onOpenChange
     setSaving(false)
     if (result?.ok) {
       if (parsed.value) showToast('Ссылка на сводную КП сохранена') // удалили ссылку — «сохранена» не говорим
+      returnFocus.current = true
       close()
-      // Кнопка-якорь после записи меняется (нет ссылки ↔ ссылка с ✎): фокус — на ту, что появилась.
-      requestAnimationFrame(() => anchorRef.current?.focus())
     } else {
       setError(result?.message || 'Не удалось сохранить ссылку')
       setRefocus((n) => n + 1)
