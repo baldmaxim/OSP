@@ -280,6 +280,38 @@ describe('Раздел «Договоры»: доступ и чтение', { sk
     }
   })
 
+  it('сменили организацию просмотра — поиск, сортировка и свёрнутые объекты реестра прежней не остаются', async () => {
+    const { page, errors, close } = await open(`&preview=1${route('/contractor?tab=contracts')}`)
+    try {
+      const search = page.getByRole('searchbox', { name: /Поиск по номеру договора/ })
+      const sorted = page.locator('.ccn-grid thead th[aria-sort="descending"]')
+      const fold = page.locator('.ccn-grid tbody tr.ccn-object[data-object="co-1"]').getByRole('button')
+      const mono = page.locator('.ccn-grid tbody tr[data-contract="c-mono"]')
+      await mono.waitFor({ timeout: 120000 })
+      await fold.click()
+      const price = page.getByRole('button', { name: /Цена по ПДЦ/ })
+      await price.click()
+      await price.click()
+      await search.fill('ДП-10')
+      assert.equal(await sorted.count(), 1)
+      // Раздел остаётся открытым: переход по тому же пункту меню под другой организацией и обратно.
+      const change = async (id) => {
+        await page.evaluate((cp) => { window.__testRole.contractorInfo = { id: cp, name: cp } }, id)
+        await menu(page).getByRole('link', { name: 'Договоры' }).click()
+      }
+      await change('cp-beta')
+      await mono.waitFor({ state: 'detached' })
+      await change('cp-alpha')
+      await mono.waitFor()
+      assert.equal(await search.inputValue(), '')
+      assert.equal(await sorted.count(), 0)
+      assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   // ── Чтение с памятью ──────────────────────────────────────────────────────
   // Стенд без экранов: два читателя одного и того же (readers[0] и [1]); cp — организация, пустая — вне просмотра.
   async function probe(cp = 'cp-alpha', options = {}) {

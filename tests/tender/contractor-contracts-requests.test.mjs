@@ -165,6 +165,23 @@ describe('Раздел «Договоры»: материалы и заявки'
 
   // ── Материалы ─────────────────────────────────────────────────────────────
 
+  it('материалы по позициям: у каждого раздела своя сумма', async () => {
+    const parts = (id, number, name) => [{ kind: 'section', id, number, name, parent: null }]
+    const item = (id, number, volume, section) => ({ kind: 'work', id, number, name: `Работа ${number}`, unit: 'кг', volume, matPrice: 100, workPrice: 10,
+      parent: section, material: `Смесь ${number}` })
+    const extra = { ...MATERIALS, psdc: { ...MATERIALS.psdc, 'p-mat': { vat: '22', included: true, rows: [
+      ...parts('two-a', '1', 'Подвал'), item('two-1', '1.1', '10', 'two-a'), item('two-2', '1.2', '5', 'two-a'),
+      ...parts('two-b', '2', 'Крыша'), item('two-3', '2.1', '3', 'two-b'),
+    ] } } }
+    const { page, done } = await open('&contract=c-mat&view=materials', { extra })
+    await table(page).waitFor({ timeout: WAIT })
+    const section = (name) => page.locator('.vor-grid tbody tr.bid-kp-section', { hasText: name })
+    await has(section('Подвал'), '1 500,00')
+    await has(section('Крыша'), '300,00')
+    await hasNot(section('Крыша'), '1 800,00')
+    await done()
+  })
+
   it('материалы по позициям: только материальные, цена единицы материала, «не в цене», «не указан», отборы, без итогового блока', async () => {
     const { page, done } = await open('&contract=c-mat&view=materials')
     await table(page).waitFor({ timeout: WAIT })

@@ -546,6 +546,15 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
 
   // ── Смета по объекту ──────────────────────────────────────────────────────
 
+  it('смета по объекту: после предъявленного акта «Остаток» в шапке — цена без предъявленного', async () => {
+    const { page, done } = await open('&object=co-1')
+    await table(page).waitFor({ timeout: WAIT })
+    await has(head(page), 'Остаток 7 379 519,76 ₽')
+    await present(page, 'c-mono', { 'd1-m-1': '10' })
+    for (const part of ['Цена по ПДЦ 7 379 519,76 ₽ без НДС', 'Предъявлено 79 508,20 ₽', 'Остаток 7 300 011,56 ₽']) await has(head(page), part)
+    await done()
+  })
+
   it('смета по объекту: итоги в разных режимах НДС, отбор и поиск, две вкладки, выгрузка', async () => {
     const { page, done } = await open('&object=co-1')
     const docs = page.locator('.vor-grid tbody tr.bid-kp-doc')
