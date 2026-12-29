@@ -2,7 +2,8 @@
 //   • доступ: настоящий подрядчик, учётка с регистрации на сайте (свой вход и просмотр от её имени) и сотрудник вне просмотра не
 //     видят пункта, не открывают раздел по ссылке, не делают его запросов и не грузят его код; администратор в просмотре — видит;
 //   • чтение с памятью (model/data.js, стенд ?page=contracts-data): состав договоров и ПДЦ, файлы, один запрос на всех, ПСДЦ не
-//     больше чем по три, ошибка и «Повторить», ответ прежней организации в новый просмотр не попадает.
+//     больше чем по три, ошибка и «Повторить», ответ прежней организации в новый просмотр не попадает;
+//   • черновики актов и заявок: стираются при конце просмотра (настоящий RoleContext) и при смене организации (страница кабинета).
 // Правила без браузера — tests/admin/role-preview.test.mjs и tests/contracts/contractor-contracts-store.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -201,6 +202,79 @@ describe('Раздел «Договоры»: доступ и чтение', { sk
       await page.waitForLoadState('networkidle')
       assert.equal(await heading(page).count(), 0)
       assert.deepEqual(await sectionRequests(page), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // ── Конец просмотра и смена организации ──────────────────────────────────
+
+  const source = (file) => `/@fs${REPO.replace(/\\/g, '/').replace(/^(?!\/)/, '/')}/src/${file}`
+  const SANDBOX = source('services/cabinetPreview.js')
+  // Черновик просмотра, как его видит приложение: организация и число актов и заявок по договорам; null — черновика нет.
+  const sandbox = (page) => page.evaluate(async (url) => {
+    const box = (await import(url)).cabinetSandbox()
+    return box && { cp: box.cp, drafts: Object.fromEntries(Object.entries(box.contracts).map(([id, d]) => [id, [d.acts.length, d.requests.length]])) }
+  }, SANDBOX)
+
+  it('просмотр кончился или сменил роль — настоящий RoleContext стирает черновики актов и заявок', async () => {
+    const { page, errors, close } = await open('&page=role-context')
+    try {
+      await page.waitForFunction(() => window.__roleContext?.canPreviewRoles, null, { timeout: 120000 })
+      const preview = async (role, options) => {
+        await page.evaluate(([key, value]) => window.__roleContext.startRolePreview(key, value), [role, options])
+        await page.waitForFunction((key) => window.__roleContext.previewRole === key, role)
+      }
+      // То, что делают страница кабинета и раздел: включают черновик организации из контекста и заводят акт и заявку.
+      const draft = () => page.evaluate(async ([sandboxUrl, storeUrl]) => {
+        const { setCabinetPreview, cabinetSandbox } = await import(sandboxUrl)
+        const store = await import(storeUrl)
+        setCabinetPreview(window.__roleContext.contractorInfo.id)
+        cabinetSandbox().contractsData.set(store.CONTRACTS_KEY, { status: 'ready', value: [{ id: 'c-mono' }] })
+        store.createAct('c-mono')
+        store.createRequest('c-mono')
+      }, [SANDBOX, source('pages/contractor-contracts/model/store.js')])
+      // Условие ожидания — без async: обещание само по себе «истинно», и ожидание не ждало бы ничего.
+      await page.evaluate(async (url) => { window.__cabinetPreview = await import(url) }, SANDBOX)
+      const erased = () => page.waitForFunction(() => window.__cabinetPreview.cabinetSandbox() === null, null, { timeout: 10000 })
+      const alpha = { counterparty: { id: 'cp-alpha', name: 'ООО Альфа' } }
+
+      for (const end of [() => page.evaluate(() => window.__roleContext.stopRolePreview()), () => preview('engineer', {})]) {
+        await preview('contractor', alpha)
+        await draft()
+        assert.deepEqual(await sandbox(page), { cp: 'cp-alpha', drafts: { 'c-mono': [1, 1] } })
+        await end()
+        await erased()
+      }
+      // Организацию другого просмотра контекст отдаёт странице — дальше черновик меняет она (следующий тест).
+      await preview('contractor', { counterparty: { id: 'cp-beta', name: 'ООО Бета' } })
+      assert.equal(await page.evaluate(() => window.__roleContext.contractorInfo.id), 'cp-beta')
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('сменили организацию просмотра — страница кабинета стирает черновики актов и заявок прежней', async () => {
+    const { page, errors, close } = await open(`&preview=1${route('/contractor?tab=contracts&contract=c-mono&view=requests')}`)
+    try {
+      await page.getByRole('button', { name: 'Новая заявка' }).click({ timeout: 120000 })
+      await page.locator('#tsc-tab-acts').click()
+      await page.getByRole('button', { name: 'Новый акт' }).click()
+      await page.locator('.ccn-dochead h2').waitFor()
+      assert.deepEqual(await sandbox(page), { cp: 'cp-alpha', drafts: { 'c-mono': [1, 1] } })
+      // Другая организация: переход по меню перерисовывает страницу.
+      const change = async (id, link) => {
+        await page.evaluate((cp) => { window.__testRole.contractorInfo = { id: cp, name: cp } }, id)
+        await menu(page).getByRole('link', { name: link }).click()
+      }
+      await change('cp-beta', 'Тендеры')
+      await tenders(page).waitFor()
+      assert.deepEqual(await sandbox(page), { cp: 'cp-beta', drafts: {} })
+      await change('cp-alpha', 'Договоры')
+      await heading(page).waitFor()
+      assert.deepEqual(await sandbox(page), { cp: 'cp-alpha', drafts: {} }, 'вернулись — черновики не восстановились')
+      assert.deepEqual(errors, [])
     } finally {
       await close()
     }
