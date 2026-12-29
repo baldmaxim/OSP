@@ -1174,8 +1174,12 @@ describe('Кабинет подрядчика: расценка на сайте'
       if (window.__cardRpc) window.__fakeRpc.contractor_org_card = window.__cardRpc
     })
     await companyNote(page).getByRole('button', { name: 'Повторить' }).click()
-    await page.waitForFunction(() => window.__bidCalls.some((c) => c.fn === 'bid_form_save'), null, { timeout: 30000 })
-    assert.deepEqual((await calls(page, 'bid_form_save')).map((c) => c.answers), [{ 'f-sro': 'да, 500 000 ₽', 'f-site': 'alpha.ru' }])
+    // Карточка и ответы приходят порознь: сведения могут записаться одной записью или двумя.
+    await page.waitForFunction(() => {
+      const saved = Object.assign({}, ...window.__bidCalls.filter((c) => c.fn === 'bid_form_save').map((c) => c.answers))
+      return 'f-sro' in saved && 'f-site' in saved
+    }, null, { timeout: 30000 })
+    assert.deepEqual(Object.assign({}, ...(await calls(page, 'bid_form_save')).map((c) => c.answers)), { 'f-sro': 'да, 500 000 ₽', 'f-site': 'alpha.ru' })
     await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
     await page.waitForFunction(() => window.__fakeKp['t-open'].reset_at === null, null, { timeout: 30000 })
     assert.equal((await calls(page, 'bid_kp_confirm')).length, 1)
@@ -1250,6 +1254,172 @@ describe('Кабинет подрядчика: расценка на сайте'
       await page.locator('.cab-org-linked', { hasText: 'название, ставка НДС' }).waitFor()
       assert.equal(await page.getByRole('button', { name: 'Повторить' }).count(), 0)
       assert.equal(await company.getByLabel('Наличие СРО').inputValue(), 'да, 500 000 ₽')
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Запись анкеты или ответа о компании: сервер не отвечает (fail), потом снова отвечает (heal).
+  const fail = (page, fn) => page.evaluate((name) => {
+    window.__real = { ...(window.__real || {}), [name]: window.__fakeRpc[name] }
+    window.__fakeRpc[name] = () => ({ data: null, error: { code: '57014', message: 'сервер не ответил' } })
+  }, fn)
+  const heal = (page, fn) => page.evaluate((name) => { window.__fakeRpc[name] = window.__real[name] }, fn)
+  // Карточка отвечает, только когда тест разрешит: пока ждёт — повтор идёт.
+  const holdCard = (page) => page.evaluate(() => {
+    window.__fakeRpc.contractor_org_card = () => new Promise((resolve) => { window.__releaseCard = () => resolve(window.__cardRpc()) })
+  })
+  const releaseCard = async (page) => {
+    await page.waitForFunction(() => window.__releaseCard, null, { timeout: 30000 })
+    await page.evaluate(() => window.__releaseCard())
+  }
+  // Кнопка повтора, пока читаем: на месте и не нажимается.
+  const assertReading = async (scope) => {
+    const busy = scope.getByRole('button', { name: 'Читаем…' })
+    await busy.waitFor({ timeout: 5000 })
+    assert.equal(await busy.isDisabled(), true)
+  }
+
+  it('«Моя компания»: «Повторить» не стирает незаписанный ответ о компании и его ошибку, экран сходится с записанным', async () => {
+    const { page, errors, close } = await open('&cardFail=1&formLinks=1&companyStale=1')
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      await goCompany(page)
+      const card = companySection(page, 'Компания')
+      const company = companySection(page, 'Для анкеты тендеров')
+      const sro = company.getByLabel('Наличие СРО')
+      const failure = company.getByText('Не сохранилось: сервер не ответил')
+      await sro.waitFor({ timeout: 30000 })
+      await fail(page, 'bid_company_save')
+      await sro.fill('да, 900 000 ₽')
+      await sro.blur()
+      await failure.waitFor()
+
+      await holdCard(page)
+      await card.getByRole('button', { name: 'Повторить' }).click()
+      await assertReading(card)
+      assert.equal(await page.getByText('Загрузка…').count(), 0)
+      assert.equal(await sro.inputValue(), 'да, 900 000 ₽')
+      assert.equal(await failure.count(), 1)
+
+      await releaseCard(page)
+      await page.locator('.cab-org-linked', { hasText: 'название, ставка НДС' }).waitFor()
+      assert.equal(await sro.inputValue(), 'да, 900 000 ₽')
+      assert.equal(await failure.count(), 1)
+
+      // Связь вернулась: уход из поля дописывает набранное — на экране то же, что в базе.
+      await heal(page, 'bid_company_save')
+      await sro.focus()
+      await sro.blur()
+      await company.locator('.cab-org-state.is-saved').waitFor()
+      const stored = await page.evaluate(() => window.__fakeDb.bid_company_answers.find((r) => r.counterparty_id === 'cp-alpha').answers['f-sro'].value)
+      assert.equal(stored, await sro.inputValue())
+      assert.equal(stored, 'да, 900 000 ₽')
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('«Моя компания»: «Повторить» не стирает незаписанный ответ по тендеру и его ошибку, экран сходится с записанным', async () => {
+    const { page, errors, close } = await openStale('&answersFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await confirmBlocked(page)
+      await step(page, 'anketa').getByRole('link').click()
+      const block = page.getByRole('region', { name: /Для тендера № 857/ })
+      const company = companySection(page, 'Для анкеты тендеров')
+      const visit = block.getByLabel('Информация о посещении объекта')
+      await visit.waitFor({ timeout: 30000 })
+      await fail(page, 'bid_form_save')
+      await visit.fill('были 30.12')
+      await visit.blur()
+      await block.getByText('сервер не ответил').waitFor()
+
+      await page.evaluate(() => {
+        delete window.__fakeErrors.bid_company_answers
+        const held = new Promise((resolve) => { window.__releaseAnswers = resolve })
+        window.__fakeHold = ({ table }) => (table === 'bid_company_answers' ? { wait: held } : undefined)
+      })
+      await company.getByRole('button', { name: 'Повторить' }).click()
+      await assertReading(company)
+      assert.equal(await visit.inputValue(), 'были 30.12')
+      await block.getByText('сервер не ответил').waitFor({ timeout: 5000 })
+
+      await page.evaluate(() => window.__releaseAnswers())
+      await company.getByLabel('Наличие СРО').waitFor({ timeout: 30000 })
+      assert.equal(await visit.inputValue(), 'были 30.12')
+      await block.getByText('сервер не ответил').waitFor({ timeout: 5000 })
+
+      // Связь вернулась: автоповтор дописывает то, что на экране.
+      await heal(page, 'bid_form_save')
+      await page.waitForFunction(() => window.__fakeDb.tender_bid_forms
+        .find((f) => f.tender_id === 't-open' && f.counterparty_id === 'cp-alpha').answers['f-visit']?.value === 'были 30.12', null, { timeout: 90000 })
+      assert.equal(await visit.inputValue(), (await storedForm(page))['f-visit'])
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Всем полям о компании значение даёт карточка — ответы «Моей компании» ничего бы не изменили.
+  it('не прочитались только ответы о компании, а все поля о компании — из карточки: КП подтверждается', async () => {
+    const { page, errors, close } = await open('&answersFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+      await page.evaluate(() => {
+        window.__fakeKp['t-open'].reset_at = '2026-10-29T00:00:00Z'
+        for (const f of window.__fakeDb.bid_form_fields) if (f.id === 'f-sro' || f.id === 'f-site') f.is_active = false
+        window.__fakeTouch('bid_form_fields')
+      })
+      await joinAndRead(page)
+      await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.waitForFunction(() => window.__fakeKp['t-open'].reset_at === null, null, { timeout: 30000 })
+      assert.equal(await companyNote(page).count(), 0)
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  // Сведения из «Моей компании» не записались в анкету тендера, потом записались: плашки об этом не остаётся.
+  const syncNote = (page) => page.locator('.bid-ws .bid-note', { hasText: 'не записались в анкету тендера' })
+  const openSyncFailed = async (query) => {
+    const view = await open(query)
+    await view.page.locator('table.tenders-registry').waitFor({ timeout: 120000 })
+    await view.page.evaluate(() => { window.__fakeKp['t-open'].reset_at = '2026-10-29T00:00:00Z' })
+    await fail(view.page, 'bid_form_save')
+    await joinAndRead(view.page)
+    await syncNote(view.page).waitFor({ timeout: 30000 })
+    await heal(view.page, 'bid_form_save')
+    return view
+  }
+
+  it('запись сведений в анкету не прошла, а подтверждение КП её дописало: плашка уходит', async () => {
+    const { page, errors, close } = await openSyncFailed('&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await kpDialog(page).getByRole('button', { name: 'Подтвердить' }).click()
+      await page.waitForFunction(() => window.__fakeKp['t-open'].reset_at === null, null, { timeout: 30000 })
+      assert.equal((await storedForm(page))['f-sro'], 'да, 500 000 ₽')
+      assert.equal(await syncNote(page).count(), 0)
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
+  it('запись сведений в анкету не прошла, а после «Повторить» прошла: плашка уходит; пока читаем, кнопка не нажимается', async () => {
+    const { page, errors, close } = await openSyncFailed('&cardFail=1&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await confirmBlocked(page)
+      await holdCard(page)
+      await companyNote(page).getByRole('button', { name: 'Повторить' }).click()
+      await assertReading(companyNote(page))
+      assert.equal(await confirmButton(page).isDisabled(), true)
+      await releaseCard(page)
+      await syncNote(page).waitFor({ state: 'detached', timeout: 30000 })
+      assert.equal((await storedForm(page))['f-sro'], 'да, 500 000 ₽')
+      assert.equal(await companyNote(page).count(), 0)
       assert.deepEqual(companyErrors(errors), [])
     } finally {
       await close()

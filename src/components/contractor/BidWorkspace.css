@@ -28,6 +28,7 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.bid-note .bid-link:disabled { color: var(--text-tertiary); text-decoration: none; cursor: default; }
 
 /* Одна строка: вид расценки · поиск · «Без цены» · сохранение · действия. Адаптив — по ширине самой строки (.bid-pricing). */
 .bid-pricing { container-type: inline-size; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }

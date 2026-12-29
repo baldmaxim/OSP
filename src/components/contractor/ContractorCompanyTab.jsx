@@ -25,7 +25,8 @@ import './ContractorCompanyTab.css'
 //
 // Карточка не прочиталась — плашка с повтором на месте раздела «Компания»; остальное (анкета тендера, ответы о компании, пароль) от неё не
 // зависит: анкета заполняется только здесь. Не прочитались ответы о компании (answersFailed) — на месте «Для анкеты тендеров» такая же
-// плашка без полей: что в них сохранено, неизвестно; в блоке тендера остаются только его собственные поля.
+// плашка без полей: что в них сохранено, неизвестно; в блоке тендера остаются только его собственные поля. Пока идёт повтор
+// (retrying), плашка и поля остаются на месте — вместе с набранным и его ошибкой записи; «Загрузка…» — только первое чтение.
 //
 // preview — просмотр от имени подрядчика: сведения прочитаны из таблиц (сведения учётки — учётки организации), ответы анкеты идут в
 // черновик просмотра (services/contractorBids.js), а не в базу; смена пароля сменила бы пароль администратора — вместо формы пояснение.
@@ -44,8 +45,8 @@ const ACCOUNT = [
   ['contact_email', 'Почта для входа'],
 ]
 
-function RetryButton({ onClick }) {
-  return <button type="button" className="cab-btn-small" onClick={onClick}>Повторить</button>
+function RetryButton({ onClick, busy }) {
+  return <button type="button" className="cab-btn-small" onClick={onClick} disabled={busy}>{busy ? 'Читаем…' : 'Повторить'}</button>
 }
 
 function Row({ label, value }) {
@@ -185,7 +186,7 @@ function TenderAnswers({ tenderId, canEdit, fields, card, previewCounterpartyId 
 }
 
 export default function ContractorCompanyTab({
-  card, error, preview = false, companyAnswers, onCompanyAnswers, answersFailed = false, onRetry, fromTender = null,
+  card, error, preview = false, companyAnswers, onCompanyAnswers, answersFailed = false, onRetry, retrying = false, fromTender = null,
   previewCounterpartyId = null,
 }) {
   const { contractorInfo } = useRole()
@@ -232,7 +233,7 @@ export default function ContractorCompanyTab({
       )}
       <section className="cab-section">
         <h3>Компания</h3>
-        {error ? <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились: {error} <RetryButton onClick={onRetry} /></div> : (
+        {error ? <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились: {error} <RetryButton onClick={onRetry} busy={retrying} /></div> : (
         <dl className="cab-org-list">
           {shown.counterparty_number != null && <Row label="Номер на сайте" value={shown.counterparty_number} />}
           <Rows card={shown} rows={ROWS} />
@@ -247,7 +248,7 @@ export default function ContractorCompanyTab({
         <section className="cab-section">
           <h3>Для анкеты тендеров</h3>
           {answersFailed ? (
-            <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились. <RetryButton onClick={onRetry} /></div>
+            <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились. <RetryButton onClick={onRetry} busy={retrying} /></div>
           ) : (
             <>
               <p className="cab-hint">

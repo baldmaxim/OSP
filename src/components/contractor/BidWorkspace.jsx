@@ -10,7 +10,7 @@ import {
 import { vatFromAnswers, vatIncluded, vatLabel, vatSuffix } from '../../utils/bidForm'
 import { currentVorFiles } from '../../utils/bidFiles'
 import { mergeConditions } from '../../utils/bidNotes'
-import { effectiveAnswers, isCompanyField, sourceOf } from '../../utils/bidFormLinks'
+import { cardValue, effectiveAnswers, isCompanyField, sourceOf } from '../../utils/bidFormLinks'
 import { kpGaps, kpKeys, kpSkippedText, kpStaleNotes, kpView } from '../../utils/bidKpReady'
 import { CONTRACTOR_TABS, CONTRACTOR_TAB_PARAM, parseTabParam } from '../../utils/tenderScreenModel'
 import { ownDbEnabled } from '../../api/db'
@@ -365,10 +365,14 @@ export default function BidWorkspace({
     () => effectiveAnswers(cardFailed ? formFields?.filter((f) => !sourceOf(f)) : formFields, answers,
       companyReady ? card : null, companyReady ? orgAnswers : null),
     [formFields, answers, card, cardFailed, orgAnswers, companyReady])
-  // Подтверждать КП по непрочитанным сведениям нельзя. Нет в анкете полей карточки (о компании) — сбой карточки (ответов) расценке не помеха.
+  // Подтверждать КП по непрочитанным сведениям нельзя. Нет в анкете полей карточки — сбой карточки расценке не помеха; сбой ответов —
+  // тоже, если все поля о компании берут значение из карточки.
   const companyUnknown = canEdit
-    && !!((cardFailed && formFields?.some(sourceOf)) || (answersFailed && formFields?.some(isCompanyField)))
-  const retryCompany = (cardFailed ? companyCard : companyAnswers)?.retry
+    && !!((cardFailed && formFields?.some(sourceOf))
+      || (answersFailed && formFields?.some((f) => isCompanyField(f) && !cardValue(f, card))))
+  const failedRead = cardFailed ? companyCard : companyAnswers
+  const retryCompany = failedRead?.retry
+  const retryingCompany = !!failedRead?.retrying
   const shownAnswers = effective.answers
   const vat = useMemo(() => vatFromAnswers(formFields, shownAnswers), [formFields, shownAnswers])
   // Подписи цен: ставка из анкеты; пока анкета не загружена — без приставки; не указана — ссылка в «Мою компанию».
@@ -410,7 +414,7 @@ export default function BidWorkspace({
     if (syncedRef.current === sig) return
     syncedRef.current = sig
     saveForm(tenderId, effective.patch)
-      .then(() => { setAnswers((a) => ({ ...a, ...effective.patch })); reloadKpRef.current() })
+      .then(() => { setFormSyncError(''); setAnswers((a) => ({ ...a, ...effective.patch })); reloadKpRef.current() })
       .catch((e) => setFormSyncError(`Сведения из «Моей компании» не записались в анкету тендера: ${e.message || e}`))
   }, [canEdit, companyReady, formFields, effective.patch, tenderId])
 
@@ -989,6 +993,7 @@ export default function BidWorkspace({
       const patch = effective.patch
       if (Object.keys(patch).length) {
         await saveForm(tenderId, patch)
+        setFormSyncError('')
         setAnswers((a) => ({ ...a, ...patch }))
       }
       const state = await confirmKp(tenderId, {
@@ -1075,7 +1080,8 @@ export default function BidWorkspace({
       {formLoadError && <div className="bid-note is-warn">Анкета не загрузилась: {formLoadError}</div>}
       {companyUnknown && (
         <div className="bid-note is-warn" role="alert">
-          Сведения о компании не загрузились. <button type="button" className="bid-link" onClick={retryCompany}>Повторить</button>
+          Сведения о компании не загрузились.{' '}
+          <button type="button" className="bid-link" onClick={retryCompany} disabled={retryingCompany}>{retryingCompany ? 'Читаем…' : 'Повторить'}</button>
         </div>
       )}
       {kpState?.failed && (
