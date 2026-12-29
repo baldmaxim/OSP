@@ -237,10 +237,10 @@ export function Block({ id, title, count, children }) {
   return <CabinetBlock name={id} title={title} count={count} open={open} onToggle={toggle}>{children}</CabinetBlock>
 }
 
-// Приложенный к черновику файл (AttachedFile хранилища) → строка списка Files; скачивается тот же File. Под именем скана, после
-// которого изменили объёмы или период, — отметка.
-export function asFileRow(item, onRemove) {
-  const change = signedChange([item])
+// Приложенный к черновику файл (AttachedFile хранилища) → строка списка Files; скачивается тот же File. mark — отличие акта от
+// подписанного этим сканом (scanMarks): есть — под именем отметка.
+export function asFileRow(item, onRemove, mark) {
+  const change = mark ? signedChange([mark]) : ''
   return { id: item.id, file_name: item.name, file: item.file, onRemove, note: change ? <Chip label={change} cls="is-wait ccn-scan-mark" /> : null }
 }
 export const saveFileRow = (row) => saveAs(row.file, row.file_name)

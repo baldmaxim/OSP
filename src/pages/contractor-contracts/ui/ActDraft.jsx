@@ -7,7 +7,7 @@ import { FieldList } from '../../../shared/ui/field-list'
 import { IconAction } from '../../../shared/ui/icon-action'
 import { currencySymbol } from '../../../utils/estimateImport'
 import { pluralRu } from '../../../utils/tenderScreenModel'
-import { actTitle, checkAct, formName, periodsFor, signedChange } from '../model/contracts'
+import { actTitle, checkAct, formName, periodsFor, scanMarks, signedChange } from '../model/contracts'
 import { money, parseQty, periodLabel } from '../model/format'
 import {
   MAX_FILE_MB, addActFiles, deleteAct, formAct, presentAct, removeActFile, setActInput, setActPeriod, setActQty,
@@ -48,8 +48,8 @@ export default function ActDraft({ contract, derived, act, organization }) {
   if (check.bad.length) hint = 'Исправьте объёмы: в поле не число'
   if (check.over.length) hint = 'Исправьте объёмы больше ПДЦ'
   const scans = act.files.length
-  const stale = act.files.filter((item) => signedChange([item])) // сканы, после которых изменили объёмы или период
-  const change = signedChange(stale, true)
+  const marks = useMemo(() => scanMarks(act), [act]) // чем черновик отличается от подписанного каждым сканом
+  const change = signedChange(marks, true)
   const steps = withNow([
     {
       key: 'qty', title: 'Внести объёмы', done: !hint, warn: wrong > 0,
@@ -99,7 +99,7 @@ export default function ActDraft({ contract, derived, act, organization }) {
       { id: 'ks2', file_name: formName('КС-2', act), save: () => saveKs2(contract, derived, act, organization) },
       { id: 'ks3', file_name: formName('КС-3', act), save: () => saveKs3(contract, derived, act, organization) },
     ] : []),
-    ...act.files.map((item) => asFileRow(item, () => removeActFile(id, n, item.id))),
+    ...act.files.map((item, i) => asFileRow(item, () => removeActFile(id, n, item.id), marks[i])),
   ]
 
   return (
@@ -171,7 +171,10 @@ export default function ActDraft({ contract, derived, act, organization }) {
           ]} />
           {change && (
             <div className="ctp-note is-warn ccn-stale-note" role="note">
-              {stale.map((item) => <div key={item.id}>{item.name} — {signedChange([item])}.</div>)}
+              {act.files.map((item, i) => {
+                const text = signedChange([marks[i]])
+                return text && <div key={item.id}>{item.name} — {text}.</div>
+              })}
             </div>
           )}
           <p className="cab-muted">После предъявления изменить объёмы нельзя.</p>

@@ -2,13 +2,14 @@
 // пишутся. Формы — §4 и §5а плана. Денег хранилище не считает: снимок строк приходит в presentAct и sendRequest.
 // Нет черновика просмотра — действие ничего не делает; предъявленный акт и отправленная заявка не меняются.
 //
-// Файлы акта и заявки — AttachedFile { id, name, size, file: File }; одинаковые имена получают «(2)», «(3)»… У файла акта, после
-// приложения которого изменили объёмы или период, стоят volumesChanged и periodChanged: текст отметки — signedChange.
+// Файлы акта и заявки — AttachedFile { id, name, size, file: File }; одинаковые имена получают «(2)», «(3)»… Файл черновика акта помнит
+// подписанное — signed: { input, periodFrom } акта в момент приложения; у предъявленного акта вместо него итог сравнения —
+// changed: { volumes, period }. Отметки по ним считает scanMarks.
 // addActFiles и addRequestFiles → имена не принятых файлов (больше MAX_FILE_MB); остальные приложены. Отказ показывает экран.
 // Время: savedAt, presentedAt, sentAt — местное «ГГГГ-ММ-ДДTЧЧ:ММ» (дата — ruDate(x), время — x.slice(11)).
 import { cabinetSandbox } from '../../../services/cabinetPreview.js'
-import { periodsFor } from './contracts.js'
-import { clock, pad, parseQty, todayIso } from './format.js'
+import { periodsFor, scanMarks } from './contracts.js'
+import { clock, pad, todayIso } from './format.js'
 
 export const MAX_FILE_MB = 50
 // Ключ списка договоров в памяти просмотра (contractsData): его пишет data.js, а здесь по нему берётся договор нового акта.
@@ -63,7 +64,7 @@ function freeName(name, taken) {
   return next
 }
 
-function addFiles(contractId, kind, number, files) {
+function addFiles(contractId, kind, number, files, extra = () => null) {
   if (!cabinetSandbox()) return []
   const list = [...files]
   const fit = list.filter((file) => file.size <= MAX_FILE_MB * 1024 * 1024)
@@ -73,7 +74,7 @@ function addFiles(contractId, kind, number, files) {
       const added = fit.map((file) => {
         const name = freeName(file.name, taken)
         taken.add(name)
-        return { id: crypto.randomUUID(), name, size: file.size, file }
+        return { id: crypto.randomUUID(), name, size: file.size, file, ...extra(doc) }
       })
       return { files: [...doc.files, ...added] }
     })
@@ -109,43 +110,35 @@ export function createAct(contractId) {
   return number
 }
 
-// Подписанный скан после правки остаётся при акте и предъявить не мешает, но получает отметку (решение 29.12). Отметку снимает
-// только удаление файла; приложенный позже её не имеет.
-const restated = (files, changed, mark) => (changed ? files.map((item) => ({ ...item, [mark]: true })) : files)
-// Тот же объём, записанный иначе («5» и «5,0», пусто и «0»), — не изменение.
-const sameQty = (a, b) => Object.is(parseQty(a), parseQty(b))
-
-// Новые объёмы или период — прежние КС-2 и КС-3 больше не подходят (formed: false).
-export const setActPeriod = (contractId, number, period) => patch(contractId, 'acts', number, (act) => {
-  const bounds = monthBounds(period)
-  return { ...bounds, formed: false, files: restated(act.files, bounds.periodFrom !== act.periodFrom, 'periodChanged') }
-})
+// Новые объёмы или период — прежние КС-2 и КС-3 больше не подходят (formed: false). input акта при правке заменяется целиком и
+// на месте не меняется: приложенные файлы держат ссылку на подписанный.
+export const setActPeriod = (contractId, number, period) => patch(contractId, 'acts', number,
+  () => ({ ...monthBounds(period), formed: false }))
 
 // Объём, введённый руками: отметка «из файла» с этой строки снимается.
 export const setActQty = (contractId, number, rowId, text) => patch(contractId, 'acts', number, (act) => {
   const sources = { ...act.sources }
   delete sources[rowId]
-  const files = restated(act.files, !sameQty(act.input[rowId], text), 'volumesChanged')
-  return { input: { ...act.input, [rowId]: text }, sources, formed: false, files }
+  return { input: { ...act.input, [rowId]: text }, sources, formed: false }
 })
 
 // Объёмы целиком из загруженной КС-2.
-export const setActInput = (contractId, number, input) => patch(contractId, 'acts', number, (act) => {
-  const changed = Object.keys({ ...act.input, ...input }).some((rowId) => !sameQty(act.input[rowId], input[rowId]))
-  return {
-    input: { ...input }, sources: Object.fromEntries(Object.keys(input).map((rowId) => [rowId, 'xlsx'])), formed: false,
-    files: restated(act.files, changed, 'volumesChanged'),
-  }
-})
+export const setActInput = (contractId, number, input) => patch(contractId, 'acts', number,
+  () => ({ input: { ...input }, sources: Object.fromEntries(Object.keys(input).map((rowId) => [rowId, 'xlsx'])), formed: false }))
 
 export const formAct = (contractId, number) => patch(contractId, 'acts', number, () => ({ formed: true }))
-export const addActFiles = (contractId, number, files) => addFiles(contractId, 'acts', number, files)
+export const addActFiles = (contractId, number, files) => addFiles(contractId, 'acts', number, files,
+  (act) => ({ signed: { input: act.input, periodFrom: act.periodFrom } }))
 export const removeActFile = (contractId, number, fileId) => removeFile(contractId, 'acts', number, fileId)
 
 // lines — derived.actLines(act): дальше акт читается только из этого снимка.
-export const presentAct = (contractId, number, lines) => patch(contractId, 'acts', number, () => ({
-  state: 'presented', lines: lines.map((line) => ({ ...line })), input: undefined, sources: undefined, presentedAt: now(),
-}))
+export const presentAct = (contractId, number, lines) => patch(contractId, 'acts', number, (act) => {
+  const marks = scanMarks(act) // пока объёмы черновика на месте: дальше сравнивать не с чем
+  return {
+    state: 'presented', lines: lines.map((line) => ({ ...line })), input: undefined, sources: undefined, presentedAt: now(),
+    files: act.files.map((file, i) => ({ ...file, signed: undefined, changed: marks[i] })),
+  }
+})
 
 export const deleteAct = (contractId, number) => remove(contractId, 'acts', number)
 

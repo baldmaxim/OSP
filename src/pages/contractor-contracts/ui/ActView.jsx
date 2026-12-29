@@ -2,7 +2,7 @@
 import { useMemo } from 'react'
 import { IconFileDown } from '../../../components/icons/ActionIcons'
 import { ActionButton } from '../../../shared/ui/action-button'
-import { actTitle } from '../model/contracts'
+import { actTitle, scanMarks } from '../model/contracts'
 import { money, periodLabel, periodRange, ruDate } from '../model/format'
 import { saveKs2, saveKs3 } from '../model/xlsx'
 import { contractLink } from './links'
@@ -26,6 +26,7 @@ export default function ActView({ contract, derived, act, organization }) {
   const folds = useFolds(() => true)
   const [run, exportError] = useExport()
   const ks = useMemo(() => derived.ks3(act), [derived, act])
+  const marks = scanMarks(act)
   const rows = useMemo(() => {
     const ids = new Set(act.lines.map((line) => line.psdcRowId))
     return treeRows(derived.parts, { folds, keep: (r) => ids.has(r.id) })
@@ -64,7 +65,7 @@ export default function ActView({ contract, derived, act, organization }) {
         </div>
       </Block>
       <Block id="scans" title="Подписанные сканы" count={String(act.files.length)}>
-        <Files label="Подписанные сканы" files={act.files.map((item) => asFileRow(item))} onDownload={saveFileRow} />
+        <Files label="Подписанные сканы" files={act.files.map((item, i) => asFileRow(item, undefined, marks[i]))} onDownload={saveFileRow} />
       </Block>
     </div>
   )

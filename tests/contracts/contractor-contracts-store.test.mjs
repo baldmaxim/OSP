@@ -4,7 +4,7 @@ import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { cabinetSandbox, setCabinetPreview } from '../../src/services/cabinetPreview.js'
 import * as store from '../../src/pages/contractor-contracts/model/store.js'
-import { signedChange } from '../../src/pages/contractor-contracts/model/contracts.js'
+import { scanMarks, signedChange } from '../../src/pages/contractor-contracts/model/contracts.js'
 import { nextPeriod, shiftPeriod, todayIso } from '../../src/pages/contractor-contracts/model/format.js'
 
 const CURRENT = todayIso().slice(0, 7)
@@ -143,74 +143,111 @@ describe('акты КС в черновике просмотра', () => {
 
 describe('сканы акта после правки объёмов и периода', () => {
   // Имя → отметка файла, как она написана на экране.
-  const marks = () => act().files.map((f) => [f.name, signedChange([f])])
+  const marks = () => scanMarks(act()).map((mark, i) => [act().files[i].name, signedChange([mark])])
   const VOLUMES = 'объёмы изменены после подписания'
   const PERIOD = 'период изменён после подписания'
   const BOTH = 'объёмы и период изменены после подписания'
   const attach = (name) => store.addActFiles('c', 1, [file(name)])
+  const type = (rowId, ...texts) => texts.forEach((text) => store.setActQty('c', 1, rowId, text))
+  const same = () => assert.deepEqual(marks(), [['a.pdf', '']])
+  let signedPeriod
 
   beforeEach(() => {
     preview()
     store.createAct('c')
-    store.setActQty('c', 1, 'r1', '5')
+    type('r1', '10')
     attach('a.pdf')
+    signedPeriod = act().periodFrom.slice(0, 7)
   })
 
-  it('ручной объём: отметку получает приложенный раньше, приложенный позже — без неё', () => {
-    assert.deepEqual(marks(), [['a.pdf', '']])
-    store.setActQty('c', 1, 'r1', '6')
-    attach('b.pdf')
-    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', '']])
-    // Объём новой строки — тоже изменение.
-    store.setActQty('c', 1, 'r2', '1')
-    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', VOLUMES]])
-  })
-
-  it('тот же объём, записанный так же или иначе, и тот же период ничего не отмечают', () => {
-    for (const [rowId, text] of [['r1', '5'], ['r1', '5,0'], ['r1', ' 5 '], ['r2', ''], ['r2', '0']]) store.setActQty('c', 1, rowId, text)
-    store.setActInput('c', 1, { r1: '5' })
-    store.setActPeriod('c', 1, act().periodFrom.slice(0, 7))
-    assert.deepEqual(marks(), [['a.pdf', '']])
-    assert.equal(signedChange(act().files), '')
-    // Не число вместо числа — уже другой объём.
-    store.setActQty('c', 1, 'r1', 'пять')
+  it('другой объём отмечен, вернувшийся подписанный — нет: набор заново, стирание, запись иначе', () => {
+    same()
+    type('r1', '12')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+    type('r1', '10')
+    same()
+    // «10» поверх «10» по клавише проходит через «1»; стёрли и набрали снова; та же величина другими знаками.
+    type('r1', '1')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+    type('r1', '10', '', '10', '10,0', ' 10 ')
+    same()
+    type('r1', 'пять')
     assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
   })
 
-  it('загрузка КС-2 и очистка объёмов отмечают, когда объёмы стали другими', () => {
-    store.setActInput('c', 1, { r1: '5' })
-    assert.deepEqual(marks(), [['a.pdf', '']])
-    store.setActInput('c', 1, { r1: '5', r2: '2' })
-    attach('b.pdf')
-    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', '']])
+  it('строка без объёма и тогда и сейчас — не отличие, новый объём и пропавший — отличие', () => {
+    type('r2', '0')
+    same()
+    type('r2', '')
+    same()
+    type('r2', '1')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+    // Загрузка КС-2 заменяет объёмы целиком: строки, которых в ней нет, сравниваются как пустые.
+    store.setActInput('c', 1, { r1: '10' })
+    same()
     store.setActInput('c', 1, {})
-    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', VOLUMES]])
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+    store.setActInput('c', 1, { r1: '10', r3: '0' })
+    same()
   })
 
-  it('период и объёмы: у каждого файла — то, что изменили после него; общий текст называет всё', () => {
+  it('период: другой отмечен, туда и обратно — нет', () => {
     store.setActPeriod('c', 1, CURRENT)
     assert.deepEqual(marks(), [['a.pdf', PERIOD]])
-    attach('b.pdf')
-    store.setActQty('c', 1, 'r1', '6')
-    assert.deepEqual(marks(), [['a.pdf', BOTH], ['b.pdf', VOLUMES]])
-    assert.equal(signedChange(act().files), BOTH)
-    assert.equal(signedChange(act().files, true), 'объёмы и период изменены')
-    assert.equal(signedChange([act().files[1]], true), 'объёмы изменены')
+    store.setActPeriod('c', 1, signedPeriod)
+    same()
   })
 
-  it('новое формирование форм отметку не снимает, удаление файла — снимает, предъявленный акт хранит', () => {
-    store.setActQty('c', 1, 'r1', '6')
+  it('сканы, приложенные при разных состояниях, отличаются каждый по-своему; общий текст называет всё', () => {
+    type('r1', '11')
+    attach('b.pdf')
+    store.setActPeriod('c', 1, CURRENT)
+    assert.deepEqual(marks(), [['a.pdf', BOTH], ['b.pdf', PERIOD]])
+    assert.equal(signedChange(scanMarks(act())), BOTH)
+    assert.equal(signedChange(scanMarks(act()), true), 'объёмы и период изменены')
+    store.setActPeriod('c', 1, signedPeriod)
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', '']])
+    assert.equal(signedChange(scanMarks(act()), true), 'объёмы изменены')
+    type('r1', '10')
+    assert.deepEqual(marks(), [['a.pdf', ''], ['b.pdf', VOLUMES]])
+  })
+
+  it('приложенные при одном состоянии держат одни объёмы и сравниваются один раз', () => {
+    attach('b.pdf')
+    attach('c.pdf')
+    assert.equal(new Set([act().input, ...act().files.map((f) => f.signed.input)]).size, 1)
+    let reads = 0
+    const input = new Proxy({ r1: '10' }, { get: (target, key) => { reads += 1; return target[key] } })
+    const read = (files) => {
+      reads = 0
+      scanMarks({ ...act(), input, files })
+      return reads
+    }
+    const one = read(act().files.slice(0, 1))
+    assert.ok(one > 0)
+    assert.equal(read(act().files), one)
+  })
+
+  it('новое формирование форм отметку не снимает, удаление файла — снимает', () => {
+    type('r1', '12')
     store.formAct('c', 1)
     assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
-    assert.equal(act().files[0].file.name, 'a.pdf')
     attach('b.pdf')
     store.removeActFile('c', 1, act().files[0].id)
     assert.deepEqual(marks(), [['b.pdf', '']])
-    assert.equal(signedChange(act().files), '')
+    assert.equal(act().files[0].file.name, 'b.pdf')
+  })
+
+  it('предъявленный акт хранит отметки на момент предъявления', () => {
+    type('r1', '11')
+    attach('b.pdf')
     store.setActPeriod('c', 1, CURRENT)
+    const before = marks()
+    assert.deepEqual(before, [['a.pdf', BOTH], ['b.pdf', PERIOD]])
     store.presentAct('c', 1, [])
-    assert.equal(act().state, 'presented')
-    assert.deepEqual(marks(), [['b.pdf', PERIOD]])
+    assert.equal(act().input, undefined)
+    assert.deepEqual(marks(), before)
+    assert.deepEqual(act().files.map((f) => f.file.name), ['a.pdf', 'b.pdf'])
   })
 })
 

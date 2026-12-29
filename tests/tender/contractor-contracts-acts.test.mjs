@@ -795,6 +795,12 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
         await input.fill(value)
         await input.blur()
       }
+      // Набор по клавише поверх выделенного: «10» поверх «10» проходит через «1».
+      const retype = async (value) => {
+        await input.selectText()
+        await input.pressSequentially(value)
+        await input.blur()
+      }
       const act = phone ? page.locator('.kp-bar .sh-action-button') : page.locator('.bid-vs-wrap .kp-confirm .sh-action-button').first()
       // Скан из блока файлов («Добавить скан»), на первом разе — кнопкой шага: поле выбора файла у них одно и то же по подписи.
       const attach = (name) => scanInput(page).setInputFiles(scan(name, name))
@@ -823,42 +829,73 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
         assert.equal(await sideways(page), 0)
       }
 
-      await type('3')
+      const scansStep = async () => {
+        const found = await step()
+        return [found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note]
+      }
+      const VOLUMES = 'объёмы изменены после подписания'
+      const PERIOD = 'период изменён после подписания'
+      const BOTH = 'объёмы и период изменены после подписания'
+
+      await type('10')
       await act.click()
       await attach('Первый.pdf')
       await block(page, 'act-files').getByText('Первый.pdf').waitFor()
-      assert.deepEqual(await marks('act-files'), [['Первый.pdf', '']])
-      let found = await step()
-      assert.deepEqual([found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note], [true, false, 'файлов: 1'])
+      const clean = [['Первый.pdf', '']]
+      assert.deepEqual(await marks('act-files'), clean)
+      assert.deepEqual(await scansStep(), [true, false, 'файлов: 1'])
+
+      // Тот же объём, набранный заново, — не изменение.
+      await retype('10')
+      assert.deepEqual(await marks('act-files'), clean)
 
       // Объём изменён: скан остаётся, шаг выполнен и предупреждает, кнопка шага — прежняя «Сформировать».
-      await type('4')
-      assert.deepEqual(await marks('act-files'), [['Первый.pdf', 'объёмы изменены после подписания']])
-      found = await step()
-      assert.deepEqual([found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note], [true, true, 'объёмы изменены'])
+      await retype('12')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES]])
+      assert.deepEqual(await scansStep(), [true, true, 'объёмы изменены'])
       await has(act, 'Сформировать')
       assert.equal(await act.isDisabled(), false)
-      await attach('Второй.pdf')
-      await block(page, 'act-files').getByText('Второй.pdf').waitFor()
-      await act.click()
-      await block(page, 'act-files').getByText('КС-2 № 1.xlsx').waitFor()
-      assert.deepEqual(await marks('act-files'), [['Первый.pdf', 'объёмы изменены после подписания'], ['Второй.pdf', '']])
+
+      // Вернули подписанное — отметки нет; КС-2 и КС-3 всё равно нужно сформировать заново.
+      await retype('10')
+      assert.deepEqual(await marks('act-files'), clean)
+      assert.deepEqual(await scansStep(), [false, false, 'файлов: 1'])
+      await has(act, 'Сформировать')
 
       await period(page).selectOption('2026-04')
-      const both = [['Первый.pdf', 'объёмы и период изменены после подписания'], ['Второй.pdf', 'период изменён после подписания']]
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', PERIOD]])
+      await period(page).selectOption('2026-03')
+      assert.deepEqual(await marks('act-files'), clean)
+
+      // Второй скан приложен при другом объёме: у каждого своё отличие.
+      await type('11')
+      await attach('Второй.pdf')
+      await block(page, 'act-files').getByText('Второй.pdf').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES], ['Второй.pdf', '']])
+      await act.click()
+      await block(page, 'act-files').getByText('КС-2 № 1.xlsx').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', VOLUMES], ['Второй.pdf', '']])
+      await type('10')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', ''], ['Второй.pdf', VOLUMES]])
+
+      await type('12')
+      await period(page).selectOption('2026-04')
+      const both = [['Первый.pdf', BOTH], ['Второй.pdf', BOTH]]
       assert.deepEqual(await marks('act-files'), both)
-      found = await step()
-      assert.deepEqual([found.cls.includes('is-warn'), found.note], [true, 'объёмы и период изменены'])
+      await type('11')
+      const own = [['Первый.pdf', BOTH], ['Второй.pdf', PERIOD]]
+      assert.deepEqual(await marks('act-files'), own)
+      assert.deepEqual((await scansStep()).slice(1), [true, 'объёмы и период изменены'])
       await fits()
 
       await act.click()
       await has(act, 'Предъявить')
       await act.click()
-      for (const [name, mark] of both) await has(dialog(page).getByRole('note'), `${name} — ${mark}.`)
+      for (const [name, mark] of own) await has(dialog(page).getByRole('note'), `${name} — ${mark}.`)
       assert.equal(await button(dialog(page), 'Предъявить').isDisabled(), false)
       await button(dialog(page), 'Предъявить').click()
       await head(page).getByText('Предъявлен', { exact: true }).waitFor({ timeout: WAIT })
-      assert.deepEqual(await marks('scans'), both)
+      assert.deepEqual(await marks('scans'), own)
       await fits()
       await done()
     })
