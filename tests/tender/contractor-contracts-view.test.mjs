@@ -263,7 +263,13 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
 
   it('реестр: разные валюты общим итогом не складываются; чтение — с ходом и «Повторить»', async () => {
     const extra = { contracts: [contract('c-usd', { contract_number: 'ДП-160', currency: 'USD', work_name: 'Поставка в валюте', psdc_applied_id: 'p-usd' })],
-      psdc: { 'p-usd': { vat: '22', included: true, rows: [{ kind: 'work', id: 'u-1', number: '1', name: 'Монтаж', unit: 'шт', volume: '1', matPrice: 0, workPrice: 100 }] } } }
+      // Раздел «Кровля» есть и у рублёвого договора объекта, «Пусконаладка» — только у валютного.
+      psdc: { 'p-usd': { vat: '22', included: true, rows: [
+        { kind: 'section', id: 'u-s1', number: '1', name: 'Кровля', parent: null },
+        { kind: 'work', id: 'u-1', number: '1.1', name: 'Монтаж', unit: 'шт', volume: '1', matPrice: 0, workPrice: 60, parent: 'u-s1' },
+        { kind: 'section', id: 'u-s2', number: '2', name: 'Пусконаладка', parent: null },
+        { kind: 'work', id: 'u-2', number: '2.1', name: 'Запуск', unit: 'шт', volume: '1', matPrice: 0, workPrice: 40, parent: 'u-s2' },
+      ] } } }
     const { page, done } = await open('', { extra, init: () => { window.__fakeErrors = { contracts: { message: 'сбой стенда' } } } })
     const alert = page.getByRole('alert')
     await alert.waitFor({ timeout: WAIT })
@@ -277,6 +283,42 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await objectRow(page, 'co-2').getByRole('link', { name: /Смета по объекту/ }).click()
     await table(page).waitFor({ timeout: WAIT })
     await has(head(page), 'Цена по ПДЦ Договоры в разных валютах')
+
+    // Общего итога нет, поэтому у каждой суммы названы режим НДС и валюта её договора — словами выгрузки.
+    const band = page.locator('.bid-vs-wrap')
+    const docs = page.locator('.vor-grid tbody tr.bid-kp-doc')
+    await has(docs.filter({ hasText: 'ДП-103' }), 'цены без НДС, ₽')
+    await has(docs.filter({ hasText: 'ДП-104' }), 'цены с НДС, ₽')
+    await has(docs.filter({ hasText: 'ДП-160' }), '№ ДП-160. Поставка в валюте · цены с НДС, $')
+    await has(band, '№ ДП-103 · без НДС, ₽. Устройство кровли')
+    await has(band, '№ ДП-160 · с НДС, $. Поставка в валюте')
+    // Без общей валюты подписи общей строки — без запятой в конце.
+    const bareComma = /(Материалы|Работы),(?! [₽$])/
+    await has(band, 'Все договоры 3 Материалы — Работы — Итого без НДС —')
+    assert.doesNotMatch(await text(band), bareComma)
+
+    await screenTab(page, 'sections').click()
+    const mixed = sectionRow(page, 'Кровля')
+    await mixed.waitFor({ timeout: WAIT })
+    await hasNot(mixed, '·')
+    assert.equal(await mixed.locator('[title="Договоры в разных валютах"]', { hasText: '—' }).count(), 3, 'материалы, работы и итого раздела')
+    await has(sectionRow(page, 'Пусконаладка'), 'Пусконаладка · $')
+    await has(sectionRow(page, 'Отделка'), 'Отделка · ₽')
+    await mixed.getByRole('button').click()
+    await has(page.locator('.vor-grid tbody tr.vor-pos', { hasText: 'Монтаж' }).filter({ hasText: 'ДП-160' }), 'ДП-160 с НДС, $')
+    await has(page.locator('.vor-grid tbody tr.vor-pos', { hasText: 'ДП-103' }).first(), 'ДП-103 без НДС, ₽')
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    const phone = page.locator('.vor-phone')
+    await phone.waitFor({ timeout: WAIT })
+    await has(phone, 'Пусконаладка · $')
+    await phone.locator('.vor-row-main', { hasText: 'Монтаж' }).click()
+    await has(phone.locator('.vor-details').first(), 'ДП-160 с НДС, $')
+    await screenTab(page, 'contracts').click()
+    await has(phone, '№ ДП-160. Поставка в валюте · цены с НДС, $')
+    await page.getByRole('button', { name: /Выбрать часть/ }).click()
+    await has(band, '№ ДП-160 · с НДС, $. Поставка в валюте')
+    assert.doesNotMatch(await text(band), bareComma)
     await done()
   })
 

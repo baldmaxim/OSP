@@ -201,12 +201,16 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
     { key: 'done', title: 'Предъ\u00adявлено', label: 'Предъявлено', width: 5.75, align: 'num' },
   ].filter(Boolean)
   const vatOfRow = (x, r) => vatWords(vatMode(x.derived.vatOf(r.partKey)))
+  // Когда общий итог не называет режим НДС или валюту, их называет сам договор — словами выгрузки.
+  const oneCurrency = whole.currency != null
+  const named = mixed || !oneCurrency
+  const symbolOf = (x) => (oneCurrency ? '' : `, ${currencySymbol(x.contract.currency)}`)
   const cell = ({ r }, { key }) => {
     const x = owner.get(r.id)
     switch (key) {
       case 'num': return r.code
       case 'name': return <>{r.name}{r.changed && <> <ChangeMark text={r.changed} /></>}</>
-      case 'contract': return <><Link className="vor-link" to={contractLink(x.contract.id)}>{x.contract.number || 'без номера'}</Link>{mixed && <span className="vor-sub">{vatOfRow(x, r)}</span>}</>
+      case 'contract': return <><Link className="vor-link" to={contractLink(x.contract.id)}>{x.contract.number || 'без номера'}</Link>{named && <span className="vor-sub">{vatOfRow(x, r)}{symbolOf(x)}</span>}</>
       case 'unit': return r.unit
       case 'vol': return qty(r.volume)
       case 'materials': return r.dm ? <DmMark /> : money(r.matCost)
@@ -216,23 +220,33 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
       default: return null
     }
   }
+  const hinted = (sum, value) => <span title={totalsHint(sum)}>{money(value)}</span>
   const cells = (sum) => ({
-    materials: money(sum.materials), works: money(sum.works), total: <span title={totalsHint(sum)}>{money(mainOf(sum))}</span>, done: pct(sum.done, mainOf(sum)),
+    materials: hinted(sum, sum.materials), works: hinted(sum, sum.works), total: hinted(sum, mainOf(sum)), done: pct(sum.done, mainOf(sum)),
   })
-  const contractTitle = (x) => (
-    <>
-      {x.contract.number ? `№ ${x.contract.number}` : 'Без номера'}. {x.contract.subject}
-      {mixed && ` · цены ${vatWords(perContract.get(x.contract.id).mode === 'mixed' ? 'without' : perContract.get(x.contract.id).mode)}`}
-    </>
-  )
+  const contractTitle = (x) => {
+    const own = perContract.get(x.contract.id).mode
+    return (
+      <>
+        {x.contract.number ? `№ ${x.contract.number}` : 'Без номера'}. {x.contract.subject}
+        {named && ` · ${own === 'mixed' ? 'суммы без НДС' : `цены ${vatWords(own)}`}${symbolOf(x)}`}
+      </>
+    )
+  }
+  // Раздел договоров одной валюты среди разных называет её в заголовке; из разных — суммы «—».
+  const sectionTitle = (row) => {
+    const { currency } = totalsFor(row.rows)
+    return <>{groupLabel(row)}{!oneCurrency && currency && ` · ${currencySymbol(currency)}`}</>
+  }
   const foot = shownTotals ? footTotals(shownTotals) : []
   const pick = (key) => (on) => setState(on ? key : '')
   const count = (done) => ready.filter((x) => x.derived.finished === done).length
   const bandItems = items.map((x) => {
     const sums = perContract.get(x.contract.id)
     const note = !x.derived.pdc ? 'без ПДЦ' : x.read.status === 'error' ? 'не загрузился' : 'загружается…'
-    // При разных режимах общий итог — «без НДС», а суммы договора — в его режиме: он назван у договора.
-    const own = mixed && sums && sums.mode !== 'mixed' ? ` · ${vatWords(sums.mode)}` : ''
+    // При разных режимах общий итог — «без НДС», а суммы договора — в его режиме: он назван у договора. При разных валютах
+    // у договора названы и режим, и валюта.
+    const own = sums && (!oneCurrency || (mixed && sums.mode !== 'mixed')) ? ` · ${vatWords(sums.mode === 'mixed' ? 'without' : sums.mode)}${symbolOf(x)}` : ''
     return { key: x.contract.id, label: `${contractNo(x.contract.number)}${own}. ${x.contract.subject}`, ...(sums ? { sums: totalSums(sums) } : { note }) }
   })
 
@@ -255,13 +269,13 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
       {absent ? <Absent item={absent} /> : rows.length ? (
         <VorTable className="bid-vor bid-kp-table ccn-table" label="Смета по объекту" columns={columns} rows={rows} cell={cell} onToggle={folds.toggle}
           groupCells={(row) => cells(totalsFor(row.rows))}
-          group={(row) => (row.item ? contractTitle(row.item) : groupLabel(row))}
+          group={(row) => (row.item ? contractTitle(row.item) : bySections ? sectionTitle(row) : groupLabel(row))}
           groupAside={(row) => (row.item ? <Link className="vor-link" to={contractLink(row.item.contract.id)}>К договору</Link> : null)}
           footerRows={foot.map((line) => ({
             id: line.id, label: line.label,
             cells: line.id === 'main'
-              ? { ...cells(shownTotals), total: <span title={totalsHint(shownTotals)}>{money(line.value)}</span> }
-              : { materials: '', works: '', total: <span title={totalsHint(shownTotals)}>{money(line.value)}</span>, done: '' },
+              ? { ...cells(shownTotals), total: hinted(shownTotals, line.value) }
+              : { materials: '', works: '', total: hinted(shownTotals, line.value), done: '' },
           }))}
           phoneFooter={foot.length > 0 && phoneTotal(foot[0], shownTotals.currency)} />
       ) : <div className="vor-void">Нет позиций по запросу</div>}

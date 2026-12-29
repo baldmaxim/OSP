@@ -61,9 +61,10 @@ export function totalSums(totals) {
   if (!totals) return []
   const hint = totalsHint(totals)
   const main = mainOf(totals)
+  const unit = totals.currency ? `, ${currencySymbol(totals.currency)}` : ''
   return [
-    { key: 'material', label: `Материалы, ${currencySymbol(totals.currency)}`, value: money(totals.materials), title: hint },
-    { key: 'work', label: `Работы, ${currencySymbol(totals.currency)}`, value: money(totals.works), title: hint },
+    { key: 'material', label: `Материалы${unit}`, value: money(totals.materials), title: hint },
+    { key: 'work', label: `Работы${unit}`, value: money(totals.works), title: hint },
     { key: 'total', label: moneyTitle('Итого', totals.mode === 'mixed' ? 'without' : totals.mode, totals.currency), value: money(main), title: hint },
     { key: 'count', label: 'предъявлено', value: pct(totals.done, main), title: `Предъявлено по КС: ${money(totals.done)}` },
   ]
