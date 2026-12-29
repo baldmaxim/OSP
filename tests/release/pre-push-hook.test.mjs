@@ -61,6 +61,11 @@ exec node --test api.test.mjs
   })
   after(() => fs.rmSync(dir, { recursive: true, force: true }))
 
+  it('хук в git исполняемый: иначе после hooks:install git на Linux его молча пропускает', () => {
+    const r = spawnSync('git', ['ls-files', '-s', HOOK], { cwd: ROOT, encoding: 'utf8' })
+    assert.match(r.stdout, /^100755 /)
+  })
+
   it('всё прошло без пропусков: «всё зелёное», журналы убраны', () => {
     fakeTests(PASS, PASS)
     const r = run()
