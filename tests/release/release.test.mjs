@@ -4,7 +4,8 @@
 //   • если файл не появился и после перезагрузки — сообщение, а не цикл перезагрузок;
 //   • уровень совместимости выше вшитого — окно без «Позже», сворачивается в полосу;
 //   • /config.json отсутствует (nginx отдаёт index.html) — приложение стартует;
-//   • флаги config.json перечитываются в открытой вкладке (выключатель без перезагрузки).
+//   • флаги config.json перечитываются в открытой вкладке (выключатель без перезагрузки);
+//   • стили досок заявок в сборке подключаются после тех, чьи правила они перекрывают.
 // Сервер стенда подменяет то, что отдаёт nginx: корень сборки, version.json, config.json.
 // Supabase в сборке указывает на закрытый порт — страницам хватает того, что они рисуются.
 import { describe, it, before, after } from 'node:test'
@@ -65,6 +66,34 @@ function startServer(state) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)))
 }
 
+// Тексты таблиц стилей в том порядке, в каком их подключает приложение после переходов по страницам: CSS из index.html, затем
+// зависимости каждой ленивой страницы (список __vite__mapDeps рядом с её import()). Подключённая таблица второй раз не добавляется.
+function stylesAfter(dist, pages) {
+  const assets = path.join(dist, 'assets')
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const order = [...html.matchAll(/<link rel="stylesheet"[^>]*href="\/([^"]+\.css)"/g)].map((m) => m[1])
+  const chunks = fs.readdirSync(assets).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(assets, f), 'utf8'))
+  for (const page of pages) {
+    const call = new RegExp(`import\\("\\./${page}-[\\w-]{8}\\.js"\\)[^\\[]{0,200}?__vite__mapDeps\\(\\[([\\d,]*)\\]\\)`)
+    const code = chunks.find((c) => call.test(c))
+    assert.ok(code, `в сборке не найден порядок стилей страницы ${page}: изменился вид кода Vite — поправить разбор в этом тесте`)
+    const files = JSON.parse(/m\.f\|\|\(m\.f=(\[[^\]]*\])/.exec(code)[1])
+    for (const i of call.exec(code)[1].split(',')) {
+      if (files[i].endsWith('.css') && !order.includes(files[i])) order.push(files[i])
+    }
+  }
+  return order.map((f) => fs.readFileSync(path.join(dist, f), 'utf8'))
+}
+
+// Таблицы узнаются по своему правилу: имена файлов сборки с хэшем и меняются вместе с разбиением на куски.
+const BOARD_STYLES = '.dc-card{content-visibility'
+const EARLIER_STYLES = {
+  'workUi.css': '.ui-work.ui-work,',
+  'основы окна (requestWindow.css)': '.doc-check-page .modal-overlay{',
+  'формы (DocCheckFormModal.css)': '.dc-form-modal{',
+  'переписки (discussion.css)': '.dc-talk{',
+}
+
 describe('Страховочный релиз: обновление, ошибки чанков, конфиг', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 300000 }, () => {
   let tmp, distA, distB, server, base, browser
   const state = { root: '', version: null, config: null, requests: [] }
@@ -97,6 +126,32 @@ describe('Страховочный релиз: обновление, ошибк�
     window.history.pushState({}, '', p)
     window.dispatchEvent(new PopStateEvent('popstate'))
   }, to)
+
+  it('стили досок заявок идут после workUi.css, основы окна, формы и переписки — сразу и после реестра договоров', () => {
+    const broken = []
+    const histories = [['DocCheckRequestsPage'], ['ContractsPage', 'DocCheckRequestsPage'], ['DcRequestsPage'], ['ContractsPage', 'DcRequestsPage']]
+    for (const history of histories) {
+      const sheets = stylesAfter(distA, history)
+      // Место правила: номер таблицы, внутри неё — позиция (куски могут склеиться в один файл).
+      const place = (rule) => {
+        const n = sheets.findIndex((css) => css.includes(rule))
+        return n < 0 ? null : n * 1e9 + sheets[n].indexOf(rule)
+      }
+      const where = history.join(' → ')
+      const board = place(BOARD_STYLES)
+      if (board === null) { broken.push(`${where}: нет стилей доски (правило «${BOARD_STYLES}»)`); continue }
+      for (const [name, rule] of Object.entries(EARLIER_STYLES)) {
+        const at = place(rule)
+        // Форму «ДС» не рисует: там её стили есть, только если раньше открывали реестр договоров.
+        if (at === null && rule === '.dc-form-modal{' && !history.includes('DocCheckRequestsPage')) continue
+        if (at === null) broken.push(`${where}: нет стилей ${name} (правило «${rule}»)`)
+        else if (at > board) broken.push(`${where}: стили доски подключаются раньше стилей ${name}`)
+      }
+    }
+    assert.deepEqual(broken, [], `Сломан порядок стилей досок заявок в боевой сборке:\n${broken.join('\n')}\n`
+      + 'Правила DocCheckRequestsPage.css той же силы должны идти последними. Смотрите vite.config.js, '
+      + 'build.rollupOptions.output.manualChunks (запись doc-check-page-styles), и порядок импортов CSS на этих страницах.')
+  })
 
   it('нет /config.json (вместо него index.html) — приложение стартует', async () => {
     Object.assign(state, { root: distA, version: null, config: null })
