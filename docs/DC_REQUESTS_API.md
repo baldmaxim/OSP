@@ -3,7 +3,7 @@
 HTTP API for the «Заявки на ДС» section (requests for contract amendments, `/dc-requests`) of `https://tender.su10.ru`.
 
 Identifiers (tables, columns, enum values, error codes) are exact and case-sensitive. Russian strings are literal values or
-portal labels; do not translate or normalize them. Schema state: migration `20270423`.
+portal labels; do not translate or normalize them. Schema state: migration `20270424`.
 
 ## 1. Scope
 
@@ -15,6 +15,8 @@ portal labels; do not translate or normalize them. Schema state: migration `2027
 | Permanent delete | no (`403`) |
 | Read and append change history | yes |
 | Update or delete history rows | no (`403`) |
+| Read and post messages of the discussion «Обсуждение», with files | yes (sections 5.4, 6.8) |
+| Update or delete messages and files already sent in a message | no (`403`) |
 | Request files: list, upload, download, describe, rename, delete | yes |
 | Read lookups: objects, counterparties, contacts, contracts (fixed column set) | yes |
 | Write lookups; tenders, tasks, users, settings, other sections | no (`403`) |
@@ -84,7 +86,7 @@ Branch on the HTTP status and `code`, never on `message` or `error` text.
 | 403 | `OSP_API_KEY_SCOPE` | key of another type | stop; a «Заявки на ДС» key is required |
 | 403 | `42501` | table, operation, column or embed is not permitted | do not retry |
 | 409 | `23503` | referenced row does not exist | fix the reference |
-| 409 | `23505` | duplicate `id` | the row already exists (section 6.7) |
+| 409 | `23505` | duplicate `id`; or a file is already attached to a message (section 6.8) | the row already exists (section 6.7) |
 | 409 | `OSP_NOT_UPLOADED`, `OSP_SIZE_MISMATCH` | file: `confirm` without a completed `PUT`, or size differs | upload again |
 | 409 | `OSP_KEY_REUSE` | file: `operation_id` was used for a different file | use a new `operation_id` |
 | 413 | `OSP_FILE_TOO_LARGE` | file exceeds 100 MB | do not retry |
@@ -225,7 +227,7 @@ Permitted: `GET`, `POST`.
 |---|---|---|
 | `id` | uuid | generated if omitted |
 | `dc_request_id` | uuid → `dc_requests.id` | |
-| `event_type` | text | `created`, `status_changed`, `field_updated`, `soft_deleted`, `restored`. The database accepts any string; use only these values |
+| `event_type` | text | `created`, `status_changed`, `field_updated`, `soft_deleted`, `restored`. The database accepts any string; use only these values. `file_attached` (files sent in the discussion) is written by the database; do not send it |
 | `field_name` | text, nullable | changed column |
 | `old_value`, `new_value` | jsonb, nullable | raw values, see section 6.6 |
 | `description` | text | text displayed in the portal, in Russian |
@@ -259,6 +261,23 @@ GET /api/db/dc_requests?select=responsible_user_id,responsible_name&responsible_
 ```
 
 Never invent a user ID. The database does not verify that the user exists or has the required role.
+
+### 5.4. `dc_request_comments`
+
+Messages of the discussion «Обсуждение» in the request window. Permitted: `GET`, `POST`. Messages cannot be changed or deleted.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid | generated if omitted; send a client-generated value (section 6.7) |
+| `request_id` | uuid → `dc_requests.id` | **required** |
+| `body` | text, ≤ 4000 | may be empty only if the message has files |
+| `attachments` | jsonb array, ≤ 20 | on write: IDs of uploaded files, `["<uuid>"]`. The database replaces them with a snapshot: `id`, `file_name`, `mime_type`, `size_bytes`, `sha256`, `s3_key` |
+| `author_name` | text | on write: name of the integration; the database always stores it with the prefix `API: `. For employees: full name at the time of the message |
+| `author_user_id` | uuid, nullable | set by the database; `null` for messages posted with a key |
+| `created_at` | timestamptz | set by the database |
+
+Read marks belong to employees and are not available to a key: `rpc/dc_request_talk_state` and `rpc/dc_request_talk_mark` return
+`403`. A message posted with a key is shown to every employee as unread.
 
 ## 6. Operations and rules
 
@@ -419,6 +438,33 @@ Read the history: `GET /api/db/dc_request_audit_log?select=*&dc_request_id=eq.<u
 
 A `POST` without a client-generated `id` is not idempotent: a blind retry creates a second request.
 
+### 6.8. Discussion
+
+Unlike the rules above, the rules of this section are enforced by the database.
+
+Read: `GET /api/db/dc_request_comments?select=*&request_id=eq.<uuid>&order=created_at.asc,id.asc`.
+
+Post a message: `POST /api/db/dc_request_comments`:
+
+```json
+{
+  "id": "<client-generated uuid>",
+  "request_id": "<uuid>",
+  "body": "…",
+  "attachments": ["<id of an uploaded file>"],
+  "author_name": "<integration name>"
+}
+```
+
+- Upload the files first, with the category `dc_request_chat` (section 7). Omit `attachments` for a message without files.
+- A file can be attached only if it belongs to the same request, has the category `dc_request_chat`, was uploaded with a key and
+  has not been sent yet. Errors: `403` `42501` (another request, category or author), `409` `23505` with the hint
+  `dc_request_chat_file_posted` (already sent), `409` `23503` (no such file).
+- After sending, the file cannot be renamed, described or deleted. An unsent file can be deleted with the action `delete`.
+- Requests in «Удаленные» are read-only: `403` `42501` with the hint `dc_request_deleted`.
+- For a message with files the database writes one history row `file_attached`: `new_value` is
+  `{ "category": "dc_request_chat", "comment_id": …, "count": … }`, without file names. Do not write it yourself.
+
 ## 7. Files
 
 `POST /api/dc-requests-api/v1/files`, JSON body with the field `action`. The owner of a file is always
@@ -429,6 +475,7 @@ A `POST` without a client-generated `id` is not idempotent: a blind retry create
 | omitted | «Документы» |
 | `check_report` | «Отчёт по документам» |
 | `final` | «Итоговые документы» |
+| `dc_request_chat` | file of a message in «Обсуждение» (section 6.8); after sending also «Документы» → «Из обсуждения» |
 
 Do not use other category values: the server accepts them, but the portal shows such files under «Документы».
 

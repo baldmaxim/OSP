@@ -191,12 +191,14 @@ const VERSION_TARGET_MISSING = 'Файл, версию которого вы з�
 const SUPPLY_NOTES_MAX = 1_900_000
 const SUPPLY_DOC = 'supply_doc'
 const SUPPLY_NOTES_RULES = [['tenders', 'edit'], ['tenders_materials', 'edit']]
+// Файлы обсуждения заявки на ДС (20270424).
+const DC_CHAT = 'dc_request_chat'
 // Разделы «Документов» заявки, между которыми переносят файл (action move): вид владельца → категории разделов и категория файлов
 // обсуждения (их не переносят). 'general' — «Загружаемые» / «Рабочие документы» (значение колонки по умолчанию): туда же относится
 // файл с любой другой категорией, как и на странице.
 const MOVE_PARTS = {
   doc_check_request: { parts: new Set(['general', 'doc_check_concept_agreement']), chat: 'doc_check_chat' },
-  dc_request: { parts: new Set(['general', 'check_report', 'final']), chat: 'dc_request_chat' },
+  dc_request: { parts: new Set(['general', 'check_report', 'final']), chat: DC_CHAT },
 }
 const partOfDoc = (rule, category) => (rule.parts.has(category) ? category : 'general')
 
@@ -232,6 +234,12 @@ export const CATEGORY_RULES = {
   // базы s3_documents_doc_check_guard: здесь нет разницы между своим файлом и чужим, отправленным и нет.
   doc_check_requests: {
     doc_check_chat: [['doc_check_requests', 'view'], ['doc_check_requests', 'edit']],
+  },
+  // Файл сообщения в обсуждении заявки на ДС (20270424): прикладывает, кто видит раздел, — как пишет сообщение; прочие файлы заявки —
+  // правка раздела (WRITE_RULES). Свой или чужой, отправлен или нет, своего ли объекта заявка — решает триггер базы
+  // s3_documents_dc_chat_guard, он держит и служебный ключ.
+  dc_requests: {
+    dc_request_chat: [['dc_requests', 'view']],
   },
 }
 // Скачивание файлов с категорией, у которой своё право чтения (таблица владельца → doc_category → правила). work_doc («+ документ» у
@@ -306,8 +314,9 @@ const isMissingTable = (err) => MISSING_TABLE.has(err?.code) || /Could not find 
 // «Колонки нет» (content_etag — миграция 20270216): чтение — 42703, запись — PGRST204.
 const MISSING_COLUMN = new Set(['42703', 'PGRST204'])
 // Чьи файлы при скачивании сверяются с отпечатком подтверждённой загрузки: заявки на проверку ДП/ДС — документы и файлы
-// переписки, подмена которых без ведома недопустима (решение пользователя 12.11.2026).
+// переписки, подмена которых без ведома недопустима (решение пользователя 12.11.2026); заявки на ДС — только файлы переписки.
 const CHECKED_OWNERS = new Set(['doc_check_request'])
+const isChecked = (doc) => CHECKED_OWNERS.has(doc.owner_type) || (doc.owner_type === 'dc_request' && doc.doc_category === DC_CHAT)
 const FILE_CHANGED_TEXT = 'Файл в хранилище изменён после загрузки — открыть его нельзя. Сообщите администратору.'
 
 // Файлы тендера, которые подрядчику открывает правило s3_documents (портал: свой тендер или заявка не отклонена).
@@ -736,7 +745,7 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
           if (!s3Key) return reply.code(400).send({ error: 'Missing s3_key' })
           const doc = await assertKeyAllowed(s3Key)
           if (!doc) return reply.code(404).send({ error: 'Файл не найден' })
-          if (CHECKED_OWNERS.has(doc.owner_type)) {
+          if (isChecked(doc)) {
             const changed = await contentChanged(doc)
             if (changed === 'missing') return reply.code(404).send({ error: 'Файла нет в хранилище' })
             if (changed) {

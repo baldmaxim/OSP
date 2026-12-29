@@ -608,6 +608,25 @@ describe('osp-api: маршруты вместо Edge Functions', { skip }, () =
       assert.equal((await del(U.viewer, `doc-check-requests/${DCR}/c.pdf`)).statusCode, 200)
     })
 
+    it('заявка на ДС: файл в обсуждение — просмотром раздела, документы заявки — по-прежнему только правкой (20270424)', async () => {
+      state.can[U.viewer.id] = ['dc_requests:view']
+      const body = (over) => fileBody({ owner_type: 'dc_request', owner_id: DC_REQUEST_1, category: 'dc_request_chat', ...over })
+      const chat = await fn('s3-presign', U.viewer, { action: 'upload', ...body() })
+      assert.equal(chat.statusCode, 200, chat.body)
+      assert.match(chat.json().s3_key, new RegExp(`^dc-requests/${DC_REQUEST_1}/`))
+      for (const category of [null, 'general', 'final', 'check_report', 'dc_request_chat2']) {
+        const doc = await fn('s3-presign', U.viewer, { action: 'upload', ...body({ category, operation_id: OP(2) }) })
+        assert.equal(doc.statusCode, 403, String(category))
+      }
+      const row = (id, category) => ({ row: { id, owner_type: 'dc_request', owner_id: DC_REQUEST_1, doc_category: category }, visibleTo: 'all' })
+      state.docs[`dc-requests/${DC_REQUEST_1}/c.pdf`] = row('dsc', 'dc_request_chat')
+      state.docs[`dc-requests/${DC_REQUEST_1}/d.pdf`] = row('dsd', 'general')
+      assert.equal((await del(U.viewer, `dc-requests/${DC_REQUEST_1}/d.pdf`)).statusCode, 403, 'документ заявки — правкой раздела')
+      assert.equal((await del(U.viewer, `dc-requests/${DC_REQUEST_1}/c.pdf`)).statusCode, 200, 'свой ли это черновик — решает база')
+      state.can[U.viewer.id] = ['doc_check_requests:view', 'doc_check_requests:edit']
+      assert.equal((await fn('s3-presign', U.viewer, { action: 'upload', ...body({ operation_id: OP(3) }) })).statusCode, 403, 'раздел ДП/ДС сюда не пускает')
+    })
+
     // Заявки на заключение ДП перенесены на доску (20270219) с тем же id: строки файлов — у заявки доски, объекты остались в
     // каталоге dp-requests/<id>/. Прежний каталог принимается только у заявки доски и только с тем же id.
     it('заявка на проверку ДП/ДС: файл перенесённой заявки на ДП (каталог dp-requests/<тот же id>/) скачивается и удаляется по правилам доски', async () => {
