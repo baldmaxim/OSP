@@ -14,8 +14,8 @@ import '../requests/requestWindow.css'
 import './discussion.css'
 
 // Общий компонент досок «Заявки на проверку ДП/ДС» (doccheck/DocCheckDiscussion.jsx) и «Заявки на ДС» (pages/dc-requests-board). Раздел
-// передаёт запросы (service — services/discussion.js), сообщения и отметки (useDiscussion). Стили dc-talk-* — в discussion.css; кнопки,
-// общие с окном заявки, — components/requests/requestWindow.css (его подключает окно).
+// передаёт запросы (service — services/discussion.js), сообщения и отметки (useDiscussion). Стили dc-talk-* — в discussion.css, кнопки,
+// общие с окном заявки, — в components/requests/requestWindow.css; оба подключены здесь.
 //   onOpenFile — просмотр файла открывает хозяин (по умолчанию — сам компонент, внутри себя);
 //   active — false, пока поверх окна открыто другое: вставка Ctrl+V тогда не сюда;
 //   onDraftChange(true | false) — есть ли неотправленное: текст, выбранные файлы или идущая отправка.
