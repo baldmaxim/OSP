@@ -170,7 +170,8 @@ export function buildMaterials(items, name) {
   for (const { contract, derived, row, mode } of list) {
     rows.push({
       cells: [contractRef(contract), row.code, row.material, row.name, row.maker, row.dm ? 'СУ-10 (ДМ)' : 'Подрядчик', row.unit,
-        count(row.need), count(derived.ordered(row.id)), count(derived.drafted(row.id)), money(row.matUnitPrice), money(row.matCost),
+        count(row.need), count(derived.ordered(row.id)), count(derived.drafted(row.id)), money(row.matUnitPrice),
+        row.dm ? 'не в цене' : money(row.matCost),
         ...(uniform ? [] : [`${VAT_WORDS[mode]}, ${currencySymbol(contract.currency)}`])],
     })
   }
