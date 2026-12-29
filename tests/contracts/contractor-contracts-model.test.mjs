@@ -451,6 +451,14 @@ describe('НДС и итоги', () => {
 // ── Акты ────────────────────────────────────────────────────────────────────
 
 describe('акты КС', () => {
+  it('договор без строк и без предъявленных актов — не «Работы выполнены»', () => {
+    const empty = single([])
+    const d = derive(empty.contract, empty.parts, undefined)
+    assert.deepEqual([d.rows.length, d.loaded, d.finished], [0, true, false])
+    const bare = derive(contractOf([doc('c', { contract_amount: '10.00' })]), null, undefined)
+    assert.deepEqual([bare.loaded, bare.finished], [true, false])
+  })
+
   const split = (row, volumes) => {
     const { contract, parts } = single([row])
     const acts = presentAll(contract, parts, volumes.map((v) => ({ [row.id]: v })))

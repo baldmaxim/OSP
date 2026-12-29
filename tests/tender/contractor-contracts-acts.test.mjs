@@ -582,6 +582,26 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  it('КС-3 по актам двух лет: «С начала работ», «С начала года» и «За период» — разные суммы', async () => {
+    // Даты — от текущего года: периоды акта предлагаются до текущего месяца.
+    const year = new Date().getFullYear()
+    const extra = {
+      contracts: [contract('c-years', { psdc_applied_id: 'p-years', work_start_date: `${year - 1}-12-01` })],
+      psdc: { 'p-years': { vat: '22', included: true, rows: [section('y-s', '1', 'Работы'), work('y-1', '1.1', 'Кладка', 'м3', '10', 0, 122, 'y-s')] } },
+    }
+    const { page, done } = await open('c-years', { extra })
+    for (const [i, [month, value]] of [[`${year - 1}-12`, '1'], [`${year}-01`, '2'], [null, '4']].entries()) {
+      await newAct(page, i + 1)
+      if (month) await period(page).selectOption(month)
+      else assert.equal((await period(page).inputValue()).slice(0, 4), String(year))
+      await present(page, { 'y-1': value })
+      if (i < 2) await toList(page)
+    }
+    await has(block(page, 'ks3'), 'С начала работ, ₽ С начала года, ₽ За период, ₽')
+    for (const part of ['Без НДС 700,00 600,00 400,00', 'НДС 22 % 154,00 132,00 88,00', 'Всего с НДС 854,00 732,00 488,00']) await has(block(page, 'ks3'), part)
+    await done()
+  })
+
   // ── Телефон и большая ПДЦ ─────────────────────────────────────────────────
 
   it('телефон 390: черновик с панелью шагов, выбор позиции касанием, ничего не выходит за край', async () => {

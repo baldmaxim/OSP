@@ -225,7 +225,10 @@ describe('Раздел «Договоры»: материалы и заявки'
   })
 
   it('«Все договоры объекта»: чтение других договоров, ошибка с «Повторить», без ПДЦ и на подписании названы, разный НДС — без НДС', async () => {
-    const { page, done } = await open('')
+    // ДС № 7 изменило цену ДП-302 без своей ПДЦ.
+    const changed = contract('c-mat2-ds', { record_type: 'ds_vor', parent_contract_id: 'c-mat2', root_contract_id: 'c-mat2', contract_number: '7',
+      contract_amount: 5000, changed_fields: ['contract_amount'] })
+    const { page, done } = await open('', { extra: { ...MATERIALS, contracts: [...MATERIALS.contracts, changed] } })
     await page.locator('.ccn-grid tr[data-contract="c-mat"]').waitFor({ timeout: WAIT })
     await page.evaluate(() => {
       const real = window.__fakeRpc.psdc_get_rows
@@ -240,6 +243,8 @@ describe('Раздел «Договоры»: материалы и заявки'
     await page.getByRole('tab', { name: 'Свод по материалам' }).click()
     const all = chip(page, 'Все договоры объекта')
     await has(all, '3')
+    // Пометка другого договора объекта появляется вместе с его материалами в своде.
+    await hasNot(page.locator('.bid-ws'), 'неполная')
     await all.click()
     const save = page.getByRole('button', { name: 'Скачать' })
     await has(page.locator('.bid-ws'), 'Свод неполный. Загружаются договоры: № ДП-302.')
@@ -253,7 +258,8 @@ describe('Раздел «Договоры»: материалы и заявки'
     await alert.getByRole('button', { name: 'Повторить' }).click()
     await positions(page).filter({ hasText: '2.1' }).waitFor({ timeout: WAIT })
     await hasNot(page.locator('.bid-ws'), 'Свод неполный')
-    for (const part of ['Без ПДЦ, в свод не входят: № ДП-303.', 'На подписании, заявки по ним ещё не принимаются: № ДП-304.']) await has(page.locator('.bid-ws'), part)
+    for (const part of ['Без ПДЦ, в свод не входят: № ДП-303.', 'На подписании, заявки по ним ещё не принимаются: № ДП-304.',
+      '№ ДП-302, ПДЦ неполная: ДС № 7.']) await has(page.locator('.bid-ws'), part)
 
     await has(page.locator('.vor-grid thead'), 'Стоимость без НДС, ₽')
     await hasNot(page.locator('.vor-grid thead'), 'с НДС, ₽')
