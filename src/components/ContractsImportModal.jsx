@@ -113,9 +113,11 @@ function skipReasons(row) {
 // employees — справочник учёток (Map user_id → сотрудник): «Ответственный юрист» — только действующий юрист ОСП (utils/contractLawyer.js).
 // numberAuto — номер договора не повторяется, следит база (миграция 20270431): повтор — ошибка строки, а не предупреждение.
 // kinds — в базе есть вид договора (та же миграция): в шаблоне и отчёте — колонка «Вид договора», у договора пишется вид.
+// numbersBlock — причина, по которой numberAuto и kinds пока неизвестны: файл не выбирают и шаблон не скачивают; onRetryNumbers —
+// проверить ещё раз.
 // signalReview — на сервере включена сверка с Signal и у человека есть право её вести (решает страница): после загрузки сервер
 // сверяет созданные документы по снимку, итог — строкой в окне результата. Без него импорт как раньше.
-function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, numberAuto = false, kinds = false, signalReview = false, onClose, onImported }) {
+function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, numberAuto = false, kinds = false, numbersBlock = '', onRetryNumbers = null, signalReview = false, onClose, onImported }) {
   const { userProfile } = useRole()
   const [step, setStep] = useState('select')     // select | preview | result
   const [fileName, setFileName] = useState('')
@@ -295,6 +297,9 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
   function checkAllWarns(on) {
     setChecked(on ? new Set(warnRows.map((r) => r.excelRow)) : new Set())
   }
+
+  // Файл выбирают, когда есть всё, по чему он разбирается.
+  const waiting = existingNumbers == null || !refsReady || !!numbersBlock
 
   function downloadTemplate() {
     const headers = importColumns(kinds).map((c) => c.header)
@@ -479,14 +484,20 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
                 </p>
               )}
               <div className="cim-select-actions">
-                <button type="button" className="btn-secondary" onClick={downloadTemplate}>Скачать шаблон</button>
-                <label className={`btn-primary cim-file-label${existingNumbers == null || !refsReady ? ' is-disabled' : ''}`}>
+                <button type="button" className="btn-secondary" onClick={downloadTemplate} disabled={!!numbersBlock}>Скачать шаблон</button>
+                <label className={`btn-primary cim-file-label${waiting ? ' is-disabled' : ''}`}>
                   Выбрать файл .xlsx
-                  <input type="file" accept=".xlsx" onChange={handleFile} disabled={existingNumbers == null || !refsReady} hidden />
+                  <input type="file" accept=".xlsx" onChange={handleFile} disabled={waiting} hidden />
                 </label>
               </div>
               {loadError && <p className="cim-error">{loadError}</p>}
-              {(existingNumbers == null || !refsReady) && !loadError && <p className="cim-loading">Загрузка справочников…</p>}
+              {onRetryNumbers && (
+                <p className="cim-error" role="alert">
+                  {numbersBlock}{' '}
+                  <button type="button" className="qfilter" onClick={onRetryNumbers}>Повторить</button>
+                </p>
+              )}
+              {waiting && !loadError && !onRetryNumbers && <p className="cim-loading">Загрузка справочников…</p>}
               {parseError && <p className="cim-error">{parseError}</p>}
             </div>
           )}
@@ -512,7 +523,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
                     </div>
                   </div>
                   <p className="cim-hint">Отметьте строки, которые всё равно нужно создать. {numberAuto
-                    ? 'Пустой номер останется пустым — его можно присвоить потом в форме договора.'
+                    ? 'Пустой номер останется пустым — его можно присвоить потом в форме договора, а у завершённого — только после возврата из «Завершено».'
                     : 'Повторный номер создаёт новый самостоятельный договор — существующий не меняется.'}</p>
                   <div className="cim-warn-table-wrap">
                     <table className="cim-warn-table">

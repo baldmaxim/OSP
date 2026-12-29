@@ -14,6 +14,20 @@ export function isMissingNumbering(err) {
     || (/contract_number_counters|contract_code/.test(msg) && /does not exist|schema cache/.test(msg))
 }
 
+// Колонки номера и вида договора (миграция 20270431) спрашиваются у базы отдельным запросом, а не угадываются по строкам реестра:
+// реестр бывает пуст, не загрузился или без строк в охвате человека. «Колонки нет» — миграции нет; при любой другой ошибке ответ
+// неизвестен, и она уходит вызывающему. → { numberAuto, kinds }.
+export async function loadContractNumberColumns() {
+  const has = async (column) => {
+    const { error } = await db.from('contracts').select(column).limit(1)
+    if (!error) return true
+    if (error.code === '42703' || error.code === 'PGRST204') return false
+    throw error
+  }
+  const [numberAuto, kinds] = await Promise.all([has('number_source'), has('contract_kind')])
+  return { numberAuto, kinds }
+}
+
 // Все счётчики разом: строка — код объекта и год, их десятки. → { counters, supported }.
 export async function loadNumberCounters() {
   try {

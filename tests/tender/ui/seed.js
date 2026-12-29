@@ -1524,6 +1524,10 @@ if (CONTRACTS > 0) {
 // стенда внесены до неё: вид у них пуст.
 // &contractNumbering=legacy — миграции нет: колонки кода и таблицы счётчика нет.
 const NUMBERING = params.get('contractNumbering')
+// Колонок номера и вида (20270431) нет во всех стендах, кроме auto: страница спрашивает их отдельным запросом, а не по строкам.
+if (NUMBERING !== 'auto') {
+  window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), contracts: [...(window.__fakeMissingColumns?.contracts || []), 'number_source', 'contract_kind'] }
+}
 if (NUMBERING === 'legacy') {
   window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), objects: ['contract_code'] }
   window.__fakeErrors = { ...(window.__fakeErrors || {}),
@@ -1539,7 +1543,8 @@ if (NUMBERING === 'legacy') {
   ]
   const prevHold = window.__fakeHold
   const auto = NUMBERING === 'auto'
-  if (auto) {
+  // contracts=0 — пустой реестр.
+  if (auto && CONTRACTS > 0) {
     const yy = String(year % 100).padStart(2, '0')
     for (const c of fdb.contracts) Object.assign(c, { number_source: null, contract_kind: null })
     // ctr-5 — без номера; ctr-7 — номер присвоен базой; ctr-4 (объект без кода) — номер по схеме другого объекта.
@@ -1580,6 +1585,7 @@ if (NUMBERING === 'legacy') {
       }
     } else if (row.number_source === 'assign') {
       if (own(old.contract_number)) { row.contract_number = old.contract_number; row.number_source = old.number_source; return null }
+      if (kind && !codeKey(object?.contract_code)) return refuse('23514', 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор')
       return issue()
     } else if ((number || '') !== (old.contract_number || '')) {
       if (locked && !admin) return refuse('42501', 'Номер этого договора меняет администратор')

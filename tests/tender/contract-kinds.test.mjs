@@ -3,8 +3,9 @@
 // объектом; у внесённого без вида «Присвоить» сначала просит выбрать вид; номер другого вида — «Присвоить по новому виду», вид и
 // объект сразу — одна кнопка. Вид виден в форме, карточке и окне «Нумерация договоров»; импорт — необязательная колонка «Вид
 // договора». Без миграции всего этого нет. Стенд: contracts=24&contractNumbering=auto (у obj-1 код СЕВ, выдано 004; у obj-2 кода
-// нет); contractNumbering=1 — до миграции. Номер по схеме без вида и счётчики — contract-numbering.test.mjs, правила —
-// tests/contracts/contract-numbering.test.mjs.
+// нет); contractNumbering=1 — до миграции; contracts=0 — пустой реестр. Есть ли колонки номера и вида, страница спрашивает у базы
+// отдельно от строк реестра; открытая форма не отправляет номер, который не трогали. Номер по схеме без вида и счётчики —
+// contract-numbering.test.mjs, правила — tests/contracts/contract-numbering.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -65,18 +66,20 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
     await stand?.server.close()
   })
 
-  const open = async (query, { viewport = { width: 1600, height: 1000 }, card = false } = {}) => {
+  const open = async (query, { viewport = { width: 1600, height: 1000 }, card = false, empty = false, init = null } = {}) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, acceptDownloads: true })
     const page = await context.newPage()
     page.setDefaultTimeout(15000)
     const errors = []
     const dialogs = []
     page.on('pageerror', (e) => errors.push(e.message))
-    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource|счётчики номеров/.test(msg.text())) errors.push(msg.text()) })
+    page.on('console', (msg) => { if (msg.type() === 'error' && !/Failed to load resource|счётчики номеров|Не удалось проверить колонки/.test(msg.text())) errors.push(msg.text()) })
     page.on('dialog', async (d) => { dialogs.push(d.message()); await (page.__answer === false ? d.dismiss() : d.accept()) })
     await page.addInitScript(() => { try { localStorage.clear() } catch { /* нет */ } })
+    if (init) await page.addInitScript(init)
     await page.goto(`${card ? stand.url.replace('index.html', 'contract-card-stand.html') : stand.url}?${query}`)
     if (card) await page.locator('.info-row', { hasText: 'Путь к папке' }).waitFor({ timeout: 120000 })
+    else if (empty) await page.locator('.cr-header-actions button', { hasText: '+ Добавить договор' }).waitFor({ timeout: 120000 })
     else await page.locator('.contracts-table tbody tr.contract-row, .contracts-table tbody tr').first().waitFor({ timeout: 120000 })
     return { page, errors, dialogs, close: () => context.close().catch(() => {}) }
   }
@@ -277,15 +280,151 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
     } finally { await close() }
   })
 
-  it('у ДС вида нет: ни списка в форме, ни вида в записи', async () => {
-    const { page, errors, close } = await open(AUTO)
+  // Что страница отправила в contracts — копия снимается до того, как стенд (вместо триггера) поправит строку.
+  const spy = (page) => page.evaluate(() => {
+    const prev = window.__fakeHold
+    window.__sent = []
+    window.__fakeHold = (q) => {
+      if (q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) window.__sent.push(JSON.parse(JSON.stringify(q.op === 'insert' ? q.payload[0] : q.patch)))
+      return prev?.(q) || {}
+    }
+  })
+  const sent = (page) => page.evaluate(() => window.__sent)
+
+  it('у ДС вида нет: ни списка в форме, ни вида и просьбы о номере в записи', async () => {
+    const { page, errors, dialogs, close } = await open(AUTO)
     try {
+      await spy(page)
       await openForm(page)
       await page.locator('.modal form select[name="record_type"]').selectOption('ds_extra')
       assert.equal(await page.locator(KIND).count(), 0)
-      await page.locator('.modal form select[name="record_type"]').selectOption('dp')
-      assert.equal(await page.locator(KIND).count(), 1)
+      await page.locator('.modal .contract-parent-picker .fdrop-trigger').click()
+      await page.locator('.fdrop-panel .fdrop-search').fill('4')
+      await page.locator('.fdrop-panel .fdrop-option').first().click()
+      await page.locator('.modal input[name="contract_number"]').fill('9')
+      await submit(page)
+      await page.locator('.modal').waitFor({ state: 'detached' })
+      const [made] = await sent(page)
+      assert.deepEqual({ type: made.record_type, parent: made.parent_contract_id, number: made.contract_number },
+        { type: 'ds_extra', parent: 'ctr-4', number: '9' })
+      assert.equal('contract_kind' in made, false, 'вид ДС не отправляется')
+      assert.equal('number_source' in made, false)
+      assert.deepEqual(dialogs, [])
       assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Пока форма открыта, номер договору присвоили (коллега, заявка): правка другого поля его не трогает.
+  for (const [who, query] of [['юрист', LAWYER], ['администратор', AUTO]]) {
+    it(`открытая форма, ${who}: нетронутый номер не отправляется — присвоенный тем временем остаётся`, async () => {
+      const { page, errors, dialogs, close } = await open(query)
+      try {
+        await spy(page)
+        await openEdit(page, 5)
+        await page.evaluate((number) => Object.assign(window.__fakeDb.contracts.find((c) => c.id === 'ctr-5'),
+          { contract_number: number, number_source: 'scheme', contract_kind: 'podryad' }), NO(5))
+        await page.locator('.modal textarea[name="work_name"]').fill('Правка другого поля')
+        await submit(page)
+        await saved(page)
+        assert.deepEqual(await row(page, 'ctr-5'), { number: NO(5), source: 'scheme', kind: 'podryad' })
+        const [patch] = await sent(page)
+        assert.equal(patch.work_name, 'Правка другого поля')
+        for (const key of ['contract_number', 'number_source', 'contract_kind']) assert.equal(key in patch, false, key)
+        assert.deepEqual(dialogs, [])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  it('изменённый номер отправляется, в том числе стёртый', async () => {
+    const { page, errors, dialogs, close } = await open(AUTO)
+    try {
+      await spy(page)
+      await openEdit(page, 1)
+      await page.locator(NUMBER).fill('1/26-а')
+      await submit(page)
+      await saved(page)
+      await openEdit(page, 1)
+      await page.locator(NUMBER).fill('')
+      await submit(page)
+      await saved(page)
+      assert.deepEqual((await sent(page)).map((p) => p.contract_number), ['1/26-а', null])
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  const history = (page) => page.evaluate(() => window.__fakeDb.contract_audit_log.map((e) => e.description))
+
+  it('«История»: ручная смена вида названа, как смена контрагента', async () => {
+    const { page, errors, close } = await open(LAWYER)
+    try {
+      await openEdit(page, 7)
+      await page.locator(KIND).selectOption('service')
+      await submit(page)
+      await saved(page)
+      await openEdit(page, 1)
+      await page.locator(KIND).selectOption('lease')
+      await submit(page)
+      await saved(page)
+      await openEdit(page, 1)
+      await submit(page)
+      await saved(page)
+      await page.waitForFunction(() => (window.__fakeDb.contract_audit_log || []).length === 3)
+      assert.deepEqual(await history(page), [
+        'Обновлены данные документа (договор). Вид договора: Подряд → Услуги',
+        'Обновлены данные документа (договор). Вид договора: — → Аренда',
+        'Обновлены данные документа (договор)',
+      ])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const [who, query] of [['юрист', LAWYER], ['администратор', AUTO]]) {
+    it(`завершённый без номера или вида, ${who}: не зовём заполнять — сначала вернуть из «Завершено»`, async () => {
+      const { page, errors, close } = await open(query)
+      try {
+        await page.evaluate(() => {
+          const patch = (id, over) => Object.assign(window.__fakeDb.contracts.find((c) => c.id === id), { status: 'completed', ...over })
+          patch('ctr-5', {})
+          patch('ctr-2', {})
+          patch('ctr-7', { contract_number: null, number_source: 'import' })
+        })
+        // Реестр перечитывается после сохранения любого договора.
+        await openEdit(page, 1)
+        await submit(page)
+        await saved(page)
+        await page.waitForFunction(() => document.querySelector('[data-tab="completed"] .cr-status-count')?.innerText === '3')
+        for (const [id, text] of [
+          [5, 'Без номера и вида договора. Договор завершён: чтобы указать их, сначала верните его из «Завершено».'],
+          [2, 'Вид договора не указан. Договор завершён: чтобы указать вид, сначала верните его из «Завершено».'],
+          [7, 'Без номера. Договор завершён: чтобы присвоить номер, сначала верните его из «Завершено».'],
+        ]) {
+          await openEdit(page, id)
+          assert.equal(await hint(page), text, `ctr-${id}`)
+          assert.equal(await page.locator(KIND).isDisabled(), true)
+          assert.equal(await page.locator('.cnum-apply').count(), 0)
+          await page.locator('.modal-close').click()
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
+
+  it('«Присвоить», а код у объекта уже сняли: отказ базы показан, кнопка уходит', async () => {
+    const { page, errors, dialogs, close } = await open(LAWYER)
+    try {
+      await openEdit(page, 5)
+      await page.locator(KIND).selectOption('lease')
+      await page.locator('.cnum-apply').click()
+      await page.evaluate(() => { window.__fakeDb.objects.find((o) => o.id === 'obj-1').contract_code = null })
+      await submit(page)
+      await page.locator('.cnum-apply').waitFor({ state: 'detached' })
+      assert.equal(await hint(page), 'Без номера — договор подсветится в реестре.')
+      assert.deepEqual(dialogs, ['Ошибка: Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор'])
+      assert.equal(await page.locator(NUMBER).inputValue(), '')
+      assert.deepEqual(await row(page, 'ctr-5'), { number: null, source: null, kind: null })
+      assert.deepEqual(errors.filter((e) => !/Ошибка сохранения договора/.test(e)), [])
     } finally { await close() }
   })
 
@@ -378,6 +517,131 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
   }
   const imported = (page) => page.evaluate(() => window.__fakeDb.contracts.filter((c) => /^ВИД-/.test(c.contract_number))
     .map((c) => [c.contract_number, 'contract_kind' in c ? c.contract_kind : 'нет колонки']))
+
+  const lastRows = (page, count) => page.evaluate((n) => window.__fakeDb.contracts.slice(-n)
+    .map((c) => [c.contract_number || null, c.number_source ?? null, c.contract_kind ?? null]), count)
+
+  // Колонки номера и вида спрашиваются отдельно: по пустому или не прочитанному реестру их не угадать.
+  const registryFails = () => {
+    window.__fakeHold = (q) => (q.table === 'contracts' && q.op === 'select' && String(q.cols).startsWith('*') ? { error: { code: '08006', message: 'Сбой связи с базой' } } : {})
+  }
+  for (const [what, query, init] of [
+    ['реестр пуст', 'route=/contracts/registry&contracts=0&latency=0&contractNumbering=auto&asRole=lawyer', null],
+    ['реестр не загрузился', LAWYER, registryFails],
+  ]) {
+    it(`${what}: форма после миграции — вид и номер по схеме`, async () => {
+      const { page, errors, dialogs, close } = await open(query, { empty: true, init })
+      try {
+        await openForm(page)
+        await page.locator(KIND).selectOption('lease')
+        assert.equal(await page.locator(NUMBER).getAttribute('readonly'), '')
+        await pickObject(page, 'Северный квартал')
+        await preview(page, NO(1, 'ДА'))
+        await pickCounterparty(page)
+        await submit(page)
+        await saved(page)
+        assert.deepEqual(await inserted(page), { number: NO(1, 'ДА'), source: 'scheme', kind: 'lease' })
+        assert.deepEqual(dialogs, [])
+        assert.deepEqual(errors.filter((e) => !/Ошибка загрузки договоров/.test(e)), [])
+      } finally { await close() }
+    })
+  }
+
+  it('реестр пуст: импорт юриста берёт номера из файла, вид — из колонки, пустой номер остаётся пустым', async () => {
+    const { page, errors, close } = await open('route=/contracts/registry&contracts=0&latency=0&contractNumbering=auto&asRole=lawyer', { empty: true })
+    try {
+      const modal = await importWindow(page)
+      await modal.locator('input[type="file"]').setInputFiles(workbook(cols, [
+        dpRow('15/24', 'Подряд'), dpRow('', 'Аренда'), dpRow('ВИД-9', 'Чепуха'),
+      ]))
+      const confirm = page.locator('.cim-footer .btn-primary', { hasText: 'Завершить импорт' })
+      await confirm.waitFor({ timeout: 60000 })
+      const text = await modal.innerText()
+      assert.match(text, /Вид договора «Чепуха»/)
+      assert.match(text, /Пустой номер останется пустым — его можно присвоить потом в форме договора, а у завершённого — только после возврата из «Завершено»\./)
+      await modal.locator('button', { hasText: 'Отметить все' }).click()
+      await confirm.click()
+      await page.locator('.cim-result-big', { hasText: 'Создано договоров: 2' }).waitFor({ timeout: 60000 })
+      assert.deepEqual(await lastRows(page, 2), [['15/24', 'import', 'podryad'], [null, 'import', 'lease']])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // Проверка колонок сама не удалась: не «миграции нет», а «неизвестно».
+  const probeFails = () => {
+    window.__probeFails = true
+    window.__fakeHold = (q) => (window.__probeFails && q.table === 'contracts' && q.op === 'select' && ['number_source', 'contract_kind'].includes(q.cols)
+      ? { error: { code: '08006', message: 'Сбой связи с базой' } } : {})
+  }
+  const BLOCK = 'Не удалось проверить, как присваиваются номера договоров: Сбой связи с базой. Пока это не проверено, сохранить договор и загрузить файл нельзя.'
+
+  it('колонки не проверены: договор не сохранить и файл не выбрать, ДС — можно; «Повторить» всё возвращает', async () => {
+    const { page, errors, dialogs, close } = await open(AUTO, { init: probeFails })
+    try {
+      const button = page.locator('.modal form button[type="submit"]')
+      const block = page.locator('.modal form .cnum-block')
+      for (const edit of [false, true]) {
+        if (edit) await openEdit(page, 1)
+        else await openForm(page)
+        assert.equal((await block.innerText()).replace(/\s*Повторить$/, ''), BLOCK)
+        assert.equal(await button.isDisabled(), true)
+        assert.equal(await page.locator(KIND).count(), 0)
+        await page.locator('.modal-close').click()
+      }
+      await openForm(page)
+      await page.locator('.modal form select[name="record_type"]').selectOption('ds_extra')
+      assert.equal(await block.count(), 0)
+      assert.equal(await button.isDisabled(), false)
+      await page.locator('.modal-close').click()
+
+      await page.locator('.contracts-docs-btn').click()
+      await page.locator('.tdm-card', { hasText: 'Импорт из Excel' }).click()
+      const win = page.locator('.cim-modal')
+      await win.locator('.cim-error', { hasText: BLOCK }).waitFor({ timeout: 60000 })
+      assert.equal(await win.locator('input[type="file"]').isDisabled(), true)
+      assert.equal(await win.locator('button', { hasText: 'Скачать шаблон' }).isDisabled(), true)
+      await page.evaluate(() => { window.__probeFails = false })
+      await win.locator('button', { hasText: 'Повторить' }).click()
+      await page.waitForFunction(() => document.querySelector('.cim-modal input[type="file"]')?.disabled === false, null, { timeout: 60000 })
+      assert.equal(await win.locator('.cim-error').count(), 0)
+      assert.equal((await template(page, win)).at(-1), 'Вид договора')
+      await win.locator('.modal-close').click()
+
+      await openForm(page)
+      assert.equal(await block.count(), 0)
+      assert.equal(await button.isDisabled(), false)
+      assert.equal(await page.locator(KIND).count(), 1)
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('колонки не проверены: «Повторить» в форме', async () => {
+    const { page, errors, close } = await open(LAWYER, { init: probeFails })
+    try {
+      await openForm(page)
+      await page.evaluate(() => { window.__probeFails = false })
+      await page.locator('.modal form .cnum-block button', { hasText: 'Повторить' }).click()
+      await page.locator(KIND).waitFor()
+      assert.equal(await page.locator('.cnum-block').count(), 0)
+      assert.equal(await page.locator('.modal form button[type="submit"]').isDisabled(), false)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('миграции нет, реестр пуст: форма и импорт прежние, ничего не заблокировано', async () => {
+    const { page, errors, close } = await open('route=/contracts/registry&contracts=0&latency=0&contractNumbering=1', { empty: true })
+    try {
+      await openForm(page)
+      assert.equal(await page.locator(KIND).count(), 0)
+      assert.equal(await page.locator('.cnum-block').count(), 0)
+      assert.equal(await page.locator('.modal form button[type="submit"]').isDisabled(), false)
+      await page.locator('.modal-close').click()
+      const win = await importWindow(page)
+      assert.doesNotMatch(await win.innerText(), /Вид договора/)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 
   for (const [who, query] of [['юрист', LAWYER], ['администратор', AUTO]]) {
     it(`импорт, ${who}: колонка «Вид договора»; неизвестное значение — ошибка строки, пусто — не указан`, async () => {

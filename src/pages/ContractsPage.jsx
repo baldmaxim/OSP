@@ -12,11 +12,11 @@ import DocStorageStructureModal from '../components/DocStorageStructureModal'
 import ContractDocsModal from '../components/ContractDocsModal'
 import ContractNumberingModal from '../components/ContractNumberingModal'
 import {
-  CONTRACT_KINDS, DEFAULT_KIND, codeKey, contractKindEnabled, fullNumberKey, isNumberLocked, isNumberRepeat, isSchemeNumberTaken, kindMark,
-  manualNumberWarnings, nextContractNumber, numberAutoEnabled, parseSchemeNumber,
+  CONTRACT_KINDS, DEFAULT_KIND, codeKey, fullNumberKey, isNumberLocked, isNumberRepeat, isSchemeNumberTaken, kindLabel, kindMark,
+  manualNumberWarnings, nextContractNumber, parseSchemeNumber,
   numberKey, parseContractNumber,
 } from '../utils/contractNumbering'
-import { isMissingNumbering, loadNumberCounters } from '../services/contractNumbering'
+import { isMissingNumbering, loadContractNumberColumns, loadNumberCounters } from '../services/contractNumbering'
 import DpRequestCreateButton from '../components/dpRequests/DpRequestCreateButton'
 import { CONTRACTS_STRUCTURE } from '../utils/docStorageStructures'
 import { IconDocsStack, IconSearch, IconObject, IconJoint, IconUser } from '../components/icons/ToolbarIcons'
@@ -319,6 +319,9 @@ function ContractRegistry() {
   // numberManual — номер в форме набрал человек (в том числе стёр): пока не набрал, форма нового договора сама ставит
   // следующий номер выбранного объекта и меняет его при смене объекта; «Подставить» возвращает подстановку.
   const [numbering, setNumbering] = useState({ supported: null, counters: [], missing: false })
+  // Есть ли колонки номера и вида (loadContractNumberColumns): null — ответа ещё нет, { error } — проверить не удалось. Пока ответа
+  // нет, договор не сохраняют и из Excel не загружают: иначе новая страница повела бы себя как прежняя.
+  const [numberColumns, setNumberColumns] = useState(null)
   const [showNumbering, setShowNumbering] = useState(false)
   const [numberManual, setNumberManual] = useState(false)
   // «Присвоить» в форме уже внесённого договора: номер выдаст база при сохранении (миграция 20270431).
@@ -398,6 +401,7 @@ function ContractRegistry() {
     // (фильтр) и юристы ОСП (юрист в строке).
     fetchContracts()
     fetchObjects()
+    checkNumberColumns()
     fetchOspLawyers()
       .then(list => setEmployees(employeesById(list)))
       .catch(err => console.error('Ошибка загрузки юристов ОСП:', err.message))
@@ -490,6 +494,16 @@ function ContractRegistry() {
       const failed = { supported: false, counters: [], missing: false }
       setNumbering(failed)
       return failed
+    }
+  }
+
+  const checkNumberColumns = async () => {
+    setNumberColumns(null)
+    try {
+      setNumberColumns(await loadContractNumberColumns())
+    } catch (err) {
+      console.error('Не удалось проверить колонки номера и вида договора:', err.message)
+      setNumberColumns({ error: err.message })
     }
   }
 
@@ -910,9 +924,13 @@ function ContractRegistry() {
   // Подразделение договора (миграция 20261112): колонки ещё нет — ни плашки, ни фильтра.
   const divisionEnabled = useMemo(() => contractDivisionEnabled(contracts), [contracts])
   // Номер договора присваивает база (миграция 20270431); нет колонки — номер подставляет форма, как раньше.
-  const numberAuto = useMemo(() => numberAutoEnabled(contracts), [contracts])
+  const numberAuto = !!numberColumns?.numberAuto
   // Вид договора (миграция 20270431): колонки нет — ни списка, ни видов в номерах.
-  const kindsEnabled = useMemo(() => contractKindEnabled(contracts), [contracts])
+  const kindsEnabled = !!numberColumns?.kinds
+  // Почему пока нельзя сохранить договор и загрузить файл; пусто — можно. У ДС номер свой, их это не касается.
+  const numberColumnsBlock = numberColumns?.error
+    ? `Не удалось проверить, как присваиваются номера договоров: ${numberColumns.error}. Пока это не проверено, сохранить договор и загрузить файл нельзя.`
+    : numberColumns ? '' : 'Загрузка справочников…'
   const divisionOf = useCallback((doc) => contractDivisionOf(doc, docIndex.byId), [docIndex])
   const divisionFilterOn = divisionEnabled && filterDivisions.length > 0
 
@@ -1298,6 +1316,8 @@ function ContractRegistry() {
         }
       }
     }
+    // Колонки номера и вида не проверены — договор не сохраняем (кнопка формы в это время тоже выключена).
+    if (!isDsForm && numberColumnsBlock) return
     // Объект выбирается кастомным пикером (не <select required>), поэтому проверяем сами.
     if (!formData.object_id) {
       alert('Выберите объект работ')
@@ -1370,6 +1390,9 @@ function ContractRegistry() {
         contract_number: baseAssigns ? editingContract?.contract_number ?? null : typedNumber || null,
         ...(baseAssigns && editingContract ? { number_source: 'assign' } : {}),
       }
+      // Номер внесённого документа отправляется, только если его изменили в форме или нажато «Присвоить»: открытая форма не должна
+      // стирать номер, который тем временем присвоили коллега или база.
+      if (editingContract && !baseAssigns && typedNumber === String(editingContract.contract_number ?? '').trim()) delete payload.contract_number
 
       const docWord = isDsForm ? DOC_TYPE_LABEL[formData.record_type] : 'договор'
       let contractId = editingContract?.id
@@ -1385,7 +1408,9 @@ function ContractRegistry() {
         const partyBefore = editingContract.counterparty_id || null
         const partyChange = partyBefore !== payload.counterparty_id
           ? `. Контрагент: ${partyLabel(contractParties(editingContract)[0])} → ${partyLabelById(formCounterpartyIds[0])}` : ''
-        await logContractEvent(contractId, 'field_updated', { description: `Обновлены данные документа (${docWord})${partyChange}${numberChange}` })
+        const kindChange = sendKind
+          ? `. Вид договора: ${kindLabel(editingContract.contract_kind) || '—'} → ${kindLabel(kind) || '—'}` : ''
+        await logContractEvent(contractId, 'field_updated', { description: `Обновлены данные документа (${docWord})${partyChange}${kindChange}${numberChange}` })
       } else {
         let { data, error } = await db.from('contracts').insert([payload]).select('id, display_id, contract_number').single()
         // Подставленный номер успел взять другой договор (коллега сохранил раньше): база отказала по уникальности —
@@ -1461,7 +1486,7 @@ function ContractRegistry() {
       if (editingContract && !isDsForm) await followPartyChange(editingContract, payload.counterparty_id)
 
       const savedRoot = parentDoc ? docIndex.byId.get(parentDoc.root_contract_id) || parentDoc : null
-      const savedLabel = docIdText({ ...payload, display_id: savedDisplayId }, savedRoot?.display_id)
+      const savedLabel = docIdText({ contract_number: typedNumber, ...payload, display_id: savedDisplayId }, savedRoot?.display_id)
       setShowModal(false)
       setEditingContract(null)
       setAmendmentTarget(null)
@@ -1492,6 +1517,8 @@ function ContractRegistry() {
       }
       console.error('Ошибка сохранения договора:', error.message)
       alert(labelDocIds(contractLawyerSaveError(error), idIndex))
+      // Кода у объекта уже нет (сняли, пока форма открыта): перечитываем объекты — «Присвоить» уходит, подпись называет причину.
+      if (/^Номер не присвоен/.test(error.message)) { setNumberAssign(false); fetchObjects() }
     }
   }
 
@@ -1814,6 +1841,12 @@ function ContractRegistry() {
     const typed = formData.contract_number.trim()
     if (assignActive) return { state: 'assign', text: `Номер присвоится при сохранении — следующий по счётчику ${schemeNext.year} года (код ${schemeNext.code}).` }
     if (editingContract) {
+      // Завершённый заморожен: ни номер, ни вид здесь не меняются — не зовём их заполнять.
+      if (formFrozen && (!typed || needsKind)) {
+        const [lack, aim] = !typed && needsKind ? ['Без номера и вида договора', 'указать их']
+          : !typed ? ['Без номера', 'присвоить номер'] : ['Вид договора не указан', 'указать вид']
+        return { state: 'locked', text: `${lack}. Договор завершён: чтобы ${aim}, сначала верните его из «Завершено».` }
+      }
       if (kindAsked && needsKind && numberCanAssign) return { state: 'need-kind', text: 'Сначала выберите вид договора — от него зависит номер.' }
       if (!numberTypable) {
         const from = { scheme: 'Номер присвоен по схеме объекта', manual: 'Номер вписал администратор', request: 'Номер из заявки на проверку' }[editingContract.number_source]
@@ -2626,6 +2659,8 @@ function ContractRegistry() {
             refsReady={formRefsReady}
             numberAuto={numberAuto}
             kinds={kindsEnabled}
+            numbersBlock={numberColumnsBlock}
+            onRetryNumbers={numberColumns?.error ? checkNumberColumns : null}
             signalReview={signalCanEdit}
             onClose={() => setShowImportModal(false)}
             onImported={() => { setShowImportModal(false); fetchContracts() }}
@@ -3176,11 +3211,18 @@ function ContractRegistry() {
                 )}
               </div>
 
+              {!isDsForm && numberColumnsBlock && (
+                <div className="ds-frozen-note cnum-block" role="alert">
+                  {numberColumnsBlock}{' '}
+                  {numberColumns?.error && <button type="button" className="cnum-apply" onClick={checkNumberColumns}>Повторить</button>}
+                </div>
+              )}
+
               <div className="modal-footer">
                 <button type="button" className="btn-secondary" onClick={() => { setShowModal(false); setEditingContract(null) }}>
                   Отмена
                 </button>
-                <button type="submit" className="btn-primary">
+                <button type="submit" className="btn-primary" disabled={!isDsForm && !!numberColumnsBlock}>
                   {editingContract ? 'Сохранить' : 'Добавить'}
                 </button>
               </div>
