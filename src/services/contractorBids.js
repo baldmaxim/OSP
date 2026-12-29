@@ -281,11 +281,12 @@ export async function loadOrgCardPreview(counterpartyId) {
   return company.data ? { ...company.data, contacts: contacts.data || [] } : null
 }
 
-// Сведения о своей компании (миграции 20261204, 20261226). null — функции ещё нет.
+// Сведения о своей компании (миграции 20261204, 20261226). null — функции ещё нет; отказ в доступе и сбой — ошибка: «не прочиталась» не то же,
+// что «карточки нет».
 export async function loadOrgCard() {
   const { data, error } = await db.rpc('contractor_org_card')
   if (error) {
-    if (isMissingBids(error) || /contractor_org_card/.test(String(error.message || ''))) return null
+    if (isMissingBids(error)) return null
     throw error
   }
   return (Array.isArray(data) ? data[0] : data) || null

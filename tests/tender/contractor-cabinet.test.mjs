@@ -1148,6 +1148,31 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  // Расценка с непрочитанными сведениями о компании: плашка с повтором и кнопка подтверждения; анкета № 857 организации в «базе».
+  const companyNote = (page) => page.locator('.bid-ws .bid-note', { hasText: 'Сведения о компании не загрузились' })
+  const confirmButton = (page) => page.locator('.bid-vs-wrap').getByRole('button', { name: 'Подтвердить' })
+  const confirmBlocked = async (page) => {
+    await companyNote(page).getByRole('button', { name: 'Повторить' }).waitFor({ timeout: 30000 })
+    // Подсказка кнопки появляется, когда прочитаны цены, анкета и отметка: к этому времени сверка анкеты уже прошла бы.
+    await page.locator('.kp-confirm[title="Сведения о компании не загрузились"]').waitFor({ timeout: 30000 })
+    assert.equal(await confirmButton(page).isDisabled(), true)
+  }
+  const companyErrors = (errors) => errors.filter((m) => !/Сбой чтения|permission denied|Ответы о компании/.test(m))
+
+  // Отказ в доступе к функции называет её в тексте — это не «функции нет».
+  it('отказ в доступе к карточке компании — тоже сбой чтения: анкета не переписывается, КП не подтверждается', async () => {
+    const { page, errors, close } = await open('&cardFail=denied&formLinks=1&companyStale=1&kpDone=1')
+    try {
+      await joinAndRead(page)
+      await page.waitForFunction(() => window.__bidCalls.some((c) => c.fn === 'bid_form_save'), null, { timeout: 30000 })
+      assert.deepEqual((await calls(page, 'bid_form_save')).map((c) => c.answers), [{ 'f-sro': 'да, 500 000 ₽' }])
+      await confirmBlocked(page)
+      assert.deepEqual(companyErrors(errors), [])
+    } finally {
+      await close()
+    }
+  })
+
   it('что изменилось в ВОР: отметки в строках и в сводке, убранное — списком, цену можно перенести; неподтверждённая версия — не в расценке', async () => {
     const { page, errors, close } = await open('&vorChanges=1&heldVor=1')
     try {
