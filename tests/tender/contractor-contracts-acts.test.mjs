@@ -544,6 +544,44 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  it('выбор позиции: Enter на поиске без находок ничего не выбирает, «Не переносить» — только стрелкой или нажатием', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    await openImport(page, upload('Объёмы.xlsx', workbook([['Наименование', 'Количество'], ['Погрузка мусора', 1], ['Монтаж перегородок', 5]])))
+    const search = picker(page, 2)
+    const skip = option(page, 2, 'skip')
+    // Строка под выбором: её называет поле для диктора.
+    const active = async () => {
+      const id = await search.getAttribute('aria-activedescendant')
+      return id && line(page, 2).locator(`[id="${id}"]`).getAttribute('data-row')
+    }
+    await search.focus()
+    await search.press('ArrowDown')
+    assert.equal(await active(), 't-1')
+    await search.fill('перегород')
+    assert.equal(await active(), 't-3')
+    await search.fill('такого нет')
+    await has(line(page, 2), 'Нет позиций по запросу')
+    assert.equal(await active(), null)
+    assert.equal(await skip.getAttribute('aria-selected'), 'false')
+    await search.press('Enter')
+    assert.equal(await line(page, 2).getByRole('listbox').count(), 1)
+    await has(line(page, 2), 'нет позиции')
+    assert.equal(await transfer(page).isDisabled(), true)
+    await search.press('ArrowDown')
+    assert.equal(await active(), 'skip')
+    assert.equal(await skip.getAttribute('aria-selected'), 'true')
+    // Новый набор снова снимает выбор.
+    await search.fill('такого нет совсем')
+    assert.equal(await active(), null)
+    await search.press('ArrowUp')
+    assert.equal(await active(), 'skip')
+    await search.press('Enter')
+    await has(line(page, 2), 'не переносится')
+    assert.equal(await transfer(page).isDisabled(), false)
+    await done()
+  })
+
   // ── Телефон и большая ПДЦ ─────────────────────────────────────────────────
 
   it('телефон 390: черновик с панелью шагов, выбор позиции касанием, ничего не выходит за край', async () => {

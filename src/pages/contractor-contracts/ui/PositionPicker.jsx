@@ -17,7 +17,7 @@ const titleOf = (option) => `${option.code} ${option.name}${option.part ? ` · $
 export default function PositionPicker({ options, byId, value, candidates, label, onChange }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [active, setActive] = useState(1)
+  const [moved, setMoved] = useState(null) // строка, на которую встали стрелками
   const listId = useId()
   const list = useRef(null)
 
@@ -30,14 +30,15 @@ export default function PositionPicker({ options, byId, value, candidates, label
   const offered = !words.length && candidates.length > 0
   const shown = offered ? candidates.map((id) => byId.get(id)) : found.slice(0, PAGE)
   const items = [{ id: SKIP }, ...shown]
-  const at = Math.min(active, items.length - 1)
+  // «Не переносить» по умолчанию не выбрано: Enter на поиске без находок иначе молча отказался бы от строки.
+  const at = moved == null ? (shown.length ? 1 : -1) : Math.min(moved, items.length - 1)
   const picked = byId.get(value)
   const text = picked ? titleOf(picked) : value === SKIP ? SKIP_LABEL : ''
 
   const show = (next = '') => {
     setOpen(true)
     setQuery(next)
-    setActive(1)
+    setMoved(null)
   }
   const close = () => setOpen(false)
   const choose = (id) => {
@@ -65,12 +66,12 @@ export default function PositionPicker({ options, byId, value, candidates, label
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key]
     if (step) {
       e.preventDefault()
-      if (open) setActive(Math.max(0, Math.min(items.length - 1, at + step)))
+      if (open) setMoved(Math.max(0, Math.min(items.length - 1, at + step)))
       else show()
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      if (open) choose(items[at].id)
-      else show()
+      if (!open) show()
+      else if (at >= 0) choose(items[at].id)
     }
   }
 
@@ -78,10 +79,10 @@ export default function PositionPicker({ options, byId, value, candidates, label
     <div className="ccn-pick" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) close() }}>
       <input
         type="text" role="combobox" className="ccn-pick-input" aria-label={label} aria-expanded={open} aria-controls={open ? listId : undefined}
-        aria-autocomplete="list" aria-activedescendant={open ? `${listId}-${at}` : undefined} autoComplete="off" spellCheck={false}
+        aria-autocomplete="list" aria-activedescendant={open && at >= 0 ? `${listId}-${at}` : undefined} autoComplete="off" spellCheck={false}
         value={open ? query : text} title={open ? undefined : text} placeholder={open ? 'Номер или наименование' : 'Выберите позицию ПДЦ'}
         onFocus={(e) => e.target.select()} onClick={() => { if (!open) show() }} onKeyDown={onKeyDown}
-        onChange={(e) => { if (open) { setQuery(e.target.value); setActive(1) } else show(e.target.value) }}
+        onChange={(e) => { if (open) { setQuery(e.target.value); setMoved(null) } else show(e.target.value) }}
       />
       {open && (
         <>
