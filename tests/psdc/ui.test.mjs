@@ -16,26 +16,11 @@ import { setupDatabase, pgAvailable, ROOT } from './lib/pg.mjs'
 import { createUser, createDocument } from './lib/fixtures.mjs'
 import { buildLegacyWorkbook, legacySample } from './lib/legacyWorkbook.mjs'
 import { startApiServer } from './ui/api-server.mjs'
+import { browserLaunchOptions } from '../tender/lib/stand.mjs'
 
 const XLSX = XLSXNs.read ? XLSXNs : XLSXNs.default
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const UI = path.join(HERE, 'ui')
-
-// Браузер Playwright, а если его сборка не скачана — установленные Chrome или Edge.
-function browserLaunchOptions() {
-  try {
-    if (fs.existsSync(chromium.executablePath())) return {}
-  } catch { /* сборка не установлена */ }
-  const candidates = [
-    process.env.PSDC_BROWSER,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-  ].filter(Boolean)
-  const found = candidates.find((p) => fs.existsSync(p))
-  return found ? { executablePath: found } : null
-}
 
 const launchOptions = browserLaunchOptions()
 const browserAvailable = () => launchOptions !== null
