@@ -201,16 +201,17 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
     { key: 'done', title: 'Предъ\u00adявлено', label: 'Предъявлено', width: 5.75, align: 'num' },
   ].filter(Boolean)
   const vatOfRow = (x, r) => vatWords(vatMode(x.derived.vatOf(r.partKey)))
-  // Когда общий итог не называет режим НДС или валюту, их называет сам договор — словами выгрузки.
+  // Когда общий итог не называет режим НДС или валюту, их называют договор и раздел — словами выгрузки.
   const oneCurrency = whole.currency != null
   const named = mixed || !oneCurrency
-  const symbolOf = (x) => (oneCurrency ? '' : `, ${currencySymbol(x.contract.currency)}`)
+  const symbolOf = (currency) => (oneCurrency ? '' : `, ${currencySymbol(currency)}`)
+  const pricesNote = ({ mode, currency }) => ` · ${mode === 'mixed' ? 'суммы без НДС' : `цены ${vatWords(mode)}`}${symbolOf(currency)}`
   const cell = ({ r }, { key }) => {
     const x = owner.get(r.id)
     switch (key) {
       case 'num': return r.code
       case 'name': return <>{r.name}{r.changed && <> <ChangeMark text={r.changed} /></>}</>
-      case 'contract': return <><Link className="vor-link" to={contractLink(x.contract.id)}>{x.contract.number || 'без номера'}</Link>{named && <span className="vor-sub">{vatOfRow(x, r)}{symbolOf(x)}</span>}</>
+      case 'contract': return <><Link className="vor-link" to={contractLink(x.contract.id)}>{x.contract.number || 'без номера'}</Link>{named && <span className="vor-sub">{vatOfRow(x, r)}{symbolOf(x.contract.currency)}</span>}</>
       case 'unit': return r.unit
       case 'vol': return qty(r.volume)
       case 'materials': return r.dm ? <DmMark /> : money(r.matCost)
@@ -224,19 +225,16 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
   const cells = (sum) => ({
     materials: hinted(sum, sum.materials), works: hinted(sum, sum.works), total: hinted(sum, mainOf(sum)), done: pct(sum.done, mainOf(sum)),
   })
-  const contractTitle = (x) => {
-    const own = perContract.get(x.contract.id).mode
-    return (
-      <>
-        {x.contract.number ? `№ ${x.contract.number}` : 'Без номера'}. {x.contract.subject}
-        {named && ` · ${own === 'mixed' ? 'суммы без НДС' : `цены ${vatWords(own)}`}${symbolOf(x)}`}
-      </>
-    )
-  }
-  // Раздел договоров одной валюты среди разных называет её в заголовке; из разных — суммы «—».
+  const contractTitle = (x) => (
+    <>
+      {x.contract.number ? `№ ${x.contract.number}` : 'Без номера'}. {x.contract.subject}
+      {named && pricesNote(perContract.get(x.contract.id))}
+    </>
+  )
+  // У раздела из разных валют суммы «—»: называть нечего.
   const sectionTitle = (row) => {
-    const { currency } = totalsFor(row.rows)
-    return <>{groupLabel(row)}{!oneCurrency && currency && ` · ${currencySymbol(currency)}`}</>
+    const sum = totalsFor(row.rows)
+    return <>{groupLabel(row)}{named && sum.currency && pricesNote(sum)}</>
   }
   const foot = shownTotals ? footTotals(shownTotals) : []
   const pick = (key) => (on) => setState(on ? key : '')
@@ -246,7 +244,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
     const note = !x.derived.pdc ? 'без ПДЦ' : x.read.status === 'error' ? 'не загрузился' : 'загружается…'
     // При разных режимах общий итог — «без НДС», а суммы договора — в его режиме: он назван у договора. При разных валютах
     // у договора названы и режим, и валюта.
-    const own = sums && (!oneCurrency || (mixed && sums.mode !== 'mixed')) ? ` · ${vatWords(sums.mode === 'mixed' ? 'without' : sums.mode)}${symbolOf(x)}` : ''
+    const own = sums && (!oneCurrency || (mixed && sums.mode !== 'mixed')) ? ` · ${vatWords(sums.mode === 'mixed' ? 'without' : sums.mode)}${symbolOf(x.contract.currency)}` : ''
     return { key: x.contract.id, label: `${contractNo(x.contract.number)}${own}. ${x.contract.subject}`, ...(sums ? { sums: totalSums(sums) } : { note }) }
   })
 

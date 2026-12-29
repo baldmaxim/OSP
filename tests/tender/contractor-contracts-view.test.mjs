@@ -302,8 +302,8 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await mixed.waitFor({ timeout: WAIT })
     await hasNot(mixed, '·')
     assert.equal(await mixed.locator('[title="Договоры в разных валютах"]', { hasText: '—' }).count(), 3, 'материалы, работы и итого раздела')
-    await has(sectionRow(page, 'Пусконаладка'), 'Пусконаладка · $')
-    await has(sectionRow(page, 'Отделка'), 'Отделка · ₽')
+    await has(sectionRow(page, 'Пусконаладка'), 'Пусконаладка · цены с НДС, $')
+    await has(sectionRow(page, 'Отделка'), 'Отделка · цены с НДС, ₽')
     await mixed.getByRole('button').click()
     await has(page.locator('.vor-grid tbody tr.vor-pos', { hasText: 'Монтаж' }).filter({ hasText: 'ДП-160' }), 'ДП-160 с НДС, $')
     await has(page.locator('.vor-grid tbody tr.vor-pos', { hasText: 'ДП-103' }).first(), 'ДП-103 без НДС, ₽')
@@ -311,7 +311,7 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await page.setViewportSize({ width: 390, height: 844 })
     const phone = page.locator('.vor-phone')
     await phone.waitFor({ timeout: WAIT })
-    await has(phone, 'Пусконаладка · $')
+    await has(phone, 'Пусконаладка · цены с НДС, $')
     await phone.locator('.vor-row-main', { hasText: 'Монтаж' }).click()
     await has(phone.locator('.vor-details').first(), 'ДП-160 с НДС, $')
     await screenTab(page, 'contracts').click()
@@ -335,6 +335,23 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await has(docs.filter({ hasText: 'ДП-171' }), '· цены с НДС, ₽')
     await has(docs.filter({ hasText: 'ДП-172' }), '· цены с НДС, €')
     await has(page.locator('.bid-vs-wrap'), '№ ДП-172 · с НДС, €. Поставка')
+    await done()
+  })
+
+  it('смета по объекту: раздел из договоров обоих режимов НДС назван «суммы без НДС», суммы прежние', async () => {
+    const part = (id, work) => ({ vat: '22', included: work, rows: [
+      { kind: 'section', id: `${id}-s`, number: '1', name: 'Общий раздел', parent: null },
+      { kind: 'work', id, number: '1.1', name: 'Монтаж', unit: 'шт', volume: '1', matPrice: 0, workPrice: 100, parent: `${id}-s` },
+    ] })
+    const { page, done } = await open('&object=co-8&view=sections', { extra: {
+      objects: [{ id: 'co-8', name: 'Два режима', address: 'Москва, ул. Пробная, 8' }],
+      contracts: [['c-in', 'ДП-181', true], ['c-out', 'ДП-182', false]].map(([id, contract_number, amount_includes_vat]) => (
+        contract(id, { object_id: 'co-8', contract_number, amount_includes_vat, work_name: 'Поставка', psdc_applied_id: `p-${id}` }))),
+      psdc: { 'p-c-in': part('in-1', true), 'p-c-out': part('out-1', false) },
+    } })
+    await sectionRow(page, 'Общий раздел').waitFor({ timeout: WAIT })
+    await has(sectionRow(page, 'Общий раздел'), 'Общий раздел · суммы без НДС')
+    await has(sectionRow(page, 'Общий раздел'), '181,97')
     await done()
   })
 
@@ -595,6 +612,17 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     assert.equal(await docs.count(), 0)
     await has(sectionRow(page, 'Фундаментная плита'), '1 590 850,00')
     await has(sectionRow(page, 'Фасад'), '5 640 000,00')
+    // Режимы разные — у каждого раздела названы цены, как у договора; одна валюта — без символа.
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await has(sectionRow(page, 'Фундаментная плита'), 'Фундаментная плита · цены с НДС')
+    await has(sectionRow(page, 'Фасад'), 'Фасад · цены без НДС')
+    await hasNot(sectionRow(page, 'Фасад'), '₽')
+    await page.setViewportSize({ width: 390, height: 844 })
+    const closed = (name) => page.locator('.vor-phone li.bid-kp-section', { hasText: name })
+    await closed('Фасад').waitFor({ timeout: WAIT })
+    await has(closed('Фундаментная плита'), 'Фундаментная плита · цены с НДС')
+    await has(closed('Фасад'), 'Фасад · цены без НДС')
+    await page.setViewportSize({ width: 1440, height: 900 })
     await sectionRow(page, 'Фасад').getByRole('button').click()
     await has(page.locator('.vor-grid tbody tr.vor-pos').first(), 'ДП-102 без НДС')
     const file = await download(page, () => page.getByRole('button', { name: 'Скачать смету' }).click())
