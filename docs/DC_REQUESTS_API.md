@@ -284,7 +284,9 @@ Read marks belong to employees and are not available to a key: `rpc/dc_request_t
 written on create or by `PATCH`, creates it or replaces its `body`, `author_name` and `created_at`; clearing `notes` keeps the
 message with the previous text. `author_user_id` is always `null`. `author_name` is the employee who made the last change,
 `API: внешняя программа` after a change made with a key (whatever the integration is called), or `null` if the author of an
-older note is unknown; `created_at` is the time of the last change. A `POST` with `is_note = true` returns `403` `42501` with
+older note is unknown; `created_at` is the time of the last change. For a note that existed before migration `20270427`, the
+author and time come from its latest `notes` history row only if `new_value` of that row equals the note (outer whitespace
+ignored); otherwise the author is `null` and the time is that of the row, or of the request creation if there is no row. A `POST` with `is_note = true` returns `403` `42501` with
 the hint `dc_request_note_locked`. The message is counted among the messages but is never shown as unread. It is not returned
 to employees bound to construction sites; the key receives it.
 

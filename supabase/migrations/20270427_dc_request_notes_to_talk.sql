@@ -97,13 +97,20 @@ CREATE TRIGGER dc_requests_note_mirror_update
   FOR EACH ROW WHEN (NEW.notes IS DISTINCT FROM OLD.notes) EXECUTE FUNCTION public.dc_requests_note_mirror();
 
 -- ── 4. Перенос накопленных примечаний ────────────────────────────────────────────────────────────────
--- Все заявки, и удалённые. Автор и время — из последней записи истории о примечании; без неё автор неизвестен, время — создание
--- заявки. Повтор не создаёт дублей и не трогает сообщение с тем же текстом.
+-- Все заявки, и удалённые. Смотрится только последняя запись истории о примечании:
+--   • в ней нынешний текст (без крайних пробелов) — автор и время из неё;
+--   • в ней другой текст или пусто (поле потом меняли мимо истории: ключ, прямой запрос) — автор неизвестен, время записи: последняя
+--     правка не раньше него. Более ранние записи не ищутся: подписать текст именем того, кто его не писал, нельзя;
+--   • записи нет — автор неизвестен, время создания заявки.
+-- Повтор не создаёт дублей и не трогает сообщение с тем же текстом.
 INSERT INTO public.dc_request_comments AS c (request_id, body, author_name, created_at, is_note)
-SELECT r.id, r.notes, nullif(btrim(h.changed_by_name), ''), coalesce(h.changed_at, r.created_at, now()), true
+SELECT r.id, r.notes, CASE WHEN h.same THEN nullif(btrim(h.changed_by_name), '') END, coalesce(h.changed_at, r.created_at, now()), true
 FROM public.dc_requests r
 LEFT JOIN LATERAL (
-  SELECT a.changed_by_name, a.changed_at FROM public.dc_request_audit_log a
+  SELECT a.changed_by_name, a.changed_at,
+         jsonb_typeof(a.new_value) = 'string'
+         AND regexp_replace(a.new_value #>> '{}', '^[[:space:]]+|[[:space:]]+$', '', 'g') = regexp_replace(r.notes, '^[[:space:]]+|[[:space:]]+$', '', 'g') AS same
+  FROM public.dc_request_audit_log a
   WHERE a.dc_request_id = r.id AND a.field_name = 'notes'
   ORDER BY a.changed_at DESC, a.id DESC LIMIT 1) h ON true
 WHERE r.notes ~ '[^[:space:]]'

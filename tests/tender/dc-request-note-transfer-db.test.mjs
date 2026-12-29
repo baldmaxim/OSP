@@ -4,7 +4,8 @@
 //   • «база Яндекса» — тот же слепок с заготовкой закрытой схемы (как dc-request-talk-db) и migration/yandex/20270427….
 //     Это не копия прода: роли и загрузка настоящими инструментами переноса — tests/db/yandex-migrations.test.mjs (нужна копия).
 // Что держит база:
-//   • непустое примечание каждой заявки, и удалённой, — одно сообщение с отметкой; автор и время — из истории;
+//   • непустое примечание каждой заявки, и удалённой, — одно сообщение с отметкой; время — из истории, автор — только если в
+//     последней записи нынешний текст;
 //   • записанное потом (прежняя страница, ключ API) попадает в то же сообщение; очистка поля сообщение оставляет;
 //   • отметку не поставить, не снять и сообщение не изменить ни сотруднику, ни ключу API;
 //   • сообщение и строки истории о примечании не отдаются сотрудникам с привязкой к объектам;
@@ -43,15 +44,17 @@ const DELETED = id(3)   // удалённая, объект вне охвата 
 const BLANK = id(4)     // пустое и пробельное — не переносятся
 const SPACES = id(5)
 const NONE = id(6)      // без примечания
+const CHANGED = id(7)   // после последней записи истории текст менялся мимо неё
+const CLEARED = id(8)   // очищено по истории, потом записано без неё
 const LONG_TEXT = 'я'.repeat(4999) + '.'
-const SPACED = '  Первая строка\n\nВторая строка  '
+const SPACED = '\n  Первая строка\n\nВторая строка  \t\n'
 const CREATED = '2026-03-01T09:00:00.000Z'
 const EDITED = '2026-04-05T10:30:00.000Z'
 
 const note = (text) => (text === null ? 'null' : `'${text.replaceAll("'", "''")}'`)
 const history = (request, field, at, who, text = 'x') => `insert into public.dc_request_audit_log
   (dc_request_id, event_type, field_name, new_value, description, changed_at, changed_by_name)
-  values ('${request}', 'field_updated', '${field}', to_jsonb('${text}'::text), '${field}: ${text}', '${at}', ${who ? `'${who}'` : 'null'});`
+  values ('${request}', 'field_updated', '${field}', ${text === null ? 'null' : `to_jsonb(${note(text)}::text)`}, '${field}', '${at}', ${who ? `'${who}'` : 'null'});`
 
 const FIXTURE = `
   insert into public.roles (key, label, is_system) values ('dn_editor', 'Тест: ДС, правка', false), ('dn_viewer', 'Тест: ДС, просмотр', false)
@@ -70,13 +73,19 @@ const FIXTURE = `
     ('${DELETED}', '${OBJ2}', 'Заметка удалённой заявки', '${CREATED}', now()),
     ('${BLANK}', '${OBJ}', E' \\n\\t ', '${CREATED}', null),
     ('${SPACES}', '${OBJ}', ${note(SPACED)}, '${CREATED}', null),
-    ('${NONE}', '${OBJ}', null, '${CREATED}', null);
+    ('${NONE}', '${OBJ}', null, '${CREATED}', null),
+    ('${CHANGED}', '${OBJ}', 'Переписано программой', '${CREATED}', null),
+    ('${CLEARED}', '${OBJ}', 'Записано после очистки', '${CREATED}', null);
   ${history(LONG, 'notes', '2026-04-01T08:00:00Z', 'Ранний Р. Р.')}
-  ${history(LONG, 'notes', EDITED, 'Поздний П. П.')}
+  ${history(LONG, 'notes', EDITED, 'Поздний П. П.', LONG_TEXT)}
   ${history(LONG, 'works_description', '2026-05-01T08:00:00Z', 'Другой Д. Д.')}
-  ${history(DELETED, 'notes', EDITED, 'Удалявший У. У.')}
-  ${history(SPACES, 'notes', EDITED, null)}
-  ${history(BLANK, 'notes', EDITED, 'Стёрший С. С.')}`
+  ${history(DELETED, 'notes', EDITED, 'Удалявший У. У.', 'Заметка удалённой заявки')}
+  ${history(SPACES, 'notes', EDITED, 'Пробелов П. П.', SPACED.trim())}
+  ${history(BLANK, 'notes', EDITED, 'Стёрший С. С.', null)}
+  ${history(CHANGED, 'notes', '2026-04-01T08:00:00Z', 'Ранний Р. Р.', 'Переписано программой')}
+  ${history(CHANGED, 'notes', EDITED, 'Поздний П. П.', 'Прежний текст')}
+  ${history(CLEARED, 'notes', '2026-04-01T08:00:00Z', 'Ранний Р. Р.', 'Записано до очистки')}
+  ${history(CLEARED, 'notes', EDITED, 'Стёрший С. С.', null)}`
 
 // Слепок и миграции до этой. Для базы Яндекса — заготовка закрытой схемы, охват, правило чтения файлов, журнал (как в
 // dc-request-talk-db) и правило истории в том виде, в каком его держит база под одной учёткой (load-single-owner.sql).
@@ -238,7 +247,7 @@ for (const stand of [
       assert.equal(lines(checkBefore, 'FAIL').length, 7, checkBefore)
       const out = check()
       assert.equal(lines(out, 'OK').length, 7, out)
-      assert.match(out, /заявок с примечанием 4, сообщений «Примечание» 4, без такого же сообщения 0; без записи в истории \(автор неизвестен\) 1$/m)
+      assert.match(out, /заявок с примечанием 6, сообщений «Примечание» 6, без такого же сообщения 0; по истории автор неизвестен: без записи 1, последняя запись о другом тексте 2$/m)
       assert.doesNotMatch(out, /Заметка|Поздний/, 'без текстов и имён')
       // Комментарий правила сорвал бы загрузку дампа (load.sh переносит комментарии раньше правил).
       assert.equal(sql(`select count(*) from pg_policy p where p.polrelid in ('public.dc_request_comments'::regclass, 'public.dc_request_audit_log'::regclass)
@@ -249,7 +258,7 @@ for (const stand of [
 
     it('перенос: все непустые целиком, и удалённой заявки; пустые и пробельные — нет; заявки не тронуты', () => {
       assert.equal(sql(`select (select count(*) from public.dc_requests where notes ~ '[^[:space:]]'),
-        (select count(*) from public.dc_request_comments where is_note)`), '4|4')
+        (select count(*) from public.dc_request_comments where is_note)`), '6|6')
       assert.equal(one(LONG).body, LONG_TEXT)
       assert.equal(one(SPACES).body, SPACED, 'текст как в поле')
       assert.equal(one(DELETED).body, 'Заметка удалённой заявки')
@@ -258,11 +267,20 @@ for (const stand of [
       assert.equal(notes(), requestsBefore)
     })
 
-    it('перенос: автор и время — из последней записи истории о примечании; без неё — без автора, время создания', () => {
+    it('перенос: автор и время — из последней записи с нынешним текстом, крайние пробелы не мешают; без записи — время создания', () => {
       const long = one(LONG)
       assert.deepEqual([long.author, long.name, long.at, long.files], [null, 'Поздний П. П.', Date.parse(EDITED), 0])
-      assert.deepEqual([one(SPACES).name, one(SPACES).at], [null, Date.parse(EDITED)])
+      assert.deepEqual([one(SPACES).name, one(SPACES).at], ['Пробелов П. П.', Date.parse(EDITED)])
+      assert.equal(one(DELETED).name, 'Удалявший У. У.')
       assert.deepEqual([one(NOLOG).author, one(NOLOG).name, one(NOLOG).at], [null, null, Date.parse(CREATED)])
+    })
+
+    it('перенос: в последней записи другой текст — автора нет, время записи; более ранние не ищутся', () => {
+      assert.deepEqual([one(CHANGED).name, one(CHANGED).at, one(CHANGED).body], [null, Date.parse(EDITED), 'Переписано программой'])
+    })
+
+    it('перенос: очищенное по истории и записанное потом без неё — без автора', () => {
+      assert.deepEqual([one(CLEARED).name, one(CLEARED).at, one(CLEARED).body], [null, Date.parse(EDITED), 'Записано после очистки'])
     })
 
     it('повторный запуск: без дублей, совпадающее сообщение не меняется', () => {

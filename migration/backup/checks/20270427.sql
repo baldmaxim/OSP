@@ -29,14 +29,21 @@ msg as (
   select c.request_id, c.body from public.dc_request_comments c where to_jsonb(c) ->> 'is_note' = 'true'
 ),
 note as (
-  select r.notes is not distinct from m.body as copied,
-         exists (select 1 from public.dc_request_audit_log a where a.dc_request_id = r.id and a.field_name = 'notes') as logged
+  select r.notes is not distinct from m.body as copied, h.id is null as unlogged,
+         -- То же правило, что у переноса: автор берётся, только если в последней записи нынешний текст.
+         h.id is not null and not coalesce(jsonb_typeof(h.new_value) = 'string'
+           and regexp_replace(h.new_value #>> '{}', '^[[:space:]]+|[[:space:]]+$', '', 'g') = regexp_replace(r.notes, '^[[:space:]]+|[[:space:]]+$', '', 'g'), false) as differs
   from public.dc_requests r left join msg m on m.request_id = r.id
+  left join lateral (
+    select a.id, a.new_value from public.dc_request_audit_log a
+    where a.dc_request_id = r.id and a.field_name = 'notes'
+    order by a.changed_at desc, a.id desc limit 1) h on true
   where r.notes ~ '[^[:space:]]'
 ),
 -- Сообщение заявки с очищенным потом примечанием остаётся и расхождением не считается.
 num as (
-  select count(*) as notes, count(*) filter (where not copied) as missed, count(*) filter (where not logged) as unsigned,
+  select count(*) as notes, count(*) filter (where not copied) as missed, count(*) filter (where unlogged) as unlogged,
+         count(*) filter (where differs) as differs,
          (select count(*) from msg) as messages
   from note
 ),
@@ -73,8 +80,8 @@ checks(n, ok, what) as (
          'строки истории о примечании им тоже не отдаются'
   union all
   select 7, missed = 0,
-         format('перенос: заявок с примечанием %s, сообщений «Примечание» %s, без такого же сообщения %s; без записи в истории (автор неизвестен) %s',
-                notes, messages, missed, unsigned)
+         format('перенос: заявок с примечанием %s, сообщений «Примечание» %s, без такого же сообщения %s; по истории автор неизвестен: без записи %s, последняя запись о другом тексте %s',
+                notes, messages, missed, unlogged, differs)
   from num
 )
 select case when ok then 'OK' else 'FAIL' end || ' ' || what from checks order by n;
