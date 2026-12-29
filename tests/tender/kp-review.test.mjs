@@ -47,9 +47,14 @@ describe('Проверка КП: группы по тендеру, компак�
     page.on('dialog', (d) => d.accept())
     if (init) await (Array.isArray(init) ? page.addInitScript(init[0], init[1]) : page.addInitScript(init))
     await page.goto(`${stand.url}?route=/kp-review&kpReview=1&latency=10${role ? `&kpRole=${role}` : ''}${extra}`)
-    await page.locator('.kprv-table, .kprv-empty').first().waitFor({ timeout: 60000 })
-    if (waitHistory) await page.waitForFunction(() => !document.querySelector('.kprv-stage-count.is-wait'))
+    await ready(page, { waitHistory, timeout: 60000 })
     return { context, page, errors }
+  }
+  // Очередь на экране: пришла рабочая часть. Заглушка «Загрузка…» — тоже .kprv-empty, её не считаем: под ней строк ещё нет.
+  // waitHistory — дождаться и завершённых (без них у их этапов и «Все» вместо числа «…», а список неполный).
+  const ready = async (page, { waitHistory = true, timeout } = {}) => {
+    await page.locator('.kprv-table, .kprv-empty').filter({ hasNotText: /^Загрузка…$/ }).first().waitFor({ timeout })
+    if (waitHistory) await page.waitForFunction(() => !document.querySelector('.kprv-stage-count.is-wait'))
   }
 
   // Порядок строк таблицы: «g:<id тендера>» — строка тендера, иначе id КП.
@@ -161,7 +166,7 @@ describe('Проверка КП: группы по тендеру, компак�
 
       assert.equal(await page.evaluate(() => localStorage.getItem('kpReview:flow')), '1')
       await page.reload()
-      await page.locator('.kprv-table, .kprv-empty').first().waitFor()
+      await ready(page)
       await flow.waitFor()
       await toggle.click()
       assert.equal(await flow.count(), 0)
@@ -173,16 +178,18 @@ describe('Проверка КП: группы по тендеру, компак�
   })
 
   // Вторая часть очереди — завершённые КП (в запросе summary_added = true).
-  const holdDone = (extra) => {
+  // mode: 'wait' — ответ ждёт, пока тест не вызовет window.__releaseDone(); 'fail' — первый запрос отвечает ошибкой.
+  const holdDone = (mode) => {
+    const released = new Promise((resolve) => { window.__releaseDone = resolve })
     window.__fakeHold = (q) => (q.table === 'tender_proposal_files' && q.op === 'select'
       && q.filters.some((f) => f.op === 'eq' && f.col === 'summary_added' && String(f.val) === 'true')
-      ? (typeof extra === 'number' ? { delay: extra } : (window.__failDone-- > 0 ? { error: { message: 'сбой сети' } } : null))
+      ? (mode === 'wait' ? { wait: released } : (window.__failDone-- > 0 ? { error: { message: 'сбой сети' } } : null))
       : null)
     window.__failDone = 1
   }
 
   it('очередь грузится двумя частями: рабочие этапы — сразу, завершённые — следом', async () => {
-    const { context, page, errors } = await open({ init: [holdDone, 1500], waitHistory: false })
+    const { context, page, errors } = await open({ init: [holdDone, 'wait'], waitHistory: false })
     try {
       // Рабочие этапы уже на экране, у завершённых и «Все» — «…».
       assert.equal(await page.locator('.kprv-kp').count(), 6)
@@ -194,6 +201,7 @@ describe('Проверка КП: группы по тендеру, компак�
       assert.equal(await page.locator('.kprv-empty').innerText(), 'Загрузка завершённых КП…')
       assert.equal(await page.locator('.kprv-shown').count(), 0)
 
+      await page.evaluate(() => window.__releaseDone())
       await page.locator('.kprv-kp').first().waitFor()
       assert.equal(await page.locator('.kprv-kp').count(), 2)
       assert.deepEqual(await counts(page), {
@@ -387,7 +395,7 @@ describe('Проверка КП: группы по тендеру, компак�
       assert.equal(await page.evaluate(() => localStorage.getItem('kpReview:depts')), '["warranty"]')
 
       await page.reload()
-      await page.locator('.kprv-table').waitFor()
+      await ready(page)
       assert.ok(await chip('Гарантийный отдел').locator('input').isChecked())
       assert.deepEqual(await order(page), ['g:kt-2', 'kp-6'])
       // Две галочки сразу — оба направления.
