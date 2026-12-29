@@ -1,12 +1,12 @@
-// «.md» к PDF заявки ДП/ДС на портале (lib/docCheckMd.js, миграция 20270411_doc_check_file_md). Сотрудник; права и охват
-// объектов решает база. Байты идут через API, а не по временной ссылке: файл маленький, а проверка UTF-8 нужна на сервере.
+// «.md» к файлам заявок ДП/ДС и заявок на ДС на портале (lib/docCheckMd.js, миграции 20270411_doc_check_file_md и
+// 20270425_request_file_md). Сотрудник; права и охват объектов решает база. Адреса — общие для обеих досок. Байты идут через API, а не по временной ссылке: файл маленький, а проверка UTF-8 нужна на сервере.
 //
 //   GET    /api/doc-check-md/requests/:requestId  — { items: [{ sourceId, id, size, uploadedAt, uploadedBy: { name, kind } }] };
 //   GET    /api/doc-check-md/files/:sourceId      — текст .md (скачивание и просмотр), сверка с тем, что загружали;
 //   PUT    /api/doc-check-md/files/:sourceId      — загрузить или заменить, тело — байты (до 5 МиБ): { changed, md };
 //   DELETE /api/doc-check-md/files/:sourceId      — удалить: { deleted }.
 //
-// sourceId — ID PDF в s3_documents. Без своей базы нового портала и без миграции — 503 OSP_UNAVAILABLE: карточка заявки
+// requestId — заявка любой из двух досок, sourceId — ID файла в s3_documents (любого, кроме текстового). Без своей базы нового портала и без миграции — 503 OSP_UNAVAILABLE: карточка заявки
 // работает как раньше, без значков.
 import { z } from 'zod'
 import { access } from '../lib/access.js'
@@ -32,7 +32,7 @@ export const DOC_CHECK_MD_TEXT = Object.freeze({
   encoding: 'Файл .md должен быть текстом в кодировке UTF-8',
   notFound: 'Файл не найден',
   forbidden: 'Нет права менять файлы этой заявки',
-  notPdf: 'Текст .md прикладывается только к PDF',
+  notPdf: 'К текстовому файлу (md, txt, Word, rtf) расшифровка .md не прикладывается',
   notRequestFile: 'Текст .md прикладывается только к файлам заявки',
   requestDeleted: 'Заявка удалена: файлы только для чтения',
   objectMissing: 'Файла .md нет в хранилище — загрузите его заново',

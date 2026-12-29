@@ -1,9 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { deleteDocument, fetchDocuments, moveDocument, uploadFile } from '../../services/s3'
 import { takePrefetched } from '../../services/docCheckCard'
-import { fetchDocCheckMd, isPdfDoc, mdAuthor, mdNameOf, openDocCheckMd, removeDocCheckMd, saveDocCheckMd } from '../../services/docCheckMd'
-import { downloadS3File, downloadServedFile } from '../FileDownload'
-import MdFileButton from '../MdFileButton'
+import { mdNameOf } from '../../services/docCheckMd'
+import { downloadS3File } from '../FileDownload'
+import RequestFileMd, { hasMdButton } from './RequestFileMd'
+import { useRequestFilesMd } from './useRequestFilesMd'
 import DocCheckMdPreview from './DocCheckMdPreview'
 import S3DocumentPreview from '../S3DocumentPreview'
 import PaperclipIcon from '../icons/PaperclipIcon'
@@ -29,8 +30,8 @@ import { DOC_CHECK_CHAT_CATEGORY, DOC_CHECK_CONCEPT_CATEGORY, fmtDocDateTime, fo
 // сервер: редактор договоров или исполнитель заявки. После привязки окно заявки получает новую ссылку (onSignalUploaded) — следующая
 // загрузка идёт от неё. «Открыть в реестре» в итоге — только при праве смотреть «Договоры» (canViewContracts).
 //
-// «.md» (распознанный текст) — у PDF во всех трёх частях, один к одному (миграция 20270411): серая кнопка — файла нет
-// (нажатие выбирает файл), зелёная — есть: «Посмотреть / Скачать / Заменить / Удалить». Менять может тот же, кто меняет
+// «.md» (распознанный текст) — у всех файлов, кроме текстовых, во всех трёх частях, один к одному (миграции 20270411 и
+// 20270425, кнопка — RequestFileMd): серая — файла нет (нажатие выбирает файл), зелёная — есть: «Посмотреть / Скачать / Заменить / Удалить». Менять может тот же, кто меняет
 // файлы заявки (у файла из обсуждения — тоже: сам файл неизменен, текст к нему — нет); без права — только посмотреть и
 // скачать, серой кнопки нет. Список .md читается вместе с файлами отдельным запросом: не прочитался (сервер без функции,
 // сбой) — кнопок «.md» нет, остальное работает как раньше.
@@ -80,20 +81,9 @@ export default function DocCheckFiles({
     onSignalUploaded?.({ ...signalCtx, signalLink: res.url, current: { path: path || null } })
   }, [signalCtx, onSignalUploaded])
 
-  const [md, setMd] = useState(null) // Map ID PDF → .md; null — кнопок «.md» нет
-  const [mdBusy, setMdBusy] = useState(NO_BUSY)
+  const md = useRequestFilesMd(requestId)
+  const loadMd = md.load
   const [mdOpen, setMdOpen] = useState(null) // { doc, opener } — окно просмотра
-  // Растёт при каждом изменении .md здесь: ответ списка, запрошенного раньше, уже устарел и не применяется.
-  const mdVersion = useRef(0)
-  const loadMd = useCallback(async () => {
-    const version = ++mdVersion.current
-    try {
-      const map = await fetchDocCheckMd(requestId)
-      if (version === mdVersion.current) setMd(map)
-    } catch (err) {
-      console.warn('Не удалось загрузить список файлов .md:', err.message)
-    }
-  }, [requestId])
 
   const load = useCallback(async () => {
     loadMd()
@@ -140,7 +130,7 @@ export default function DocCheckFiles({
   }
 
   const remove = async (doc) => {
-    const withMd = md?.get(doc.id) ? '\nВместе с ним удалится его текст .md.' : ''
+    const withMd = md.of(doc) ? '\nВместе с ним удалится его текст .md.' : ''
     if (!window.confirm(`Удалить файл «${doc.file_name}»?${withMd}`)) return
     try {
       await deleteDocument(doc)
@@ -183,43 +173,6 @@ export default function DocCheckFiles({
     setDocs(prev => prev.map(d => (d.id === doc.id ? { ...d, file_name: doc.file_name } : d)))
     onChange?.()
   }
-
-  const setMdOf = (id, item) => {
-    mdVersion.current += 1
-    setMd(prev => {
-      const next = new Map(prev)
-      if (item) next.set(id, item)
-      else next.delete(id)
-      return next
-    })
-  }
-  // Изменение .md одного файла: пока идёт — вместо кнопки «…». Отказ — сообщением, список перечитывается (что-то могли
-  // изменить другие или бот по API).
-  const changeMd = async (doc, failText, work) => {
-    setMdBusy(prev => new Set(prev).add(doc.id))
-    try {
-      setMdOf(doc.id, await work())
-    } catch (err) {
-      alert(`${failText}: ${err.message || err}`)
-      loadMd()
-    } finally {
-      setMdBusy(prev => { const next = new Set(prev); next.delete(doc.id); return next })
-    }
-  }
-  const uploadMd = (doc, file) => changeMd(doc, 'Файл .md не загружен', () => saveDocCheckMd(doc.id, file))
-  const removeMd = (doc) => {
-    if (!window.confirm(`Удалить файл «${mdNameOf(doc)}»?`)) return
-    changeMd(doc, 'Файл .md не удалён', async () => { await removeDocCheckMd(doc.id); return null })
-  }
-  const downloadMd = async (doc) => {
-    try {
-      await downloadServedFile(`md:${md?.get(doc.id)?.id || doc.id}`, mdNameOf(doc), (signal) => openDocCheckMd(doc.id, signal))
-    } catch (err) {
-      alert('Не удалось скачать файл .md: ' + (err.message || err))
-      if (err.status === 404) loadMd()
-    }
-  }
-  const mdNote = (item) => (item ? [mdAuthor(item), fmtDocDateTime(item.uploadedAt)].filter(Boolean).join(' · ') : null)
 
   // Часть принимает файлы с компьютера и строку из соседней части.
   const accepts = (e, part) => (carriesRow(e) ? !!dragging && partOf(dragging) !== part.key : carriesFiles(e))
@@ -288,8 +241,7 @@ export default function DocCheckFiles({
             ) : (
               <ul className="dc-files-list">
                 {list.map(doc => {
-                  const item = md?.get(doc.id) || null
-                  const hasMd = !!md && isPdfDoc(doc) && (!!item || canEdit)
+                  const hasMd = hasMdButton(md, doc, canEdit)
                   const movable = editable && !moving.has(doc.id)
                   const target = editable ? otherPart(part) : null
                   return (
@@ -324,26 +276,7 @@ export default function DocCheckFiles({
                             onClick={() => move(doc, target)}
                           >{part.key === 'concept' ? '↓' : '↑'}</button>
                         )}
-                        {hasMd && (
-                          <MdFileButton
-                            title={doc.file_name}
-                            file={item ? { name: mdNameOf(doc) } : null}
-                            canEdit={canEdit}
-                            busy={mdBusy.has(doc.id)}
-                            onPick={(file) => uploadMd(doc, file)}
-                            onView={(opener) => setMdOpen({ doc, opener })}
-                            onDownload={() => downloadMd(doc)}
-                            onRemove={() => removeMd(doc)}
-                            presentContent=".md"
-                            absentContent=".md"
-                            presentClass="dc-icon-btn dc-file-btn dc-file-md is-on"
-                            absentClass="dc-icon-btn dc-file-btn dc-file-md"
-                            busyClass="dc-icon-btn dc-file-btn dc-file-md"
-                            presentHint={item ? `${mdNameOf(doc)} — ${mdNote(item)}` : undefined}
-                            menuNote={mdNote(item)}
-                            menuClass="dc-md-menu"
-                          />
-                        )}
+                        <RequestFileMd md={md} doc={doc} canEdit={canEdit} onView={(of, opener) => setMdOpen({ doc: of, opener })} />
                         {signalCtx && (
                           <button
                             type="button"
@@ -396,10 +329,10 @@ export default function DocCheckFiles({
         <DocCheckMdPreview
           sourceId={mdOpen.doc.id}
           name={mdNameOf(mdOpen.doc)}
-          note={mdNote(md?.get(mdOpen.doc.id))}
+          note={md.note(mdOpen.doc)}
           opener={mdOpen.opener}
           onClose={() => setMdOpen(null)}
-          onDownload={() => downloadMd(mdOpen.doc)}
+          onDownload={() => md.download(mdOpen.doc)}
           onMissing={loadMd}
         />
       )}

@@ -4,6 +4,7 @@
 //     меняется только doc_category, в истории заявки — «Файл перенесён» с автором, «.md» остаётся у файла;
 //   • право — как у удаления: просмотр раздела и чужой объект не переносят, автор с правом «только создавать» — только свою
 //     заявку в «Новых»; файл обсуждения, чужой владелец и лишняя категория — 400; барьер записи — 503;
+//   • заявка на ДС: «Рабочие документы», «Отчёт по документам», «Итоговые документы»; право — правка раздела «Заявки на ДС»;
 //   • «.md» к файлу понятийного соглашения добавляется и заменяется ключом (PUT /api/doc-review/v1/files/:id/md).
 // Нужны зависимости сервера и PostgreSQL (PG_BIN или Docker: PG_TEST_MODE=docker). Без них файл пропускается — это не прохождение.
 import { describe, it, before, after } from 'node:test'
@@ -190,6 +191,31 @@ describe('Перенос файла заявки между частями «Д�
     db.sql(`UPDATE public.doc_check_requests SET status = 'in_progress' WHERE id = '${S.own}'`)
     assert.equal((await move(U.author, S.ownFile, 'general')).statusCode, 403)
     assert.equal(category(S.ownFile), CONCEPT)
+  })
+
+  it('заявка на ДС: три раздела; просмотр, обсуждение и чужие категории — отказ', async () => {
+    db.sql(`INSERT INTO public.role_permissions (role, section, can_view, can_edit) VALUES ('pto', 'dc_requests', true, true), ('estimator', 'dc_requests', true, false)`)
+    const editor = db.seed.employee({ role: 'pto', fullName: 'Редактор ДС' })
+    const viewer = db.seed.employee({ role: 'estimator', fullName: 'Зритель ДС' })
+    const owner = db.dcRequest()
+    const file = (name, more = {}) => {
+      const id = db.id('fil')
+      return db.seed.file({ id, owner, ownerType: 'dc_request', name, key: `dc-requests/${owner}/${id}`, ...more })
+    }
+    const doc = file('Расчёт.xlsx')
+    for (const part of ['final', 'check_report', 'general']) {
+      const res = await move(editor, doc, part)
+      assert.equal(res.statusCode, 200, res.body)
+      assert.equal(res.json().document.doc_category, part)
+      assert.equal(category(doc), part)
+    }
+    assert.equal((await move(viewer, doc, 'final')).statusCode, 403)
+    assert.equal((await move(editor, doc, CONCEPT)).statusCode, 400)
+    assert.equal((await move(U.editor, S.file, 'final')).statusCode, 400)
+    const chat = file('Из переписки.xlsx', { category: 'dc_request_chat' })
+    assert.equal((await move(editor, chat, 'final')).statusCode, 400)
+    assert.equal(category(chat), 'dc_request_chat')
+    assert.equal(category(doc), 'general')
   })
 
   it('обсуждение, чужой владелец, лишняя категория и барьер записи', async () => {

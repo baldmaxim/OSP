@@ -24,6 +24,7 @@ import { SECRET, projectKey, userToken } from './lib/tokens.mjs'
 import { DEFAULT_LIMITS } from '../../server/osp-api/src/lib/limits.js'
 import { cleanupUploadIntents, SERVICE_USER_ID } from '../../server/osp-api/src/lib/uploadIntents.js'
 import { createDocCheckMdClient } from '../../src/api/docCheckMdClient.js'
+import { canHaveMd } from '../../src/utils/fileMd.js'
 
 const BASE = '/api/doc-review/v1'
 const PORTAL = '/api/doc-check-md'
@@ -484,6 +485,69 @@ describe('«.md» к PDF заявки: выгрузка, портал и убо�
     assertError(await portalPut(U.editor, source, Buffer.alloc(MAX + 1, 'a')), 413, 'OSP_PAYLOAD_TOO_LARGE')
     assert.deepEqual(s3.calls, [])
     assert.equal(rows(source), 1)
+  })
+
+  it('файлы — любые, кроме текстовых; ключ выгрузки — так же', async () => {
+    for (const name of ['Расчёт.xlsx', 'Чертёж.dwg', 'Скан.jpg', 'Архив.zip', 'Письмо']) {
+      const source = db.seed.file({ owner: S.R1, name, mime: 'application/octet-stream' })
+      const put = await portalPut(U.editor, source, `# ${name}`)
+      assert.equal(put.statusCode, 201, `${name}: ${put.body}`)
+      assert.equal((await keyPut(source, `# ${name}, бот`)).statusCode, 200, name)
+      assert.equal((await pkg()).files.find((f) => f.id === source).md.name, `${name}.md`)
+    }
+    for (const name of ['а.md', 'а.TXT', 'а.doc', 'а.docx', 'а.rtf', 'а.odt']) {
+      const source = db.seed.file({ owner: S.R1, name, mime: 'application/octet-stream' })
+      assertError(await portalPut(U.editor, source, 't'), 409, 'not_pdf')
+      // Страница решает так же, как база.
+      assert.equal(canHaveMd({ file_name: name, mime_type: 'application/octet-stream' }), false, name)
+    }
+  })
+
+  it('заявки на ДС: загрузка, список, чтение, замена, удаление и история; права — правка раздела, ключу выгрузки не видны', async () => {
+    db.sql(`INSERT INTO public.role_permissions (role, section, can_view, can_edit) VALUES ('pto', 'dc_requests', true, true), ('estimator', 'dc_requests', true, false)`)
+    const editor = db.seed.employee({ role: 'pto', fullName: 'Редактор ДС' })
+    const viewer = db.seed.employee({ role: 'estimator', fullName: 'Зритель ДС' })
+    const request = db.dcRequest()
+    const source = db.seed.file({ owner: request, ownerType: 'dc_request', name: 'Смета.xlsx' })
+    const put = await portalPut(editor, source, '# смета')
+    assert.equal(put.statusCode, 201, put.body)
+    assert.match(objectKey(source), new RegExp(`^dc-requests/${request}/md/${source}/[0-9a-f-]{36}\\.md$`))
+    assert.deepEqual((await portal('GET', `/requests/${request}`, viewer)).json().items.map((x) => [x.sourceId, x.uploadedBy.name]), [[source, 'Редактор ДС']])
+    assert.equal((await portal('GET', `/files/${source}`, viewer)).body, '# смета')
+    assertError(await portalPut(viewer, source, 't'), 403, 'forbidden')
+    assertError(await portal('DELETE', `/files/${source}`, viewer, { payload: {} }), 403, 'forbidden')
+    assertError(await keyPut(source, 't'), 404, 'OSP_NOT_FOUND')
+    assert.equal((await keyGet(`/files/${put.json().md.id}`)).statusCode, 404)
+    assert.equal((await portalPut(editor, source, '# смета 2')).statusCode, 200)
+    assert.deepEqual((await portal('DELETE', `/files/${source}`, editor, { payload: {} })).json(), { deleted: true })
+    assert.deepEqual(db.sql(`SELECT event_type || ' | ' || changed_by_name || ' | ' || description FROM public.dc_request_audit_log
+      WHERE dc_request_id = '${request}' AND field_name = 'file_md' ORDER BY changed_at`).split('\n'), [
+      'file_attached | Редактор ДС | Текст .md: Смета.xlsx', 'file_replaced | Редактор ДС | Текст .md: Смета.xlsx',
+      'file_removed | Редактор ДС | Текст .md: Смета.xlsx'])
+    const deleted = db.seed.file({ owner: db.dcRequest({ deletedAt: '2026-12-12T00:00:00Z' }), ownerType: 'dc_request', name: 'Старая.xlsx' })
+    assertError(await portalPut(editor, deleted, 't'), 409, 'request_deleted')
+  })
+
+  it('миграция 20270425: проверка, повтор, откат отказывает при .md у заявок на ДС и возвращает прежнее без них', async () => {
+    const base = await startDocCheckMdDb({ md: false })
+    try {
+      assert.ok(base.checkRequestMd().every((l) => l.startsWith('FAIL ')))
+      base.applyMd()
+      base.applyRequestMd()
+      base.applyRequestMd()
+      for (const line of [...base.checkRequestMd(), ...base.checkMd()]) assert.match(line, /^OK /)
+      const source = base.seed.file({ owner: base.dcRequest(), ownerType: 'dc_request', name: 'Смета.xlsx' })
+      const id = crypto.randomUUID()
+      base.sql(`SET application_name = 'osp:internal'; INSERT INTO ${TABLE} (id, source_document_id, s3_key, size_bytes, sha256, uploaded_by_name)
+        VALUES ('${id}', '${source}', 'dc-requests/${S.R1}/md/${source}/${id}.md', 1, '${'a'.repeat(64)}', 'тест')`)
+      assert.throws(() => base.rollbackRequestMd(), /Откат запрещён/)
+      base.sql(`SET application_name = 'osp:internal'; DELETE FROM ${TABLE}`)
+      base.rollbackRequestMd()
+      assert.ok(base.checkRequestMd().every((l) => l.startsWith('FAIL ')))
+      for (const line of base.checkMd()) assert.match(line, /^OK /)
+    } finally {
+      await base.stop()
+    }
   })
 
   it('без миграции 20270411: выгрузка работает (md: null), запись отвечает 503', async () => {

@@ -21,9 +21,10 @@
 //            удаления), расширение прежнее (shared/fileRename.js); объект в хранилище и его ключ не меняются
 //   describe { s3_key, notes }                      → { document } — описание файла заявки на ДС (право — как у удаления);
 //            пустое снимает описание. У других файлов notes — служебные данные (строки счёта, паспорт ДГП): 400
-//   move     { document_id, category }              → { document } — файл заявки на проверку ДП/ДС в другую часть «Документов»:
-//            category = 'doc_check_concept_agreement' («Понятийное соглашение») или 'general' («Загружаемые документы»). Право — как
-//            у удаления; объект, имя и «.md» остаются. Файл из обсуждения и файлы других владельцев не переносятся (400)
+//   move     { document_id, category }              → { document } — файл заявки в другой раздел «Документов» (MOVE_PARTS). Проверка ДП/ДС:
+//            category = 'doc_check_concept_agreement' («Понятийное соглашение») или 'general' («Загружаемые документы»); заявка на ДС:
+//            'general' («Рабочие документы»), 'check_report' («Отчёт по документам»), 'final' («Итоговые документы»). Право — как у
+//            удаления; объект, имя и «.md» остаются. Файл из обсуждения и файлы других владельцев не переносятся (400)
 //   supply-notes { document_id, notes, only_if? }   → { ok, changed } — распознанные строки счёта или КП поставщика при файле
 //            расценки снабжения (категория supply_doc тендера; право — правка «Тендеров» или «Тендеров на материалы»).
 //            only_if: null — только если строк при файле ещё нет; строка — только если при файле ещё она (фоновое чтение
@@ -190,11 +191,14 @@ const VERSION_TARGET_MISSING = 'Файл, версию которого вы з�
 const SUPPLY_NOTES_MAX = 1_900_000
 const SUPPLY_DOC = 'supply_doc'
 const SUPPLY_NOTES_RULES = [['tenders', 'edit'], ['tenders_materials', 'edit']]
-// Части «Документов» заявки на проверку ДП/ДС, между которыми переносят файл (action move). 'general' — «Загружаемые документы»
-// (значение колонки по умолчанию: doc_category не бывает пустой).
-const DOC_CHECK_CONCEPT = 'doc_check_concept_agreement'
-const DOC_CHECK_FILES = 'general'
-const DOC_CHECK_CHAT = 'doc_check_chat'
+// Разделы «Документов» заявки, между которыми переносят файл (action move): вид владельца → категории разделов и категория файлов
+// обсуждения (их не переносят). 'general' — «Загружаемые» / «Рабочие документы» (значение колонки по умолчанию): туда же относится
+// файл с любой другой категорией, как и на странице.
+const MOVE_PARTS = {
+  doc_check_request: { parts: new Set(['general', 'doc_check_concept_agreement']), chat: 'doc_check_chat' },
+  dc_request: { parts: new Set(['general', 'check_report', 'final']), chat: 'dc_request_chat' },
+}
+const partOfDoc = (rule, category) => (rule.parts.has(category) ? category : 'general')
 
 // Строки с владельцем вне списка (старые типы) удаляет только администратор.
 const UNKNOWN_OWNER_RULES = [['admin', 'edit']]
@@ -880,30 +884,31 @@ export function registerS3Presign(app, { config, getS3, gatewayOn = false, isRea
           return { document: saved[0] }
         }
 
-        // Файл заявки — в другую часть «Документов» (перетаскивание в окне заявки). Вошедшему категорию файла напрямую менять
-        // не даёт триггер s3_documents_user_guard, поэтому своя база — операцией от имени вошедшего со служебной отметкой: право
-        // на заявку по-прежнему проверяет триггер s3_documents_doc_check_guard (auth.uid() — вошедший), он же пишет историю.
+        // Файл заявки — в другой раздел «Документов» (перетаскивание в окне заявки). Вошедшему категорию файла напрямую менять
+        // не даёт триггер s3_documents_user_guard, поэтому своя база — операцией от имени вошедшего со служебной отметкой. Право —
+        // mayChangeDoc; на заявку ДП/ДС его ещё раз проверяет триггер s3_documents_doc_check_guard (auth.uid() — вошедший), он же
+        // пишет её историю. Историю заявки на ДС пишет страница, как и прочие её события.
         case 'move': {
           if (apiKey) return reply.code(400).send({ error: `Unknown action: ${body.action}` })
           const id = String(body.document_id || '').toLowerCase()
           if (!UUID_RE.test(id)) return reply.code(400).send({ error: 'Missing document_id' })
           const category = optional(body.category)
-          if (category !== DOC_CHECK_CONCEPT && category !== DOC_CHECK_FILES) return reply.code(400).send({ error: 'Invalid category' })
+          if (!Object.values(MOVE_PARTS).some((r) => r.parts.has(category))) return reply.code(400).send({ error: 'Invalid category' })
           const doc = await findDocument(id)
           if (!doc) return reply.code(404).send({ error: 'Файл не найден' })
-          if (doc.owner_type !== 'doc_check_request' || doc.doc_category === DOC_CHECK_CHAT) {
-            return reply.code(400).send({ error: 'Этот файл нельзя перенести' })
-          }
+          const rule = Object.hasOwn(MOVE_PARTS, doc.owner_type) ? MOVE_PARTS[doc.owner_type] : null
+          if (!rule || doc.doc_category === rule.chat) return reply.code(400).send({ error: 'Этот файл нельзя перенести' })
+          if (!rule.parts.has(category)) return reply.code(400).send({ error: 'Invalid category' })
           if (!await mayChangeDoc(doc)) return reply.code(403).send({ error: NO_RIGHT })
-          if ((doc.doc_category === DOC_CHECK_CONCEPT) === (category === DOC_CHECK_CONCEPT)) return { document: doc }
+          if (partOfDoc(rule, doc.doc_category) === category) return { document: doc }
           let moved
           try {
             if (db) {
               moved = await db.write(request.auth.who, async (tx) => {
                 await tx.mark('internal')
                 const r = await tx.query(
-                  `update public.s3_documents set doc_category = $1 where id = $2 and owner_type = 'doc_check_request' and doc_category is distinct from $3`,
-                  [category, doc.id, DOC_CHECK_CHAT])
+                  `update public.s3_documents set doc_category = $1 where id = $2 and owner_type = $4 and doc_category is distinct from $3`,
+                  [category, doc.id, rule.chat, doc.owner_type])
                 return r.rowCount
               })
             } else {
