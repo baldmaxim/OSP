@@ -694,6 +694,16 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
         await page.locator('.ccn-qty').first().fill('1234567,12345')
         await page.locator('.ccn-qty').nth(1).fill('0,12345')
         await check(page, key)
+        // Набранное сверх ПДЦ даёт сумму длиннее любой в договоре: колонка на неё не рассчитана, но число всё равно не разрывается.
+        if (width > 760) {
+          await page.locator('.ccn-qty').first().fill('9999999999')
+          assert.equal(await page.locator('.vor-grid tbody tr.vor-pos td.bid-col-sum').first().evaluate((cell) => {
+            const range = document.createRange()
+            range.selectNodeContents(cell)
+            return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size
+          }), 1, `${width} px, ${key}: сумма сверх ПДЦ`)
+          await page.locator('.ccn-qty').first().fill('1234567,12345')
+        }
       }
       if (width === 1280) {
         await page.getByRole('button', { name: 'Сформировать КС-2 и КС-3', exact: true }).click()
