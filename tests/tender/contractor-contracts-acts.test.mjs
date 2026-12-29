@@ -781,6 +781,107 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     await done()
   })
 
+  // ── Сканы после правки ────────────────────────────────────────────────────
+
+  for (const phone of [false, true]) {
+    const where = phone ? '390' : '1440'
+    it(`${where}: объёмы и период изменены после подписания — отметка у скана, в шаге, перед предъявлением и в акте`, async () => {
+      const viewport = phone ? { width: 390, height: 800 } : { width: 1440, height: 900 }
+      const { page, done } = await open('c-twins', { extra: TWINS, viewport, touch: phone })
+      await newAct(page, 1)
+      const input = phone ? page.locator('.ccn-card', { hasText: 'Монтаж перегородок' }).locator('input.ccn-qty') : field(page, 't-3')
+      // Пока поле в фокусе, нижняя панель телефона скрыта.
+      const type = async (value) => {
+        await input.fill(value)
+        await input.blur()
+      }
+      const act = phone ? page.locator('.kp-bar .sh-action-button') : page.locator('.bid-vs-wrap .kp-confirm .sh-action-button').first()
+      // Скан из блока файлов («Добавить скан»), на первом разе — кнопкой шага: поле выбора файла у них одно и то же по подписи.
+      const attach = (name) => scanInput(page).setInputFiles(scan(name, name))
+      // Имя скана → отметка под ним.
+      const marks = (id) => block(page, id).locator('.ctp-files tr').evaluateAll((rows) => rows
+        .map((row) => [row.querySelector('.ctp-fname-text').textContent, row.querySelector('.ccn-scan-mark')?.textContent || ''])
+        .filter(([name]) => name.endsWith('.pdf')))
+      // Шаг «Приложить подписанные сканы»: на телефоне он в окне нижней панели.
+      const step = async () => {
+        if (phone) await page.locator('.kp-bar-main').click()
+        const item = page.locator('.kp-steps li[data-step="scans"]')
+        const found = { cls: await item.getAttribute('class') || '', note: await text(item.locator('small')) }
+        if (phone) {
+          await page.keyboard.press('Escape')
+          await dialog(page).waitFor({ state: 'detached' })
+        }
+        return found
+      }
+      // Отметка переносится внутри своей ячейки, страница не расширяется.
+      const fits = async () => {
+        const out = await page.locator('.ccn-scan-mark').evaluateAll((list) => list.filter((el) => {
+          const [mark, cell] = [el, el.closest('td')].map((node) => node.getBoundingClientRect())
+          return mark.left < cell.left - 0.5 || mark.right > cell.right + 0.5
+        }).map((el) => el.textContent))
+        assert.deepEqual(out, [], 'отметка вышла за ячейку')
+        assert.equal(await sideways(page), 0)
+      }
+
+      await type('3')
+      await act.click()
+      await attach('Первый.pdf')
+      await block(page, 'act-files').getByText('Первый.pdf').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', '']])
+      let found = await step()
+      assert.deepEqual([found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note], [true, false, 'файлов: 1'])
+
+      // Объём изменён: скан остаётся, шаг выполнен и предупреждает, кнопка шага — прежняя «Сформировать».
+      await type('4')
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', 'объёмы изменены после подписания']])
+      found = await step()
+      assert.deepEqual([found.cls.includes('is-done'), found.cls.includes('is-warn'), found.note], [true, true, 'объёмы изменены'])
+      await has(act, 'Сформировать')
+      assert.equal(await act.isDisabled(), false)
+      await attach('Второй.pdf')
+      await block(page, 'act-files').getByText('Второй.pdf').waitFor()
+      await act.click()
+      await block(page, 'act-files').getByText('КС-2 № 1.xlsx').waitFor()
+      assert.deepEqual(await marks('act-files'), [['Первый.pdf', 'объёмы изменены после подписания'], ['Второй.pdf', '']])
+
+      await period(page).selectOption('2026-04')
+      const both = [['Первый.pdf', 'объёмы и период изменены после подписания'], ['Второй.pdf', 'период изменён после подписания']]
+      assert.deepEqual(await marks('act-files'), both)
+      found = await step()
+      assert.deepEqual([found.cls.includes('is-warn'), found.note], [true, 'объёмы и период изменены'])
+      await fits()
+
+      await act.click()
+      await has(act, 'Предъявить')
+      await act.click()
+      for (const [name, mark] of both) await has(dialog(page).getByRole('note'), `${name} — ${mark}.`)
+      assert.equal(await button(dialog(page), 'Предъявить').isDisabled(), false)
+      await button(dialog(page), 'Предъявить').click()
+      await head(page).getByText('Предъявлен', { exact: true }).waitFor({ timeout: WAIT })
+      assert.deepEqual(await marks('scans'), both)
+      await fits()
+      await done()
+    })
+  }
+
+  it('без правок после подписания окно «Предъявить» не предупреждает, удалённый скан уносит отметку', async () => {
+    const { page, done } = await open('c-twins', { extra: TWINS })
+    await newAct(page, 1)
+    await field(page, 't-3').fill('3')
+    await formButton(page).click()
+    await scanInput(page).setInputFiles(scan('Старый.pdf', 'старый'))
+    await field(page, 't-3').fill('4')
+    await scanInput(page).setInputFiles(scan('Новый.pdf', 'новый'))
+    await formButton(page).click()
+    await block(page, 'act-files').getByRole('button', { name: 'Убрать «Старый.pdf»' }).click()
+    assert.equal(await page.locator('.ccn-scan-mark').count(), 0)
+    await hasNot(page.locator('.kp-steps li[data-step="scans"]'), 'изменены')
+    await button(page, 'Предъявить').click()
+    await has(dialog(page), 'Новый.pdf')
+    assert.equal(await dialog(page).getByRole('note').count(), 0)
+    await done()
+  })
+
   // ── Телефон и большая ПДЦ ─────────────────────────────────────────────────
 
   it('телефон 390: черновик с панелью шагов, выбор позиции касанием, ничего не выходит за край', async () => {

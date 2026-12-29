@@ -478,3 +478,13 @@ export function periodsFor(contract, derived, act, today = todayIso()) {
 export const actTitle = (act) => `Акт № ${act.number}`
 export const requestTitle = (request) => `Заявка № ${request.number}`
 export const formName = (kind, act) => `${kind} № ${act.number}.xlsx`
+
+/** Что изменено после подписания сканов — по отметкам файлов акта; пусто — ничего. short — без «после подписания». */
+export function signedChange(files, short = false) {
+  const volumes = files.some((file) => file.volumesChanged)
+  const period = files.some((file) => file.periodChanged)
+  if (!volumes && !period) return ''
+  let what = volumes ? 'объёмы изменены' : 'период изменён'
+  if (volumes && period) what = 'объёмы и период изменены'
+  return short ? what : `${what} после подписания`
+}

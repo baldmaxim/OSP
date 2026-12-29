@@ -2,12 +2,13 @@
 // пишутся. Формы — §4 и §5а плана. Денег хранилище не считает: снимок строк приходит в presentAct и sendRequest.
 // Нет черновика просмотра — действие ничего не делает; предъявленный акт и отправленная заявка не меняются.
 //
-// Файлы акта и заявки — AttachedFile { id, name, size, file: File }; одинаковые имена получают «(2)», «(3)»…
+// Файлы акта и заявки — AttachedFile { id, name, size, file: File }; одинаковые имена получают «(2)», «(3)»… У файла акта, после
+// приложения которого изменили объёмы или период, стоят volumesChanged и periodChanged: текст отметки — signedChange.
 // addActFiles и addRequestFiles → имена не принятых файлов (больше MAX_FILE_MB); остальные приложены. Отказ показывает экран.
 // Время: savedAt, presentedAt, sentAt — местное «ГГГГ-ММ-ДДTЧЧ:ММ» (дата — ruDate(x), время — x.slice(11)).
 import { cabinetSandbox } from '../../../services/cabinetPreview.js'
 import { periodsFor } from './contracts.js'
-import { clock, pad, todayIso } from './format.js'
+import { clock, pad, parseQty, todayIso } from './format.js'
 
 export const MAX_FILE_MB = 50
 // Ключ списка договоров в памяти просмотра (contractsData): его пишет data.js, а здесь по нему берётся договор нового акта.
@@ -108,20 +109,34 @@ export function createAct(contractId) {
   return number
 }
 
+// Подписанный скан после правки остаётся при акте и предъявить не мешает, но получает отметку (решение 29.12). Отметку снимает
+// только удаление файла; приложенный позже её не имеет.
+const restated = (files, changed, mark) => (changed ? files.map((item) => ({ ...item, [mark]: true })) : files)
+// Тот же объём, записанный иначе («5» и «5,0», пусто и «0»), — не изменение.
+const sameQty = (a, b) => Object.is(parseQty(a), parseQty(b))
+
 // Новые объёмы или период — прежние КС-2 и КС-3 больше не подходят (formed: false).
-export const setActPeriod = (contractId, number, period) => patch(contractId, 'acts', number,
-  () => ({ ...monthBounds(period), formed: false }))
+export const setActPeriod = (contractId, number, period) => patch(contractId, 'acts', number, (act) => {
+  const bounds = monthBounds(period)
+  return { ...bounds, formed: false, files: restated(act.files, bounds.periodFrom !== act.periodFrom, 'periodChanged') }
+})
 
 // Объём, введённый руками: отметка «из файла» с этой строки снимается.
 export const setActQty = (contractId, number, rowId, text) => patch(contractId, 'acts', number, (act) => {
   const sources = { ...act.sources }
   delete sources[rowId]
-  return { input: { ...act.input, [rowId]: text }, sources, formed: false }
+  const files = restated(act.files, !sameQty(act.input[rowId], text), 'volumesChanged')
+  return { input: { ...act.input, [rowId]: text }, sources, formed: false, files }
 })
 
 // Объёмы целиком из загруженной КС-2.
-export const setActInput = (contractId, number, input) => patch(contractId, 'acts', number,
-  () => ({ input: { ...input }, sources: Object.fromEntries(Object.keys(input).map((rowId) => [rowId, 'xlsx'])), formed: false }))
+export const setActInput = (contractId, number, input) => patch(contractId, 'acts', number, (act) => {
+  const changed = Object.keys({ ...act.input, ...input }).some((rowId) => !sameQty(act.input[rowId], input[rowId]))
+  return {
+    input: { ...input }, sources: Object.fromEntries(Object.keys(input).map((rowId) => [rowId, 'xlsx'])), formed: false,
+    files: restated(act.files, changed, 'volumesChanged'),
+  }
+})
 
 export const formAct = (contractId, number) => patch(contractId, 'acts', number, () => ({ formed: true }))
 export const addActFiles = (contractId, number, files) => addFiles(contractId, 'acts', number, files)

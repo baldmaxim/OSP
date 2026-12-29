@@ -11,7 +11,7 @@ import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { ActionButton } from '../../../shared/ui/action-button'
 import { Dialog } from '../../../shared/ui/dialog'
 import { currencySymbol } from '../../../utils/estimateImport'
-import { gapName, gapText } from '../model/contracts'
+import { gapName, gapText, signedChange } from '../model/contracts'
 import { money, pct, share } from '../model/format'
 
 export { EmptyBlock, Files } from '../../../components/contractor/cabinet-files'
@@ -237,8 +237,12 @@ export function Block({ id, title, count, children }) {
   return <CabinetBlock name={id} title={title} count={count} open={open} onToggle={toggle}>{children}</CabinetBlock>
 }
 
-// Приложенный к черновику файл (AttachedFile хранилища) → строка списка Files; скачивается тот же File.
-export const asFileRow = (item, onRemove) => ({ id: item.id, file_name: item.name, file: item.file, onRemove })
+// Приложенный к черновику файл (AttachedFile хранилища) → строка списка Files; скачивается тот же File. Под именем скана, после
+// которого изменили объёмы или период, — отметка.
+export function asFileRow(item, onRemove) {
+  const change = signedChange([item])
+  return { id: item.id, file_name: item.name, file: item.file, onRemove, note: change ? <Chip label={change} cls="is-wait ccn-scan-mark" /> : null }
+}
 export const saveFileRow = (row) => saveAs(row.file, row.file_name)
 
 export function LoadError({ text, onRetry }) {

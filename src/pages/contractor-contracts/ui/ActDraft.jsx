@@ -7,7 +7,7 @@ import { FieldList } from '../../../shared/ui/field-list'
 import { IconAction } from '../../../shared/ui/icon-action'
 import { currencySymbol } from '../../../utils/estimateImport'
 import { pluralRu } from '../../../utils/tenderScreenModel'
-import { actTitle, checkAct, formName, periodsFor } from '../model/contracts'
+import { actTitle, checkAct, formName, periodsFor, signedChange } from '../model/contracts'
 import { money, parseQty, periodLabel } from '../model/format'
 import {
   MAX_FILE_MB, addActFiles, deleteAct, formAct, presentAct, removeActFile, setActInput, setActPeriod, setActQty,
@@ -48,13 +48,19 @@ export default function ActDraft({ contract, derived, act, organization }) {
   if (check.bad.length) hint = 'Исправьте объёмы: в поле не число'
   if (check.over.length) hint = 'Исправьте объёмы больше ПДЦ'
   const scans = act.files.length
+  const stale = act.files.filter((item) => signedChange([item])) // сканы, после которых изменили объёмы или период
+  const change = signedChange(stale, true)
   const steps = withNow([
     {
       key: 'qty', title: 'Внести объёмы', done: !hint, warn: wrong > 0,
       note: [check.over.length && `больше ПДЦ: ${check.over.length}`, check.bad.length && `не число: ${check.bad.length}`].filter(Boolean).join(', ') || positions(check.count),
     },
     { key: 'forms', title: 'Сформировать КС-2 и КС-3', done: act.formed, note: act.formed ? 'файлы готовы' : 'кнопкой в строке акта' },
-    { key: 'scans', title: 'Приложить подписанные сканы', done: act.formed && scans > 0, note: scans ? `файлов: ${scans}` : 'PDF или фото' },
+    // Правка сбрасывает формы, но приложенное остаётся приложенным: шаг с отметкой выполнен и предупреждает.
+    {
+      key: 'scans', title: 'Приложить подписанные сканы', done: scans > 0 && (act.formed || !!change), warn: !!change,
+      note: change || (scans ? `файлов: ${scans}` : 'PDF или фото'),
+    },
     { key: 'send', title: 'Предъявить', done: false, note: 'акт станет доступен СУ-10' },
   ])
   const pickScans = (label, className) => (
@@ -163,6 +169,11 @@ export default function ActDraft({ contract, derived, act, organization }) {
             ...sums.map(({ key, name }) => ({ label: name, value: `${money(check.total[key])} ${unit}` })),
             { label: 'Подписанные сканы', value: act.files.map((item) => item.name).join(', '), multiline: true },
           ]} />
+          {change && (
+            <div className="ctp-note is-warn ccn-stale-note" role="note">
+              {stale.map((item) => <div key={item.id}>{item.name} — {signedChange([item])}.</div>)}
+            </div>
+          )}
           <p className="cab-muted">После предъявления изменить объёмы нельзя.</p>
         </ConfirmDialog>
       )}

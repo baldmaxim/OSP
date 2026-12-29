@@ -4,6 +4,7 @@ import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { cabinetSandbox, setCabinetPreview } from '../../src/services/cabinetPreview.js'
 import * as store from '../../src/pages/contractor-contracts/model/store.js'
+import { signedChange } from '../../src/pages/contractor-contracts/model/contracts.js'
 import { nextPeriod, shiftPeriod, todayIso } from '../../src/pages/contractor-contracts/model/format.js'
 
 const CURRENT = todayIso().slice(0, 7)
@@ -137,6 +138,79 @@ describe('акты КС в черновике просмотра', () => {
     assert.notEqual(cabinetSandbox().contracts, before)
     assert.deepEqual(before, copy)
     assert.equal(changes, seen + 1)
+  })
+})
+
+describe('сканы акта после правки объёмов и периода', () => {
+  // Имя → отметка файла, как она написана на экране.
+  const marks = () => act().files.map((f) => [f.name, signedChange([f])])
+  const VOLUMES = 'объёмы изменены после подписания'
+  const PERIOD = 'период изменён после подписания'
+  const BOTH = 'объёмы и период изменены после подписания'
+  const attach = (name) => store.addActFiles('c', 1, [file(name)])
+
+  beforeEach(() => {
+    preview()
+    store.createAct('c')
+    store.setActQty('c', 1, 'r1', '5')
+    attach('a.pdf')
+  })
+
+  it('ручной объём: отметку получает приложенный раньше, приложенный позже — без неё', () => {
+    assert.deepEqual(marks(), [['a.pdf', '']])
+    store.setActQty('c', 1, 'r1', '6')
+    attach('b.pdf')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', '']])
+    // Объём новой строки — тоже изменение.
+    store.setActQty('c', 1, 'r2', '1')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', VOLUMES]])
+  })
+
+  it('тот же объём, записанный так же или иначе, и тот же период ничего не отмечают', () => {
+    for (const [rowId, text] of [['r1', '5'], ['r1', '5,0'], ['r1', ' 5 '], ['r2', ''], ['r2', '0']]) store.setActQty('c', 1, rowId, text)
+    store.setActInput('c', 1, { r1: '5' })
+    store.setActPeriod('c', 1, act().periodFrom.slice(0, 7))
+    assert.deepEqual(marks(), [['a.pdf', '']])
+    assert.equal(signedChange(act().files), '')
+    // Не число вместо числа — уже другой объём.
+    store.setActQty('c', 1, 'r1', 'пять')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+  })
+
+  it('загрузка КС-2 и очистка объёмов отмечают, когда объёмы стали другими', () => {
+    store.setActInput('c', 1, { r1: '5' })
+    assert.deepEqual(marks(), [['a.pdf', '']])
+    store.setActInput('c', 1, { r1: '5', r2: '2' })
+    attach('b.pdf')
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', '']])
+    store.setActInput('c', 1, {})
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES], ['b.pdf', VOLUMES]])
+  })
+
+  it('период и объёмы: у каждого файла — то, что изменили после него; общий текст называет всё', () => {
+    store.setActPeriod('c', 1, CURRENT)
+    assert.deepEqual(marks(), [['a.pdf', PERIOD]])
+    attach('b.pdf')
+    store.setActQty('c', 1, 'r1', '6')
+    assert.deepEqual(marks(), [['a.pdf', BOTH], ['b.pdf', VOLUMES]])
+    assert.equal(signedChange(act().files), BOTH)
+    assert.equal(signedChange(act().files, true), 'объёмы и период изменены')
+    assert.equal(signedChange([act().files[1]], true), 'объёмы изменены')
+  })
+
+  it('новое формирование форм отметку не снимает, удаление файла — снимает, предъявленный акт хранит', () => {
+    store.setActQty('c', 1, 'r1', '6')
+    store.formAct('c', 1)
+    assert.deepEqual(marks(), [['a.pdf', VOLUMES]])
+    assert.equal(act().files[0].file.name, 'a.pdf')
+    attach('b.pdf')
+    store.removeActFile('c', 1, act().files[0].id)
+    assert.deepEqual(marks(), [['b.pdf', '']])
+    assert.equal(signedChange(act().files), '')
+    store.setActPeriod('c', 1, CURRENT)
+    store.presentAct('c', 1, [])
+    assert.equal(act().state, 'presented')
+    assert.deepEqual(marks(), [['b.pdf', PERIOD]])
   })
 })
 

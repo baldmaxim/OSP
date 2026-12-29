@@ -3,8 +3,9 @@ import { IconDownload, IconTrash } from '../../icons/ActionIcons'
 import { fileExt } from './fileExt.js'
 
 // Список файлов подрядчику: имя и «Скачать» — без предпросмотра, веса, автора и даты (решение В6, 2026-12-18). Скачивание —
-// только через onDownload(файл) (downloadS3File / downloadVorFile, экран решает какой). files: [{ id, file_name, onRemove? }];
-// onRemove — «Убрать» у файла, приложенного к черновику: такому списку нужна колонка действий шире.
+// только через onDownload(файл) (downloadS3File / downloadVorFile, экран решает какой). files: [{ id, file_name, onRemove?, note? }];
+// onRemove — «Убрать» у файла, приложенного к черновику: такому списку нужна колонка действий шире. note — пометка под именем
+// (узел экрана со своими стилями).
 export default function Files({ files, onDownload, label }) {
   const removable = files.some((f) => f.onRemove)
   return (
@@ -25,6 +26,7 @@ export default function Files({ files, onDownload, label }) {
                   <span className={`ctp-ext${ext === 'pdf' ? ' is-pdf' : /^xls/.test(ext) ? ' is-xls' : ''}`} aria-hidden="true">{ext ? ext.toUpperCase() : 'ФАЙЛ'}</span>
                   <span className="ctp-fname-text" title={f.file_name}>{f.file_name}</span>
                 </span>
+                {f.note}
               </td>
               <td>
                 {f.onRemove
