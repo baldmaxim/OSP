@@ -3,7 +3,7 @@
 // ручной номер не по порядку — подтверждение; подставленный номер, который успел взять коллега, — следующий по свежему
 // счётчику; занятый ручной номер — понятный отказ. «Документы» → «Нумерация договоров»: коды, последний и следующий номер,
 // код меняет только администратор. Стенд: contracts=24&contractNumbering=1 (у obj-1 код СЕВ, выдано 004; у obj-2 кода нет),
-// contractNumbering=legacy — миграции нет. С миграции 20270429 (contractNumbering=auto) номер присваивает база: форма показывает
+// contractNumbering=legacy — миграции нет. С миграции 20270431 (contractNumbering=auto) номер присваивает база: форма показывает
 // предварительный, свой вписывает только администратор, у внесённого договора — «Присвоить». Правила — tests/contracts/contract-numbering.test.mjs, база — contract-numbering-db.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -200,7 +200,7 @@ describe('Договоры: номер по схеме объекта', { skip: 
     } finally { await close() }
   })
 
-  // ── Номер присваивает база (миграция 20270429, решения владельца 29.12.2026) ──
+  // ── Номер присваивает база (миграция 20270431, решения владельца 29.12.2026) ──
   const AUTO = `${BASE}&contractNumbering=auto`
   const inserted = (page) => page.evaluate(() => { const c = window.__fakeDb.contracts.at(-1); return { number: c.contract_number, source: c.number_source } })
   const saved = (page) => page.locator(NUMBER).waitFor({ state: 'detached' })
@@ -290,9 +290,10 @@ describe('Договоры: номер по схеме объекта', { skip: 
     const { page, errors, dialogs, close } = await open(`${AUTO}&asRole=lawyer`)
     const row = (id) => page.evaluate((x) => { const c = window.__fakeDb.contracts.find((k) => k.id === x); return { number: c.contract_number, source: c.number_source } }, id)
     try {
-      // Внесён раньше, без номера: поле открыто, номер выдаёт база по кнопке.
+      // Внесён раньше, без номера: поле открыто, номер выдаёт база по кнопке — после выбора вида (contract-kinds.test.mjs).
       await openEdit(page, 5)
       assert.equal(await page.locator(NUMBER).evaluate((el) => el.readOnly), false)
+      await page.locator('#contract-form-kind').selectOption('podryad')
       await page.locator('.cnum-apply', { hasText: `Присвоить ${NO(5)}` }).click()
       assert.equal(await page.locator(NUMBER).inputValue(), NO(5))
       assert.match(await hint(page), /Номер присвоится при сохранении/)
@@ -355,7 +356,7 @@ describe('Договоры: номер по схеме объекта', { skip: 
       await page.locator('.cr-header-actions button', { hasText: 'Документы' }).click()
       await page.locator('.tdm-card', { hasText: 'Нумерация договоров' }).click()
       const rules = await page.locator('.cnum-modal .cnum-rules').innerText()
-      assert.match(rules, /договору из заявки «Заключение ДП» — при подаче/)
+      assert.match(rules, /договору из заявки на заключение — при подаче/)
       assert.match(rules, /Свой номер вписывает\s+администратор/)
       assert.doesNotMatch(rules, /можно заменить своим/)
       await page.locator('.cnum-modal .modal-close').click()
