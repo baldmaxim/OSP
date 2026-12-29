@@ -602,8 +602,8 @@
   скриншоты), `useDiscussion` (чтение в окне, граница «новое», отметка), `useDiscussionBoard` (числа карточек и «прочитано»),
   `DiscussionCounter` (значок), `GrowingField`, `blockStrayDrop`; правила — `src/utils/discussion.js`, запросы —
   `createDiscussionService` в `src/services/discussion.js`. Раздел задаёт свои таблицу, функции и загрузку: `docCheckTalk`
-  (`services/docCheckCard.js`), `dcRequestTalk` (`services/dcRequestTalk.js`). Стили `dc-talk-*` остались в `DocCheckRequestsPage.css`:
-  обе доски его подключают. Правила отметки «Примечание» действуют только на строки с `is_note`: в таблице ДП/ДС такой колонки
+  (`services/docCheckCard.js`), `dcRequestTalk` (`services/dcRequestTalk.js`). Стили `dc-talk-*` — в `src/components/discussion/discussion.css`
+  (подключает сама `Discussion`), общие с окном заявки кнопки и плашки — в `src/components/requests/requestWindow.css`. Правила отметки «Примечание» действуют только на строки с `is_note`: в таблице ДП/ДС такой колонки
   нет, и её запросы колонку не называют. Отметки ещё не прочитаны — `readMark: null` (ДС): без подсветки и без отметки. Правка общего — прогнать `doc-check-chat`, `doc-check-card`, `doc-check-board` и `dc-request-talk`.
 - **Окно заявки на ДС** ([DcRequestWindow](src/pages/dc-requests-board/ui/DcRequestWindow.jsx)) — размером с окно ДП/ДС, переписка справа, на
   телефоне — под сведениями. Щелчок мимо и Escape закрывают окно, как раньше, но не при неотправленном (текст, выбранные файлы, идёт

@@ -27,7 +27,7 @@
     border-radius: 0 !important;
   }
   /* max-width:100% !important перебивает именованные модалки (cp-detail 1080px,
-     dcr-tasks 1180px, calc(100vw-48px) и т.п.). Скоуп-модалки (.counterparties-page
+     calc(100vw-48px) и т.п.). Скоуп-модалки (.counterparties-page
      .modal, .object-detail-page .modal) имеют бОльшую специфичность — перечислены ниже. */
   .modal-overlay > .modal,
   .modal {
