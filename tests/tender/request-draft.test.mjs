@@ -318,15 +318,12 @@ describe('Черновик сообщения: окно заявки на про
       await sendHeld(v, 'Первое')
       await leave(v)
       await back(v)
-      // Первое чтение нового окна отвечает списком без сообщения и только после конца отправки.
+      // Чтения нового окна до конца отправки отвечают списком без сообщения и только после неё; release() снимает задержку —
+      // перечитывание после отправки уже не ждёт.
       await v.page.evaluate(() => {
         const gate = new Promise((resolve) => { window.__releaseRead = resolve })
-        let held = false
-        window.__fakeHold = (q) => {
-          if (held || q.table !== 'doc_check_request_comments' || q.op !== 'select' || !q.filters.some((f) => f.col === 'request_id')) return {}
-          held = true
-          return { wait: gate, stale: true }
-        }
+        window.__fakeHold = (q) => (q.table === 'doc_check_request_comments' && q.op === 'select'
+          && q.filters.some((f) => f.col === 'request_id') ? { wait: gate, stale: true } : {})
       })
       await openCard(v, 'dcr-4')
       await win(v).locator('.dc-talk-list').getByText('Загрузка…').waitFor()
