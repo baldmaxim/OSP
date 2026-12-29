@@ -2,11 +2,13 @@
 -- Сначала возвращаются места: отправленный файл, стоящий в разделе, — в «Из обсуждения»; перенесённый туда файл раздела —
 -- в «Загружаемые» / «Рабочие документы» (прежняя страница показала бы его там же). Файлы и сообщения не удаляются.
 -- «.md» (только Яндекс): функция doc_check_md_history остаётся новой — прежняя писала имя файла обсуждения в «Историю».
--- Supabase — SQL Editor; база Яндекса — psql под владельцем с отметкой служебной операции (application_name = 'osp:internal').
+-- Supabase — SQL Editor; база Яндекса — psql под владельцем. Отметка служебной операции (osp:internal) ставится здесь же: без неё политики
+-- базы Яндекса не показали бы строки владельцу, и места файлов молча не вернулись бы.
 -- Для повторной выкладки: delete from osp_meta.schema_migrations where name = '20270428_request_file_move_chat';
 -- Одной транзакцией, повтор безопасен.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
+SET LOCAL application_name = 'osp:internal';
 DROP TRIGGER IF EXISTS s3_documents_request_posted_keep ON public.s3_documents;
 DROP FUNCTION IF EXISTS public.s3_documents_request_posted_keep();
 ALTER TABLE public.s3_documents DISABLE TRIGGER USER;
