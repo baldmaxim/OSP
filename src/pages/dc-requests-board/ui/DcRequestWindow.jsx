@@ -7,7 +7,7 @@ import { dcRequestTalk } from '../../../services/dcRequestTalk'
 import { postedChatFiles } from '../../../utils/discussion'
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-// Что лежит поверх окна и закрывается по Escape раньше него.
+// Что лежит поверх окна и закрывается по Escape и щелчку мимо раньше него.
 const ABOVE = '.fdrop-panel, .doc-md-menu'
 
 export function WinBox({ title, aside, children }) {
@@ -58,7 +58,8 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
   })
   const chatFiles = useMemo(() => postedChatFiles(comments), [comments])
   // Сообщения, пришедшие, пока «Общая» была спрятана: переписка не прокручивается без показа. При возвращении показываем её конец,
-  // а когда первое из пришедших там не видно — его у верха списка, как Discussion черту новых. Ушли до загрузки — целью черта новых.
+  // а когда первое из пришедших там не видно — его у верха списка, как Discussion черту новых (черта прямо над ним — с неё). Ушли
+  // до загрузки — целью черта новых.
   const awayCount = useRef(null) // сколько сообщений было при уходе с «Общей»
   useLayoutEffect(() => {
     const was = awayCount.current
@@ -67,7 +68,9 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
     const list = ref.current?.querySelector('.dc-talk-list')
     if (!list || comments.length === was) return
     list.scrollTop = list.scrollHeight
-    const target = was ? list.querySelectorAll('.dc-talk-msg')[was] : list.querySelector('.dc-talk-new-mark')
+    const first = was ? list.querySelectorAll('.dc-talk-msg')[was] : null
+    const mark = list.querySelector('.dc-talk-new-mark')
+    const target = !was || mark?.nextElementSibling === first ? mark : first
     if (!target) return
     const above = target.getBoundingClientRect().top - list.getBoundingClientRect().top
     if (above < 0) list.scrollTop += above - 8
@@ -78,7 +81,8 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
     if (hasDraft.current && !window.confirm('Сообщение в обсуждении не отправлено. Закрыть окно без него?')) return
     onClose()
   }
-  // Щелчок мимо и Escape. На «Общей» неотправленное на виду — окно молча остаётся; на других вкладках его не видно — спрашиваем.
+  // Щелчок мимо и Escape (при раскрытом списке или меню они — их, ABOVE). На «Общей» неотправленное на виду — окно молча остаётся;
+  // на других вкладках его не видно — спрашиваем.
   const closeQuietly = () => { if (!hasDraft.current || !onGeneral) closeAsking() }
   const latest = useRef(null)
   latest.current = { layer, onClose: closeQuietly }
@@ -149,7 +153,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
 
   return (
     <div className="doc-check-page dcb-window-host">
-      <div className="modal-overlay" inert={layer ? '' : undefined} onMouseDown={e => { if (e.target === e.currentTarget) closeQuietly() }}>
+      <div className="modal-overlay" inert={layer ? '' : undefined} onMouseDown={e => { if (e.target === e.currentTarget && !document.querySelector(ABOVE)) closeQuietly() }}>
         <div
           ref={ref} className={`modal dc-detail-modal dcb-window${talk ? ' has-talk' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}
           onFocus={(e) => { inside.current = e.target }} {...(talk ? blockStrayDrop : null)}

@@ -150,6 +150,41 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     })
   })
 
+  it('щелчок мимо при раскрытом списке или меню закрывает только их — с неотправленным и без', async () => {
+    const places = [
+      // Список «Ответственный» на «ОКС»: его правит отдел по удорожанию.
+      { name: 'ОКС', extra: `${TALK}&asRole=udorojanie&asUser=ud-2&noEdit=dc_requests`, over: '.fdrop-panel',
+        show: async (page, modal) => {
+          await tab(page, 'ОКС').click()
+          await modal.locator('.dcb-oks .dcr-resp-fdrop .fdrop-trigger').click()
+        } },
+      // Меню «Перенести в…» блока «Документы» на «Общей».
+      { name: 'Общая', extra: TALK, over: '.doc-md-menu', show: (page, modal) => modal.locator('.rq-doc-move').first().press('Enter') },
+    ]
+    for (const { name, extra, over, show } of places) {
+      for (const draft of [true, false]) {
+        const at = `${name}, ${draft ? 'с неотправленным' : 'без него'}`
+        await run(extra, {}, async (view) => {
+          const { page, dialogs } = view
+          view.answer = false
+          const modal = await open(page, 'd2')
+          await modal.locator('.dc-talk-msg').first().waitFor()
+          if (draft) await field(modal).fill('Не дописано')
+          await show(page, modal)
+          await page.locator(over).waitFor()
+          await page.mouse.click(5, 5)
+          await page.locator(over).waitFor({ state: 'detached' })
+          await page.waitForTimeout(100)
+          assert.deepEqual([await win(page).count(), dialogs.length], [1, 0], at)
+          // Список закрыт — следующий щелчок мимо уже окну: без неотправленного закрывает, с ним переспрашивает, где его не видно.
+          await page.mouse.click(5, 5)
+          await page.waitForTimeout(100)
+          assert.deepEqual([await win(page).count(), dialogs.length], draft ? [1, name === 'Общая' ? 0 : 1] : [0, 0], `${at}: второй щелчок`)
+        })
+      }
+    }
+  })
+
   it('пока открыта другая вкладка, вставка и брошенный файл в обсуждение не попадают', async () => {
     await run(TALK, {}, async ({ page }) => {
       const modal = await open(page, 'd3')
@@ -247,26 +282,35 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     })
   })
 
-  it('пока смотрели другую вкладку, пришло больше экрана: по возвращении — первое из пришедших', async () => {
-    await run(`${TALK}&dcTalkMany=20`, { clock: true, height: 700 }, async ({ page }) => {
-      const modal = await open(page, 'd1')
-      await modal.locator('.dc-talk-msg').nth(19).waitFor()
-      await tab(page, 'ОКС').click()
-      await page.clock.fastForward(31000)
-      await page.evaluate(() => {
-        for (let i = 1; i <= 15; i++) {
-          window.__fakeDb.dc_request_comments.push({ id: `late-${i}`, request_id: 'd1', author_user_id: 'user-3', author_name: 'Юристова Мария Андреевна',
-            body: `Пришло позже ${i}`, attachments: [], created_at: new Date(Date.now() + i).toISOString() })
-        }
-        document.dispatchEvent(new Event('visibilitychange'))
+  it('пока смотрели другую вкладку, пришло больше экрана: по возвращении — первое из пришедших, черта новых над ним — вместе с ним', async () => {
+    // Прежние не прочитаны — черта новых в начале переписки; прочитаны — прямо над первым из пришедших.
+    for (const read of [false, true]) {
+      await run(`${TALK}&dcTalkMany=20${read ? `&dcTalkSince=${Date.now()}` : ''}`, { clock: true, height: 700 }, async ({ page }) => {
+        const modal = await open(page, 'd1')
+        await modal.locator('.dc-talk-msg').nth(19).waitFor()
+        assert.equal(await modal.locator('.dc-talk-new-mark').count(), read ? 0 : 1)
+        await tab(page, 'ОКС').click()
+        await page.clock.fastForward(31000)
+        await page.evaluate(() => {
+          for (let i = 1; i <= 15; i++) {
+            window.__fakeDb.dc_request_comments.push({ id: `late-${i}`, request_id: 'd1', author_user_id: 'user-3', author_name: 'Юристова Мария Андреевна',
+              body: `Пришло позже ${i}`, attachments: [], created_at: new Date(Date.now() + i).toISOString() })
+          }
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+        await modal.locator('.dc-talk-msg').nth(34).waitFor({ state: 'attached' })
+        await tab(page, 'Общая').click()
+        const first = modal.locator('.dc-talk-msg').nth(20)
+        assert.match(await first.innerText(), /Пришло позже 1$/)
+        assert.equal(await first.evaluate(el => el.previousElementSibling.classList.contains('dc-talk-new-mark')), read)
+        const top = await talkAt(page, read ? '.dc-talk-new-mark' : '.dc-talk-msg', read ? 0 : 20)
+        assert.ok(Math.abs(top.top - 8) <= 1, `${read ? 'черта новых над первым из пришедших' : 'первое из пришедших'} — у верха списка (${top.top})`)
+        const shown = await talkAt(page, '.dc-talk-msg', 20)
+        assert.ok(shown.top >= 0 && shown.top < shown.height, 'первое из пришедших видно')
+        const last = await talkAt(page, '.dc-talk-msg', 34)
+        assert.ok(last.top > last.height, 'пришедшее не помещается в один экран')
       })
-      await modal.locator('.dc-talk-msg').nth(34).waitFor({ state: 'attached' })
-      await tab(page, 'Общая').click()
-      assert.match(await modal.locator('.dc-talk-msg').nth(20).innerText(), /Пришло позже 1$/)
-      assert.ok(Math.abs((await talkAt(page, '.dc-talk-msg', 20)).top - 8) <= 1, 'первое из пришедших — у верха списка')
-      const last = await talkAt(page, '.dc-talk-msg', 34)
-      assert.ok(last.top > last.height, 'пришедшее не помещается в один экран')
-    })
+    }
   })
 
   it('«История»: правка из окна видна на вкладке, и записанная уже после перехода на неё — тоже', async () => {

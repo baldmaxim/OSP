@@ -3,7 +3,7 @@
 HTTP API for the «Заявки на ДС» section (requests for contract amendments, `/dc-requests`) of `https://tender.su10.ru`.
 
 Identifiers (tables, columns, enum values, error codes) are exact and case-sensitive. Russian strings are literal values or
-portal labels; do not translate or normalize them. Schema state: migration `20270427`.
+portal labels; do not translate or normalize them. Schema state: migrations `20270427` and `20270428`.
 
 ## 1. Scope
 
