@@ -3,7 +3,7 @@
 HTTP API for submitting requests for contract amendments («Заявки на ДС») to `https://tender.su10.ru`.
 
 Identifiers (fields, enum values, error codes) are exact and case-sensitive. Russian strings are literal values or portal labels;
-do not translate or normalize them. Schema state: migration `20270419`.
+do not translate or normalize them. Schema state: migration `20270427`.
 
 ## 1. Scope
 
@@ -97,11 +97,11 @@ Items of `/counterparties` also contain `inn` (string or `null`).
 | `ds_type` | enum | no | `psdc_change` «Изменение ПСДЦ», `extra_in_contract` «Доп. работы по текущему договору», `extra_out_contract` «Доп. работы вне договора», `tender_ds` «ДС по тендеру» |
 | `material_type` | enum | no | `tolling`, `realization` |
 | `division` | enum | no | `monolith` «Монолит», `nvf_spk` «НВФ/СПК», `general` «Общестроительные работы», `hvac_water` «ОВиВК», `electrical` «ЭОМ/СС», `finishing` «Отделка» |
-| `expected_approval_date` | date | no | «Срок согласования» |
+| `expected_approval_date` | date | no | «Срок согласования». Accepted and stored; the portal does not show it |
 | `amount_before` | number | no | «Было ПСДЦ» |
 | `amount_contractor` | number | no | «ДС подрядчика» |
 | `vor_amount_before` | number | no | «Было ВОР подрядчик» |
-| `notes` | string, ≤ 5000 | no | «Примечание», visible to the portal staff |
+| `notes` | string, ≤ 5000 | no | «Примечание». The portal shows it as a message «Примечание» in the discussion of the request, signed `API: внешняя программа`; staff bound to construction sites do not see it |
 
 - Omit an optional field or send `null` if there is no value. Do not send placeholders.
 - Amounts are RUB including 22% VAT, at most two decimal places, may be negative. `null` means "not entered" and is not equal to `0`.
