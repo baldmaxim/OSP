@@ -1,4 +1,5 @@
-/* Большое окно по заявкам на заключение ДП: новая заявка (получателям) и назначение исполнителем (юристу ОСП). Свои стили: окно живёт на всех страницах и не должно зависеть от стилей разделов,
+/* Большое окно по заявкам доски: новая заявка на заключение ДП (получателям) и назначения (исполнителю, ответственному за ПСДЦ,
+   инженеру тендера). Свои стили: окно живёт на всех страницах и не должно зависеть от стилей разделов,
    которые могли ещё не загрузиться. Выше всех окон и полосы меню на телефоне (z-index 1250). */
 .dpa-overlay {
   position: fixed;
@@ -74,10 +75,41 @@
   border-radius: 0.5rem;
   background: var(--bg-primary);
 }
-/* Назначение исполнителем — с полосой слева: в общем окне его не спутать с новой заявкой. */
+/* Назначение — с полосой слева: в общем окне его не спутать с новой заявкой. */
 .dpa-card--assigned { border-left: 0.25rem solid var(--primary-color); }
 
-/* Подзаголовки — только когда в окне оба повода. */
+/* Вид заявки: ДП, ДС, «Заключение ДП». */
+.dpa-kind {
+  padding: 0 0.5rem;
+  border: 1px solid var(--border-color-dark);
+  border-radius: 0.375rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.5rem;
+  white-space: nowrap;
+}
+
+/* В каком качестве человек оповещён — когда заголовок окна этого не говорит. */
+.dpa-capacity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: -0.25rem 0 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+.dpa-capacity li {
+  padding: 0.25rem 0.625rem;
+  border: 1px solid color-mix(in srgb, var(--primary-color) 40%, transparent);
+  border-radius: 0.375rem;
+  background: var(--primary-light);
+  color: var(--text-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.375rem;
+}
+
+/* Подзаголовки — только когда в окне и назначения, и новые заявки. */
 .dpa-section {
   margin: 0.25rem 0 0;
   color: var(--text-secondary);
@@ -160,6 +192,13 @@
 .dpa-close:hover { background: var(--primary-hover); }
 .dpa-close:focus-visible,
 .dpa-open:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+/* Широкий экран: названию объекта — не меньше 16rem; не помещается рядом с кнопками — они уходят на следующую строку, всегда к
+   правому краю. */
+@media (min-width: 641px) {
+  .dpa-card--assigned .dpa-object { flex: 1 1 16rem; min-width: min(16rem, 100%); }
+  .dpa-card--assigned .dpa-actions { margin-left: auto; }
+}
 
 @media (max-width: 640px) {
   .dpa-overlay { align-items: stretch; padding: 0.5rem; }

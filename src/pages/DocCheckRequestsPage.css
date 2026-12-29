@@ -226,6 +226,59 @@
 .dc-icon-btn:hover, .dc-icon-btn.is-active { border-color: var(--border-color); background: var(--bg-secondary); color: var(--text-primary); }
 .dc-column-add { color: var(--ui-link); font-size: 1.125rem; line-height: 1; font-weight: var(--ui-medium); }
 
+/* Свёрнутая колонка («Отмена заявки», «Нет визы ИВ»): узкая полоса той же высоты, что соседние. Вся полоса — кнопка
+   «Развернуть»: значок, число заявок и название столбиком — две голые полосы различались бы одним цветом. Цвет статуса — в
+   верхней черте и лёгкой заливке. */
+.dc-column.is-collapsed {
+  flex: 0 0 2.25rem;
+  align-self: stretch;
+  background: color-mix(in srgb, var(--dcs) 10%, var(--bg-tertiary));
+}
+[data-theme='dark'] .dc-column.is-collapsed { background: color-mix(in srgb, var(--dcs) 12%, var(--bg-secondary)); }
+.dc-column.is-collapsed.is-over { background: color-mix(in srgb, var(--primary-color) 22%, var(--bg-tertiary)); box-shadow: inset 0 0 0 1px var(--primary-color); }
+.dc-column-expand {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  width: 100%;
+  min-height: 0;
+  padding: 0.1875rem 0 0.5rem;
+  border: 0;
+  border-radius: 0 0 7px 7px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dc-column-expand:hover { background: var(--hover-bg); color: var(--text-primary); }
+/* Обводка фокуса — внутри полосы: снаружи её обрезала бы прокрутка доски. */
+.ui-work.ui-work .dc-column-expand:focus-visible { outline-offset: -2px; }
+.dc-column-expand-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.dc-column-expand:hover .dc-column-expand-icon { border-color: var(--border-color); background: var(--bg-secondary); }
+.dc-column-vtitle {
+  min-height: 0;
+  margin-top: 0.25rem;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: var(--ui-th);
+  line-height: var(--ui-th-lh);
+  font-weight: var(--ui-semibold);
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .dc-column-body {
   flex: 1;
   min-height: 3rem;
@@ -293,9 +346,11 @@
 }
 .dc-card.is-dp-conclusion:not(.is-overdue):hover { border-color: color-mix(in srgb, var(--dc-dpc) 60%, var(--border-color)); }
 .dc-card.is-dp-conclusion .dc-card-name,
+.dc-card.is-dp-conclusion .dc-card-doc,
 .dc-row.is-dp-conclusion .dc-row-title,
 .dc-mcard.is-dp-conclusion .dc-row-title { color: color-mix(in srgb, #6d28d9 80%, var(--text-primary)); }
 [data-theme='dark'] .dc-card.is-dp-conclusion .dc-card-name,
+[data-theme='dark'] .dc-card.is-dp-conclusion .dc-card-doc,
 [data-theme='dark'] .dc-row.is-dp-conclusion .dc-row-title,
 [data-theme='dark'] .dc-mcard.is-dp-conclusion .dc-row-title { color: #c4b5fd; }
 .dc-row.is-dp-conclusion > td { background: color-mix(in srgb, #8b5cf6 9%, var(--bg-secondary)); }
@@ -341,6 +396,13 @@
 .dc-card-name { font-weight: var(--ui-semibold); }
 .dc-card-notes { color: var(--text-secondary); }
 .dc-card.is-done .dc-card-name, .dc-card.is-done .dc-card-notes { color: var(--text-tertiary); }
+/* Карточка ДП/ДС (29.12.2026): контрагент и документ — своими строками, каждая не длиннее двух, поэтому длинное название
+   документ не вытесняет. Отдельным классом: заголовок карточки доски «Заявок на ДС» — прежний. */
+.dc-card-title.dc-card-lines { display: flex; flex-direction: column; }
+.dc-card-lines > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Документ — вторым цветом; у «Заключения ДП» в тёмной теме он фиолетовый, у завершённой заявки — серый (правила выше и ниже). */
+.dc-card-title.dc-card-lines .dc-card-doc { color: var(--text-secondary); }
+.dc-card.is-done .dc-card-doc { color: var(--text-tertiary); }
 .dc-card-more {
   flex-shrink: 0;
   display: inline-flex;
@@ -1007,44 +1069,50 @@ span.dc-file-md { cursor: progress; }
 .dc-md-state { margin: 0; color: var(--text-secondary); }
 .dc-md-text { margin: 0; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: 0.5rem; background: var(--bg-primary); color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--ui-th); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Статус — столбцом: длинные названия колонок читаются целиком, текущий виден сразу. */
-.dc-status-list { display: flex; flex-direction: column; padding: 0.25rem; }
-.dc-status-opt {
+/* Статус — одно поле с цветом колонки (29.12.2026); длинные названия читаются целиком: поле и пункты списка переносят строки.
+   Вес селекторов — выше .fdrop.is-active / .is-disabled из FilterDropdown.css, в каком бы порядке стили ни подключились. */
+.dc-status-field { padding: 0.5rem 0.75rem; }
+.dc-status-field .dc-status-picker.fdrop { display: block; }
+.dc-status-field .dc-status-picker.fdrop .fdrop-trigger {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 2.25rem;
+  padding: 0.4375rem 0.75rem;
+  border-color: color-mix(in srgb, var(--dcs, var(--text-tertiary)) 55%, var(--border-color));
+  background: color-mix(in srgb, var(--dcs, var(--text-tertiary)) 12%, var(--bg-secondary));
+  text-align: left;
+}
+.dc-status-field .dc-status-picker.fdrop .fdrop-value {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
-  width: 100%;
-  padding: 0.3125rem 0.5rem;
-  border: 0;
-  border-radius: 6px;
-  background: none;
+  overflow: visible;
+  white-space: normal;
   color: var(--text-primary);
-  font-size: var(--ui-th);
-  line-height: var(--ui-th-lh);
-  text-align: left;
-  cursor: pointer;
 }
-.dc-status-dot {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1rem;
-  height: 1rem;
-  margin-top: 0.0625rem;
-  border: 2px solid var(--dcs, var(--text-tertiary));
+/* Без права правки и у удалённой статус виден как есть, только не открывается. */
+.dc-status-field .dc-status-picker.fdrop.is-disabled .fdrop-trigger { opacity: 1; cursor: default; }
+.dc-status-field .dc-status-picker.fdrop.is-disabled .fdrop-arrow { display: none; }
+/* Точка цвета колонки — в поле и в пунктах списка (список — в <body>, поэтому без корня страницы). */
+.dc-status-mark {
+  flex: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  margin-top: 0.3125rem;
   border-radius: 50%;
-  color: #fff;
-  box-sizing: border-box;
+  background: var(--dcs, var(--text-tertiary));
 }
-.dc-status-opt:hover:not(:disabled) { background: var(--hover-bg); }
-.dc-status-opt.is-current {
-  background: color-mix(in srgb, var(--dcs, var(--primary-color)) 14%, var(--bg-secondary));
-  font-weight: var(--ui-semibold);
+.dc-status-option { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 0.5rem; }
+/* Девять колонок помещаются в список без своей прокрутки. */
+.fdrop-option:has(> .dc-status-option) { padding-top: 0.3125rem; padding-bottom: 0.3125rem; }
+/* Кольцо фокуса — внутрь пункта: по бокам список с прокруткой его обрезает. */
+.fdrop-option:has(> .dc-status-option):focus-visible { outline-offset: -2px; }
+@media (max-width: 640px) {
+  .dc-status-field .dc-status-picker.fdrop .fdrop-trigger { min-height: 2.5rem; }
 }
-.dc-status-opt.is-current .dc-status-dot { background: var(--dcs, var(--primary-color)); }
-.dc-status-opt:disabled { cursor: default; color: var(--text-secondary); }
-.dc-status-opt.is-current:disabled { color: var(--text-primary); }
 
 .dc-history { margin: 0; padding: 0; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); list-style: none; overflow: hidden; }
 .dc-history li { padding: 0.5625rem 0.75rem; border-top: 1px solid var(--border-color); }

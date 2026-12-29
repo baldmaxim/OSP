@@ -7,7 +7,8 @@
 //   • объект — из «Ролей»: один стоит серым, без выбора; несколько — выбор обязателен; заявка встаёт в «Новые заявки»;
 //   • в окне своей заявки, пока она в «Новых», автор добавляет и удаляет файлы (как пускает база); чужая и взятая в работу —
 //     только просмотр; файл, брошенный мимо частей формы, браузер не открывает вместо страницы;
-//   • с правом правки — форма прежняя. База (тот же запрет) — doc-check-create-db.test.mjs. Люди вымышленные.
+//   • с правом правки — все колонки и объекты, без файлов; исполнители, срок и метки — только в «Изменить заявку» (29.12.2026:
+//     при создании их нет ни у кого). База (тот же запрет) — doc-check-create-db.test.mjs. Люди вымышленные.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
@@ -198,17 +199,24 @@ describe('Заявки на проверку ДП/ДС: создание рук�
     } finally { await close() }
   })
 
-  it('с правом правки — как раньше: «+» у каждой колонки, исполнители и срок в форме, объект — из всех, файлов в форме нет', async () => {
+  it('с правом правки: «+» у каждой колонки, объект — из всех, файлов в форме нет; исполнители, срок и метки — только в правке', async () => {
     const { page, errors, close } = await open('')
     try {
       assert.ok(await page.locator('.dc-column-add').count() > 1)
       await page.getByRole('button', { name: '+ Новая заявка' }).click()
       const shown = await labels(page)
-      for (const work of ['Исполнители', 'Срок', 'Метки', 'Объект']) assert.ok(shown.includes(work), `${work}: ${shown.join(' | ')}`)
+      assert.ok(shown.includes('Объект'), shown.join(' | '))
+      for (const work of ['Исполнители', 'Срок', 'Метки']) assert.ok(!shown.includes(work), `${work} при создании нет: ${shown.join(' | ')}`)
       // Приоритета и цвета карточки нет (18.11.2026, решение пользователя).
       assert.ok(!shown.includes('Приоритет') && !shown.includes('Цвет карточки'), shown.join(' | '))
       assert.equal(await form(page).locator('#dc-own-object').count(), 0)
       assert.equal(await page.locator('[data-testid="dc-files"]').count(), 0)
+      await form(page).getByRole('button', { name: 'Отмена' }).click()
+
+      await page.locator('.dc-column .dc-card[data-id="dcr-1"]').click()
+      await page.locator('.dc-detail-modal').getByRole('button', { name: 'Изменить' }).click()
+      const edit = await labels(page)
+      for (const work of ['Исполнители', 'Срок', 'Метки', 'Объект']) assert.ok(edit.includes(work), `${work}: ${edit.join(' | ')}`)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

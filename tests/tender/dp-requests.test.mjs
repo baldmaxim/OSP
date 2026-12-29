@@ -116,7 +116,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       const dpc = page.locator('.dc-card[data-id="dcr-dpc-2"]')
       await dpc.waitFor()
       assert.match(await dpc.getAttribute('class'), /\bis-dp-conclusion\b/)
-      assert.match(await dpc.locator('.dc-card-name').innerText(), /Заключение ДП/)
+      assert.match(await dpc.locator('.dc-card-doc').innerText(), /Заключение ДП/)
       const bg = (sel) => page.locator(sel).evaluate((el) => getComputedStyle(el).backgroundColor)
       const [plainBg, dpcBg] = [await bg('.dc-card[data-id="dcr-1"]'), await bg('.dc-card[data-id="dcr-dpc-2"]')]
       assert.notEqual(dpcBg, plainBg, 'фон карточки отличается от обычной')
@@ -381,7 +381,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       assert.equal(await alert.locator('#dpa-title').innerText(), 'Заявки на заключение ДП')
       assert.deepEqual(await alert.locator('h3.dpa-section').allTextContents(), ['Вы — исполнитель', 'Новые заявки'])
       const fresh = alert.locator('.dpa-card[data-kind="assigned"]').nth(1)
-      assert.match(await fresh.innerText(), /появится в «Реестре по договорам», когда заявку возьмут в работу/)
+      assert.match(await fresh.innerText(), /Договор\s*в реестре не создан/)
       assert.equal(await fresh.getByRole('button', { name: 'Открыть договор' }).count(), 0)
       await alert.getByRole('button', { name: 'Понятно' }).click()
       await alert.waitFor({ state: 'detached' })
@@ -415,14 +415,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
     } finally { await close() }
   })
 
-  it('не юрист функцию окна исполнителю не спрашивает; функции ещё нет (до 20270225) — окно молчит, повторно не спрашивает', async () => {
-    const other = await open('/stand/dp-alert', '&dpRecipient=0&dpAssigned=1', { ready: '[data-testid="other-page"]' })
-    try {
-      await other.page.waitForTimeout(400)
-      assert.equal(await other.page.evaluate(() => window.__assignCalls), 0)
-      assert.equal(await other.page.locator('.dpa-dialog').count(), 0)
-      assert.deepEqual(other.errors, [])
-    } finally { await other.close() }
+  it('функции окна назначений ещё нет (до 20270225) — окно молчит, повторно не спрашивает', async () => {
     const missing = await open('/stand/dp-alert', `&dpRecipient=0&dpAssigned=1&dpAssignMissing=1${LAWYER}`, { ready: '[data-testid="other-page"]' })
     try {
       await missing.page.waitForFunction(() => window.__assignCalls === 1)
@@ -440,7 +433,8 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await page.locator('.dc-column .dc-card[data-id="dcr-dpc-2"]').first().click()
       const modal = page.locator('.dc-detail-modal')
       await modal.waitFor()
-      await modal.locator('.dc-status-opt', { hasText: 'В работе' }).click()
+      await modal.locator('.dc-status-picker .fdrop-trigger').click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'В работе' }).click()
       await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-dpc-2').status === 'in_progress')
       await modal.getByRole('tab', { name: /^История/ }).click()
       await modal.locator('.dc-history li').first().waitFor()

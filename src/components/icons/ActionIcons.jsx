@@ -113,6 +113,13 @@ export const IconSortNewest = ({ size }) => (
 export const IconSortOldest = ({ size }) => (
   <AiSvg size={size}><path d="M7 20V4" /><path d="m3 8 4-4 4 4" /><path d="M13 6h4M13 12h6M13 18h8" /></AiSvg>
 )
+// Свернуть колонку доски в полосу (стрелки к середине) и развернуть обратно (от середины).
+export const IconColumnCollapse = ({ size }) => (
+  <AiSvg size={size}><path d="M12 4v16" /><path d="m3 8 4 4-4 4" /><path d="m21 8-4 4 4 4" /></AiSvg>
+)
+export const IconColumnExpand = ({ size }) => (
+  <AiSvg size={size}><path d="M12 4v16" /><path d="m7 8-4 4 4 4" /><path d="m17 8 4 4-4 4" /></AiSvg>
+)
 // Глаз — просмотр файла; перечёркнутый — убрать из списка.
 export const IconEye = ({ size }) => (
   <AiSvg size={size}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8Z" /><circle cx="12" cy="12" r="3" /></AiSvg>
