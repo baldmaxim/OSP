@@ -1,18 +1,21 @@
 -- Проверка после 20270431_contract_number_auto.sql. Каждая строка — «OK …» или «FAIL …».
 -- Только чтение. Выполняется на копии (rehearse.sh) и на проде в SQL Editor после миграции; до миграции отвечает FAIL, а не падает
 -- (только каталог; колонки договора — через to_jsonb). Поведение — tests/tender/contract-number-auto-db.test.mjs.
--- Две последние строки — числа для отчёта: документы «В работе» по отменённым заявкам, договоры без номера и сколько номеров повторяется (их миграция не меняет).
+-- Три последние строки — числа для отчёта: договоры без номера и сколько номеров повторяется, документы «В работе» по отменённым заявкам
+-- (их миграция не меняет) и счётчики, ушедшие далеко от числа договоров (опечатка в прежнем номере).
 with
 fns as (
   select p.oid, p.proname, p.prosecdef, p.provolatile, p.prosrc from pg_proc p
   where p.oid in (to_regprocedure('public.contract_number_issue(uuid, text)'), to_regprocedure('public.contracts_number_assign()'),
+                  to_regprocedure('public.contracts_number_access()'), to_regprocedure('public.contracts_number_counter()'),
+                  to_regprocedure('public.contract_number_counter_raise(text, integer, integer)'),
                   to_regprocedure('public.dp_conclusion_contract_create(uuid, text)'),
                   to_regprocedure('public.doc_check_registry_doc_create(uuid, text)'),
                   to_regprocedure('public.doc_check_dp_conclusion_contract()'),
                   to_regprocedure('public.contract_number_full_key(text)'))
 ),
 dp as (
-  select to_jsonb(c) ->> 'number_key' as number_key, to_jsonb(c) ? 'number_key' as has_key, c.deleted_at from public.contracts c where c.record_type = 'dp'
+  select coalesce(to_jsonb(c) ->> 'number_key', '') as key_text, to_jsonb(c) ->> 'number_key' as number_key, to_jsonb(c) ? 'number_key' as has_key, c.deleted_at from public.contracts c where c.record_type = 'dp'
 ),
 checks(n, ok, what) as (
   select 1, exists (select 1 from pg_attribute where attrelid = 'public.contracts'::regclass and attname = 'number_key' and attgenerated = 's')
@@ -27,12 +30,15 @@ checks(n, ok, what) as (
   select 2, exists (select 1 from fns where proname = 'contract_number_full_key' and not prosecdef and provolatile = 'i'),
          'ключ полного номера — чистая функция'
   union all
-  select 3, exists (select 1 from pg_trigger where tgrelid = 'public.contracts'::regclass and not tgisinternal
-                      and tgname = 'contracts_number_assign' and tgenabled = 'O' and pg_get_triggerdef(oid) like '%BEFORE INSERT OR UPDATE OF%deleted_at, contract_kind%'),
-         'триггер договоров: номер при записи, смене номера и восстановлении; у ДС нет вида'
+  select 3, (select count(*) = 2 from pg_trigger where tgrelid = 'public.contracts'::regclass and not tgisinternal and tgenabled = 'O'
+                      and tgname in ('contracts_number_access', 'contracts_number_assign')
+                      and pg_get_triggerdef(oid) like '%BEFORE INSERT OR UPDATE OF%deleted_at, contract_kind%'),
+         'триггеры договоров: право менять реестр, затем номер при записи, смене номера и восстановлении; у ДС нет вида'
   union all
-  select 4, (select count(*) = 2 and bool_and(prosecdef) from fns where proname in ('contract_number_issue', 'contracts_number_assign')),
-         'выдача номера и триггер — служебные функции'
+  select 4, (select count(*) = 4 and bool_and(prosecdef) from fns where proname in ('contract_number_issue', 'contracts_number_assign',
+                                                                                'contracts_number_counter', 'contract_number_counter_raise'))
+            and exists (select 1 from fns where proname = 'contracts_number_access' and not prosecdef),
+         'выдача номера, счётчик и триггер — служебные функции; проверка права — от имени пишущего'
   union all
   select 5, coalesce((select prosrc like '%contract_number_note%' from fns where proname = 'dp_conclusion_contract_create'), false)
             and coalesce((select prosrc like '%number_source%' and prosrc like '%contract_number_note%' from fns
@@ -64,4 +70,12 @@ from dp
 union all
 select 'OK документов «В работе» по заявкам в «Отмене заявки» и «Нет визы ИВ»: ' || count(*) || ' (миграция их не меняет)'
 from public.contracts c join public.doc_check_requests r on r.id = c.doc_check_request_id
-where c.status = 'in_work' and c.deleted_at is null and r.deleted_at is null and r.status in ('cancelled', 'no_iv_visa');
+where c.status = 'in_work' and c.deleted_at is null and r.deleted_at is null and r.status in ('cancelled', 'no_iv_visa')
+union all
+select 'OK счётчиков, ушедших дальше числа договоров своей серии больше чем на 100: ' || count(*)
+  || coalesce(' (' || string_agg(far.code_key || ' за ' || far.year || ' год — ' || far.last_number || ' при договорах: ' || far.docs, '; '
+                                  order by far.code_key, far.year) || ')', '')
+from (select c.code_key, c.year, c.last_number, (select count(*) from dp
+                                                 where starts_with(dp.key_text, c.code_key || '|' || c.year || '|')) as docs
+      from public.contract_number_counters c) far
+where far.last_number > far.docs + 100;

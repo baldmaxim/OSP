@@ -108,16 +108,24 @@ function schemeKey(number) {
 
 const HARD_SPACES = /[\u00a0\u2007\u202f]/g
 const INVISIBLE = /\u200b|\u200c|\u200d|\u2060|\ufeff/g
-const NO_NUMBER = /^(?:Б[./\\-]?Н\.?|БЕЗНОМЕРА)$/
+// «б/н», «без номера», они же с «от <дата>»; «б/н-1» — номер.
+const NO_NUMBER = /^(?:Б[./\\-]?Н\.?|БЕЗНОМЕРА)(?:ОТ[0-9]{1,4}(?:[./-][0-9]{1,2}[./-][0-9]{1,4}|[А-Я]+[0-9]{4})(?:Г\.?|ГОДА)?)?$/
+// Что не важно в номере: пробелы, «№», кавычки.
+const NOISE = /[\s№"«»']+/g
+// Подъём счётчика номером, вписанным не по очереди, — не дальше чем на столько (contract_number_counter_raise в базе).
+const COUNTER_STEP = 100
 
 // Ключ полного номера (= contract_number_full_key в базе): по нему номера сравниваются на повтор. Без пробелов, «№», кавычек и
 // регистра, латиница-двойник = кириллица; номер по схеме — «КОД|ГГГГ|N», как у numberKey (ДР, ДА, ДУ — «КОД/ДР|ГГГГ|N»).
-// null — номера нет: пусто, «б/н», «без номера», прочерк. Совпадение с базой сторожит tests/tender/contract-number-auto-db.test.mjs.
+// При разборе по схеме «Ё» в коде объекта остаётся «Ё» (как в ключе кода), в прочих номерах «Ё» = «Е»; «|» в номере не по схеме
+// заменяется — он не должен выглядеть служебным ключом.
+// null — номера нет: пусто, «б/н», «без номера» (и «… от <дата>»), прочерк. Совпадение с базой сторожит
+// tests/tender/contract-number-auto-db.test.mjs.
 export function fullNumberKey(number) {
-  const key = String(number ?? '').replace(HARD_SPACES, ' ').replace(INVISIBLE, '').toUpperCase()
-    .replace(/Ё/g, 'Е').replace(/[ABCEHKMOPTXY]/g, (ch) => LOOKALIKE[ch]).replace(/[\s№"«»']+/g, '')
+  const bare = String(number ?? '').replace(HARD_SPACES, ' ').replace(INVISIBLE, '').replace(NOISE, '')
+  const key = bare.toUpperCase().replace(/Ё/g, 'Е').replace(/[ABCEHKMOPTXY]/g, (ch) => LOOKALIKE[ch])
   if (!/[0-9A-ZА-Я]/.test(key) || NO_NUMBER.test(key)) return null
-  return schemeKey(number) ?? schemeKey(key) ?? key
+  return schemeKey(number) ?? schemeKey(bare) ?? key.replace(/\|/g, '¦')
 }
 
 export function formatContractNumber(code, year, seq, kind = DEFAULT_KIND) {
@@ -169,7 +177,10 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
   }
   const last = lastIssued(counters, counterKey(p.codeKey, p.kind), p.year)
   const pad = (n) => String(n).padStart(SEQ_DIGITS, '0')
-  if (p.seq > last + 1) {
+  if (p.seq > last + COUNTER_STEP) {
+    warnings.push(`номер идёт далеко вперёд: следующий по счётчику — ${pad(last + 1)}. Счётчик ${p.year} года не сдвинется, `
+      + `а номер ${pad(p.seq)} при выдаче будет пропущен — проверьте, нет ли опечатки`)
+  } else if (p.seq > last + 1) {
     const skipped = p.seq - last - 1
     warnings.push(`номер идёт не по порядку: следующий по счётчику — ${pad(last + 1)}; `
       + `${skipped === 1 ? `номер ${pad(last + 1)} останется невыданным` : `номера ${pad(last + 1)}–${pad(p.seq - 1)} останутся невыданными`}, `

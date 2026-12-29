@@ -424,8 +424,31 @@ BEGIN
 END
 $$;
 
+DROP TRIGGER IF EXISTS contracts_number_access ON public.contracts;
+DROP FUNCTION IF EXISTS public.contracts_number_access();
 DROP TRIGGER IF EXISTS contracts_number_assign ON public.contracts;
 DROP FUNCTION IF EXISTS public.contracts_number_assign();
+-- Счётчик — снова без предела, как в 20270110.
+CREATE OR REPLACE FUNCTION public.contracts_number_counter() RETURNS trigger
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path = public, pg_temp
+  SET application_name = 'osp:internal'
+AS $$
+DECLARE
+  k text;
+BEGIN
+  IF NEW.record_type IS DISTINCT FROM 'dp' THEN RETURN NULL; END IF;
+  k := public.contract_number_key(NEW.contract_number);
+  IF k IS NULL THEN RETURN NULL; END IF;
+  INSERT INTO public.contract_number_counters AS c (code_key, year, last_number)
+  VALUES (split_part(k, '|', 1), split_part(k, '|', 2)::int, split_part(k, '|', 3)::int)
+  ON CONFLICT (code_key, year) DO UPDATE
+    SET last_number = EXCLUDED.last_number, updated_at = now()
+    WHERE c.last_number < EXCLUDED.last_number;
+  RETURN NULL;
+END
+$$;
+DROP FUNCTION IF EXISTS public.contract_number_counter_raise(text, integer, integer);
 DROP FUNCTION IF EXISTS public.contract_number_issue(uuid, text);
 DROP FUNCTION IF EXISTS public.contract_number_note(text, uuid, text, text);
 DROP FUNCTION IF EXISTS public.contract_number_year(timestamptz);
@@ -455,4 +478,5 @@ BEGIN
 END
 $$;
 
+NOTIFY pgrst, 'reload schema';
 COMMIT;
