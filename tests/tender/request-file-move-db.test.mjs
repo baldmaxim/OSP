@@ -261,7 +261,7 @@ for (const stand of [
         return { board, sent, own }
       })
       const total = sql('select count(*) from public.s3_documents')
-      const rollback = () => psqlAt(db.port, `set application_name = 'osp:internal'; ${read(ROLLBACK)}`)
+      const rollback = () => psqlAt(db.port, read(ROLLBACK)) // отметку служебной операции откат ставит сам
       rollback()
       rollback()
       assert.equal(sql('select count(*) from public.s3_documents'), total)
@@ -275,6 +275,33 @@ for (const stand of [
       apply(NAME)
       assert.doesNotMatch(check(), /^FAIL/m)
       for (const { board, sent } of ids) assert.equal(move(U.editor, sent, board.parts[0]), board.parts[0])
+    })
+
+    // На стенде запросы идут суперпользователем — политики его не касаются. В базе Яндекса учётка-владелец обычная, и строки ей видны
+    // только со служебной отметкой: без неё откат прошёл бы без ошибки и не вернул бы ни одного файла.
+    it('откат обычной учёткой-владельцем: места файлов возвращаются, отметку ставит сам файл', { skip: !stand.yandex && 'только база Яндекса' }, () => {
+      const tables = ['s3_documents', ...BOARDS.map((b) => b.table), 'doc_check_requests', 'dc_requests']
+      const functions = ['s3_documents_request_posted_keep', 's3_documents_doc_check_guard', 's3_documents_doc_check_history', 's3_documents_dc_chat_guard']
+      sql(`create role fm_owner nosuperuser;
+        grant usage, create on schema public to fm_owner;
+        grant usage on schema osp_private, auth to fm_owner;
+        grant execute on all functions in schema osp_private, auth, public to fm_owner;
+        ${tables.map((t) => `alter table public.${t} owner to fm_owner; alter table public.${t} force row level security;
+          create policy fm_service on public.${t} using (osp_private.bypass()) with check (osp_private.bypass());`).join('\n')}
+        ${functions.map((f) => `alter function public.${f}() owner to fm_owner;`).join('\n')}`)
+      const ids = BOARDS.map((board) => {
+        const sent = posted(U.editor, board)
+        move(U.editor, sent, board.parts[0])
+        const own = addFile(U.editor, board)
+        move(U.editor, own, board.moved)
+        return { board, sent, own }
+      })
+      assert.equal(psqlAt(db.port, 'set session authorization fm_owner; select count(*) from public.s3_documents').split('\n').at(-1), '0', 'без отметки владелец строк не видит')
+      psqlAt(db.port, `set session authorization fm_owner; ${read(ROLLBACK)}`)
+      for (const { board, sent, own } of ids) {
+        assert.equal(category(sent), board.chat)
+        assert.equal(category(own), 'general')
+      }
     })
   })
 }

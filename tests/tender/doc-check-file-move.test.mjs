@@ -78,8 +78,11 @@ describe('Перенос файла между частями «Документ
       assert.ok((await button.boundingBox()).width > 20)
       await page.keyboard.press('Enter')
       assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Понятийное соглашение', 'Из обсуждения'])
-      await page.getByRole('menuitem', { name: 'Понятийное соглашение' }).click()
+      await page.keyboard.press('Enter')
       await at(modal, 'concept', DP).waitFor()
+      // Фокус — на том же файле уже в новом разделе, рамка — внутрь кнопки.
+      await page.waitForFunction(() => document.activeElement?.matches('[data-section="concept"] .rq-doc-move:focus-visible'))
+      assert.equal(await button.evaluate((el) => el === document.activeElement && getComputedStyle(el).outlineOffset), '-2px')
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'move-desktop.png') })
       assert.deepEqual(alerts, [])
       assert.deepEqual(errors, [])

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import RequestFileMd from '../doccheck/RequestFileMd'
 import { useRequestFilesMd } from '../doccheck/useRequestFilesMd'
 import { mdNameOf } from '../../services/docCheckMd'
@@ -31,6 +31,23 @@ export default function RequestDocs({
   const [dragging, setDragging] = useState(null) // { doc, from }
   const [over, setOver] = useState(null)
   const dragEnd = () => { setDragging(null); setOver(null) }
+
+  // Перенос из меню: строка файла появляется в новом разделе заново, и фокус упал бы на страницу. Возвращаем его на «Перенести» того же
+  // файла — если человек за это время не перешёл на другое место. Отказ сервера оставляет файл в прежнем разделе: фокус — там.
+  const root = useRef(null)
+  const refocus = useRef(null) // { id, from, gone } — gone: кнопка пропадала, пока шёл перенос
+  useEffect(() => {
+    const want = refocus.current
+    if (!want) return
+    const button = root.current?.querySelector(`.rq-doc-move[data-doc="${want.id}"]`)
+    const active = document.activeElement
+    if (active === button) return
+    if (active && active !== document.body) { refocus.current = null; return }
+    if (!button) { want.gone = true; return }
+    button.focus({ preventScroll: true })
+    if (button.matches(':focus-visible')) button.scrollIntoView({ block: 'nearest' })
+    if (want.gone || button.closest('[data-section]')?.dataset.section !== want.from) refocus.current = null
+  })
 
   const accepts = (e, section) => (carries(e, MOVE_TYPE)
     ? section.canTake && !!dragging && dragging.from !== section.key
@@ -85,7 +102,10 @@ export default function RequestDocs({
           <>
             <RequestFileMd md={md} doc={doc} canEdit={canEdit} onView={viewMd} />
             {targets.length > 0 && (
-              <DocMoveMenu name={doc.file_name} targets={targets.map(s => ({ key: s.key, label: s.title }))} onMove={key => onMove(doc, key)} />
+              <DocMoveMenu
+                docId={doc.id} name={doc.file_name} targets={targets.map(s => ({ key: s.key, label: s.title }))}
+                onMove={(key) => { refocus.current = { id: doc.id, from: section.key }; onMove(doc, key) }}
+              />
             )}
             {renderExtra?.(doc)}
           </>
@@ -95,7 +115,7 @@ export default function RequestDocs({
   }
 
   return (
-    <div className="rq-docs">
+    <div className="rq-docs" ref={root}>
       {sections.map(section => (
         <section
           key={section.key} className={`rq-part${over === section.key ? ' is-over' : ''}`} data-section={section.key} aria-label={section.title}

@@ -3,12 +3,17 @@ import { createPortal } from 'react-dom'
 
 // «Перенести в…» у файла в окне заявки (RequestDocs): кнопка и меню разделов — для сенсорного экрана и клавиатуры (мышью строку перетаскивают).
 // Меню — в <body> (окно прокручивается и обрезало бы его), вид — как у меню «.md» (.doc-md-menu: по нему окно заявки узнаёт, что Escape —
-// не ему). Закрывается щелчком мимо, Escape и прокруткой.
-export default function DocMoveMenu({ name, targets, onMove }) {
+// не ему). Закрывается щелчком мимо, Escape и прокруткой. docId — по нему RequestDocs находит кнопку перенесённого файла и возвращает фокус.
+export default function DocMoveMenu({ docId, name, targets, onMove }) {
   const button = useRef(null)
   const menu = useRef(null)
   const [pos, setPos] = useState(null)
   const open = !!pos
+  const choose = (key) => {
+    setPos(null)
+    button.current?.focus({ preventScroll: true })
+    onMove(key)
+  }
 
   useLayoutEffect(() => {
     if (!open) return
@@ -48,14 +53,14 @@ export default function DocMoveMenu({ name, targets, onMove }) {
   return (
     <>
       <button
-        ref={button} type="button" className={`rq-doc-move${open ? ' is-open' : ''}`} title="Перенести в другой раздел"
+        ref={button} type="button" data-doc={docId} className={`rq-doc-move${open ? ' is-open' : ''}`} title="Перенести в другой раздел"
         aria-label={`Перенести в другой раздел: ${name}`} aria-haspopup="menu" aria-expanded={open}
         onClick={() => setPos(open ? null : { top: 0, left: 0 })}
       >⇅</button>
       {open && createPortal(
         <div ref={menu} className="doc-md-menu dc-md-menu" role="menu" aria-label={`Перенести: ${name}`} style={pos}>
           <div className="doc-md-menu-name">Перенести в…</div>
-          {targets.map(t => <button key={t.key} type="button" role="menuitem" onClick={() => { setPos(null); onMove(t.key) }}>{t.label}</button>)}
+          {targets.map(t => <button key={t.key} type="button" role="menuitem" onClick={() => choose(t.key)}>{t.label}</button>)}
         </div>,
         document.body,
       )}

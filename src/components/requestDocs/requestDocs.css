@@ -222,7 +222,8 @@
 .rq-doc-sent { flex: none; width: 24px; border-left: 1px solid var(--border-color); color: var(--text-tertiary); }
 /* «Перенести в…» — для сенсорного экрана и клавиатуры; с мышью кнопка скрыта, пока на неё не перешли Tab. */
 .rq-doc-move { flex: none; align-self: center; display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
-.rq-doc-move:focus-visible { outline: 2px solid var(--ui-link, #2563eb); outline-offset: -2px; }
+/* Вес — выше общего правила фокуса (workUi.css): рамка внутрь, иначе её обрезает край строки. */
+.dc-detail-modal .rq-docs .rq-part .rq-doc-move:focus-visible { outline: 2px solid var(--ui-link, #2563eb); outline-offset: -2px; }
 @media (hover: hover) and (pointer: fine) and (min-width: 641px) {
   .rq-doc-move:not(:focus-visible, .is-open) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }

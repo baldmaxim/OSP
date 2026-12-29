@@ -113,6 +113,14 @@ describe('Документы окна заявки на ДС: .md и перен�
       await page.locator('.doc-md-menu').waitFor({ state: 'detached' })
       assert.equal(await win.count(), 1)
       assert.ok(await chip(win, 'Расчёт.xlsx').locator('.rq-doc-move').evaluate(el => el === document.activeElement))
+      // Перенос с клавиатуры: фокус — на том же файле уже в новом разделе, рамка — внутрь кнопки (край строки её не обрезает).
+      for (const [key, title] of [['final', 'Итоговые документы'], ['general', 'Рабочие документы']]) {
+        await page.keyboard.press('Enter')
+        await page.getByRole('menuitem', { name: title, exact: true }).press('Enter')
+        await section(win, key).locator('.dcr-doc-chip', { hasText: 'Расчёт.xlsx' }).waitFor()
+        await page.waitForFunction(k => document.activeElement?.matches('.rq-doc-move:focus-visible') && document.activeElement.closest('[data-section]').dataset.section === k, key)
+        assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineOffset), '-2px')
+      }
       assert.deepEqual([errors, alerts], [[], []])
       // Файл уже удалили другие: перенос не прошёл — строка на прежнем месте, причина видна.
       await page.evaluate(() => { window.__fakeDb.s3_documents = window.__fakeDb.s3_documents.filter(d => d.id !== 'md-pdf') })
