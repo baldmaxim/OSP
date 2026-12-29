@@ -1,8 +1,8 @@
 // «Заявки на проверку ДП/ДС» — доска по образцу прежней доски отдела (миграция 20261113): правила без браузера и
 // страница в Chromium (стенд tests/tender/ui, route=/doc-check-requests&docCheck=1).
 //   • колонки от «Новых заявок» до «Ожидаем скан»; «Сводки по ДП» и «Проверки документов» нет (10.11.2026): заявка, что ещё
-//     стоит в убранном статусе, — в своей колонке без «+», бросить туда нельзя; карточка: «Контрагент / ДС № 1» с
-//     примечанием, объект, метки, срок, приоритет, файлы, кружки исполнителей, цвет; просроченная — красной рамкой;
+//     стоит в убранном статусе, — в своей колонке без «+», бросить туда нельзя; карточка: контрагент и под ним «ДС № 1»
+//     (без примечания), объект, метки, срок, приоритет, файлы, кружки исполнителей, цвет; просроченная — красной рамкой;
 //   • кружок «завершить», меню карточки (цвет, перенос в колонку, архив), «+ Добавить заявку» в колонке,
 //     «В архив» у «Завершено» и «Архив» с возвратом, перетаскивание; в базу — только сменившийся порядок;
 //   • шапка: объект — выпадающим списком (со счётчиком заявок); ни плашек объектов, ни «Мои заявки», ни фильтра меток;
@@ -195,8 +195,9 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await page.locator('.dc-menu').waitFor({ state: 'detached' })
 
       const card = column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"]')
-      assert.equal(await card.locator('.dc-card-name').textContent(), 'Подрядчик 02 / ДП № СУ2-001')
-      assert.match(await card.locator('.dc-card-notes').textContent(), /нет ред\. формата договора/)
+      assert.equal(await card.locator('.dc-card-name').textContent(), 'Подрядчик 02')
+      assert.equal(await card.locator('.dc-card-doc').textContent(), 'ДП № СУ2-001')
+      assert.doesNotMatch(await card.textContent(), /нет ред\. формата договора/, 'примечание — только в окне заявки')
       assert.equal(await card.locator('.dc-chip--object').textContent(), 'Бизнес-центр «Нурлы»')
       assert.deepEqual(await card.locator('.dc-chip--label').allTextContents(), ['Переподписание'])
       assert.deepEqual(await card.locator('.dc-avatar').allTextContents(), ['ЮМ'], 'исполнители — только юристы ОСП')
@@ -378,7 +379,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     }
   })
 
-  it('«+ Добавить заявку» в колонке: заявка встаёт в эту колонку с метками, сроком и исполнителем', async () => {
+  it('«+ Добавить заявку» в колонке: заявка встаёт в эту колонку; метки, срок и исполнителя ставят в «Изменить заявку»', async () => {
     const { page, errors, close } = await openPage()
     try {
       await column(page, 'edo').locator('.dc-column-add').click()
@@ -388,6 +389,22 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await form.getByRole('button', { name: 'Создать заявку' }).click()
       await form.locator('.dc-form-error').waitFor()
       await form.locator('#dc-notes').fill('Письмо застройщика: проверить ДС по лоту 18')
+      // При создании этих полей нет (29.12.2026, решение пользователя).
+      assert.equal(await form.locator('#dc-due, .dc-labels-input, .dc-form-assignees').count(), 0)
+      // Приоритета и цвета в форме нет (18.11.2026).
+      assert.equal(await form.getByText('Приоритет', { exact: true }).count(), 0)
+      assert.equal(await form.getByText('Цвет карточки').count(), 0)
+      assert.equal(await form.locator('.dc-swatch').count(), 0)
+      await form.getByRole('button', { name: 'Создать заявку' }).click()
+      await column(page, 'edo').locator('.dc-card').waitFor()
+      const fresh = await page.evaluate(() => window.__fakeDb.doc_check_requests.find((r) => r.status === 'edo'))
+      assert.equal(fresh.notes, 'Письмо застройщика: проверить ДС по лоту 18')
+      for (const field of ['assignee_ids', 'due_date', 'labels', 'priority', 'color']) assert.ok(!(field in fresh), `${field} не отправляется`)
+      assert.equal(fresh.sort_order, 1)
+      assert.equal(fresh.counterparty_id, null)
+
+      await column(page, 'edo').locator('.dc-card').click()
+      await page.locator('.dc-detail-modal').getByRole('button', { name: 'Изменить' }).click()
       await form.locator('#dc-due').fill(day(3))
       const labels = form.locator('.dc-labels-input input')
       await labels.fill('Направлены правки')
@@ -397,24 +414,19 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await form.locator('.dc-form-assignees .fdrop-trigger').click()
       await page.locator('.fdrop-panel .fdrop-option', { hasText: 'Юристова Мария Андреевна' }).click()
       await page.keyboard.press('Escape')
-      // Приоритета и цвета в форме нет (18.11.2026).
-      assert.equal(await form.getByText('Приоритет', { exact: true }).count(), 0)
-      assert.equal(await form.getByText('Цвет карточки').count(), 0)
-      assert.equal(await form.locator('.dc-swatch').count(), 0)
-      await form.getByRole('button', { name: 'Создать заявку' }).click()
-      await column(page, 'edo').locator('.dc-card').waitFor()
+      await form.getByRole('button', { name: 'Сохранить' }).click()
+      await form.waitFor({ state: 'detached' })
       const created = await page.evaluate(() => window.__fakeDb.doc_check_requests.find((r) => r.status === 'edo'))
-      assert.equal(created.notes, 'Письмо застройщика: проверить ДС по лоту 18')
       assert.deepEqual(created.labels, ['Направлены правки', 'ДП'])
       assert.ok(!('priority' in created) && !('color' in created), 'приоритет и цвет не отправляются')
       assert.equal(created.due_date, day(3))
-      assert.equal(created.sort_order, 1)
-      assert.equal(created.counterparty_id, null)
       assert.deepEqual(created.assignee_ids, ['user-3'])
+      await column(page, 'edo').locator('.dc-chip--label').first().waitFor()
       assert.deepEqual(await column(page, 'edo').locator('.dc-chip--label').allTextContents(), ['Направлены правки', 'ДП'])
       assert.deepEqual(await column(page, 'edo').locator('.dc-avatar').allTextContents(), ['ЮМ'])
       const ev = await page.evaluate((id) => window.__fakeDb.doc_check_request_audit_log.filter((l) => l.request_id === id).map((l) => l.event_type), created.id)
-      assert.deepEqual(ev, ['created'])
+      assert.equal(ev[0], 'created')
+      assert.ok(ev.length > 1 && ev.slice(1).every((type) => type === 'field_updated'), ev.join())
       assert.deepEqual(errors, [])
     } finally {
       await close()
@@ -530,7 +542,8 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
 
       const ghost = page.locator('.dc-board > .dc-drag-ghost')
       assert.equal(await ghost.count(), 1)
-      assert.equal(await ghost.locator('.dc-card-name').textContent(), 'Подрядчик 02 / ДП № СУ2-001')
+      assert.equal(await ghost.locator('.dc-card-name').textContent(), 'Подрядчик 02')
+      assert.equal(await ghost.locator('.dc-card-doc').textContent(), 'ДП № СУ2-001')
       const g = await ghost.boundingBox()
       assert.ok(Math.abs(g.x - (edo.x + 100 - 60)) < 12 && Math.abs(g.y - (edo.y + 150 - 10)) < 12, `копия у указателя: ${g.x}, ${g.y}`)
       assert.ok(Math.abs(g.width - b.width) < 12, 'копия размером с карточку')
@@ -1022,7 +1035,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await modal.locator('.dc-row-kv', { hasText: 'Удалил' }).locator('dd').textContent(), 'Тест')
       assert.equal(await modal.getByRole('button', { name: 'Удалить' }).count(), 0)
       assert.equal(await modal.getByRole('button', { name: 'Изменить' }).count(), 0)
-      assert.equal(await modal.locator('.dc-status-opt:not([disabled])').count(), 0)
+      assert.equal(await modal.locator('.dc-status-picker .fdrop-trigger').isDisabled(), true)
       await modal.getByRole('button', { name: 'Закрыть' }).last().click()
       await modal.waitFor({ state: 'detached' })
 
@@ -1080,7 +1093,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await page.locator('.dc-card.is-movable').count(), 0)
       await column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"]').click()
       await page.locator('.dc-detail-modal').waitFor()
-      assert.equal(await page.locator('.dc-detail-modal .dc-status-opt:not([disabled])').count(), 0)
+      assert.equal(await page.locator('.dc-detail-modal .dc-status-picker .fdrop-trigger').isDisabled(), true)
       assert.deepEqual(await page.locator('.dc-detail-modal .dc-detail-people .dc-person-name').allTextContents(), ['Юристова Мария Андреевна'])
       assert.deepEqual(errors, [])
     } finally {

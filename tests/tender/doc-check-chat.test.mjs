@@ -395,7 +395,8 @@ describe('Окно заявки 12.11 в браузере', { skip: !launch && '
       await modal.locator('.dc-files-part[data-part="files"]').getByText('ДП СУ2-004.pdf').waitFor()
       await modal.getByRole('button', { name: 'Удалить ДП СУ2-004.pdf' }).click()
       await page.waitForFunction(() => !window.__fakeDb.s3_documents.some((d) => d.file_name === 'ДП СУ2-004.pdf'))
-      await modal.locator('.dc-status-opt', { hasText: 'В работе' }).click()
+      await modal.locator('.dc-status-picker .fdrop-trigger').click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'В работе' }).click()
       await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-4').status === 'in_progress')
       assert.deepEqual(await historyOf(page, 'dcr-4'), [
         ['file_attached', 'file', 'Загружаемые документы: ДП СУ2-004.pdf'],

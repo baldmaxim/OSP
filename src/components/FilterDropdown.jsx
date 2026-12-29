@@ -49,6 +49,11 @@ export default function FilterDropdown({
   // Необязательно: свой поиск целиком (опции, набранный текст как есть) → список в нужном порядке. Важнее matchOption:
   // нужен, когда найденное надо переставить (контрагент с набранным номером — первым).
   filterOptions = null,
+  // Необязательно: клавиатура списка (одиночный выбор без поиска). Открыли — фокус на текущем значении; стрелки, Home и End
+  // ходят по вариантам; Escape и выбор возвращают фокус на кнопку, Tab закрывает список. Без флага список работает как раньше.
+  keyboardNav = false,
+  // Необязательное имя кнопки для чтения с экрана, когда подписи в ней нет.
+  ariaLabel = null,
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -56,6 +61,7 @@ export default function FilterDropdown({
   const rootRef = useRef(null)
   const panelRef = useRef(null)
   const searchRef = useRef(null)
+  const triggerRef = useRef(null)
 
   // В multiple-режиме работаем с массивом; наружу всегда отдаём массив.
   const selectedValues = useMemo(
@@ -145,11 +151,47 @@ export default function FilterDropdown({
   useEffect(() => { if (open && searchable && searchRef.current) searchRef.current.focus() }, [open, searchable])
   useEffect(() => { if (!open) setQuery('') }, [open])
   useEffect(() => { if (disabled) setOpen(false) }, [disabled])
+  useEffect(() => {
+    if (!open || !keyboardNav) return
+    const panel = panelRef.current
+    const current = panel?.querySelector('.fdrop-option.is-current:not(:disabled)')
+    ;(current || panel?.querySelector('.fdrop-option:not(:disabled)'))?.focus()
+  }, [open, keyboardNav])
+
+  const onTriggerKey = (e) => {
+    if (open || disabled || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+    e.preventDefault()
+    toggle()
+  }
+
+  const onPanelKey = (e) => {
+    // Tab: фокус — на кнопку, дальше браузер ведёт его сам (список лежит в конце <body>).
+    if (e.key === 'Tab') { triggerRef.current?.focus(); setOpen(false); return }
+    // Escape закрывает только список: дальше по дереву (окно под ним) событие не идёт.
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(false)
+      triggerRef.current?.focus()
+      return
+    }
+    const items = [...(panelRef.current?.querySelectorAll('.fdrop-option:not(:disabled)') || [])]
+    const at = items.indexOf(document.activeElement)
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key]
+    if (next === undefined) return
+    e.preventDefault()
+    items[Math.max(0, Math.min(items.length - 1, next))]?.focus()
+  }
 
   // Одиночный режим — выбрали и закрыли. Множественный — переключаем галочку,
   // панель остаётся открытой (можно отметить сразу несколько).
   const pick = (v) => {
-    if (!multiple) { onChange(v); setOpen(false); return }
+    if (!multiple) {
+      onChange(v)
+      setOpen(false)
+      if (keyboardNav) triggerRef.current?.focus()
+      return
+    }
     const key = String(v)
     const next = selectedValues.includes(key)
       ? selectedValues.filter(x => x !== key)
@@ -169,9 +211,12 @@ export default function FilterDropdown({
   return (
     <div className={`fdrop ${className} ${open ? 'is-open' : ''} ${disabled ? 'is-disabled' : ''} ${isActive ? 'is-active' : ''}`} style={style || undefined} ref={rootRef}>
       <button
+        ref={triggerRef}
         type="button"
         className="fdrop-trigger"
         onClick={toggle}
+        onKeyDown={keyboardNav ? onTriggerKey : undefined}
+        aria-label={ariaLabel || undefined}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -184,7 +229,7 @@ export default function FilterDropdown({
       </button>
 
       {open && !disabled && coords && createPortal(
-        <div ref={panelRef} className="fdrop-panel" role="listbox" style={panelStyle}>
+        <div ref={panelRef} className="fdrop-panel" role="listbox" style={panelStyle} onKeyDown={keyboardNav ? onPanelKey : undefined}>
           {searchable && (
             <div className="fdrop-search-wrap">
               <input
@@ -231,6 +276,8 @@ export default function FilterDropdown({
                 <button
                   type="button"
                   key={String(o.value)}
+                  role={keyboardNav ? 'option' : undefined}
+                  aria-selected={keyboardNav ? String(o.value) === String(value) : undefined}
                   className={`fdrop-option ${String(o.value) === String(value) ? 'is-current' : ''}`}
                   onClick={() => pick(o.value)}
                   disabled={!!o.disabled}

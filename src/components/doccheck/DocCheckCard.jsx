@@ -6,8 +6,8 @@ import DocCheckAvatars from './DocCheckAvatars'
 import DocCheckCardCounts from './DocCheckCardCounts'
 import {
   CLOSED_DOC_CHECK_STATUSES,
-  cardTitle,
   createdShort,
+  docTitle,
   dueShort,
   dueState,
   fmtDocDate,
@@ -25,14 +25,16 @@ const DUE_TITLE = {
 }
 
 // Карточка заявки на проверку ДП/ДС на доске — по образцу прежней доски отдела:
-// кружок «завершить», заголовок «Контрагент / ДС № 1» с примечанием, внизу
-// номер заявки (ID, с 20270123), объект, дата добавления и метки, срок, файлы, сообщения, письмо и кружки
+// кружок «завершить», заголовок двумя строками — контрагент и документ «ДС № 1 от …» (29.12.2026; примечание — только в окне
+// заявки), внизу номер заявки (ID, с 20270123), объект, дата добавления и метки, срок, файлы, сообщения, письмо и кружки
 // исполнителей. Цвета и приоритета нет (18.11.2026, решение пользователя). Остальное — в карточке заявки по щелчку.
-// «Заключение ДП» — светло-фиолетовая карточка, тип — в заголовке (19.11.2026, решение пользователя).
+// «Заключение ДП» — светло-фиолетовая карточка, тип — в строке документа (19.11.2026, решение пользователя).
 function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMenu }) {
   const done = CLOSED_DOC_CHECK_STATUSES.has(request.status)
   const due = dueState(request)
   const created = createdShort(request.created_at)
+  const counterparty = request.counterparties?.name
+  const doc = docTitle(request)
   const classes = [
     'dc-card',
     isDpConclusion(request) ? 'is-dp-conclusion' : '',
@@ -59,9 +61,11 @@ function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMen
         ) : (
           <span className="dc-card-check is-static" aria-hidden="true">{done && <IconCheck size={11} />}</span>
         )}
-        <button type="button" className="dc-card-title">
-          <span className="dc-card-name">{cardTitle(request)}</span>
-          {request.notes && <span className="dc-card-notes"> {request.notes}</span>}
+        <button type="button" className="dc-card-title dc-card-lines">
+          <span className={`dc-card-name${counterparty ? '' : ' is-empty'}`} title={counterparty || undefined}>
+            {counterparty || 'Без контрагента'}
+          </span>
+          <span className="dc-card-doc" title={doc}>{doc}</span>
         </button>
         {canEdit && (
           <button

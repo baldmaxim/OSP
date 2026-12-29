@@ -116,7 +116,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       const dpc = page.locator('.dc-card[data-id="dcr-dpc-2"]')
       await dpc.waitFor()
       assert.match(await dpc.getAttribute('class'), /\bis-dp-conclusion\b/)
-      assert.match(await dpc.locator('.dc-card-name').innerText(), /Заключение ДП/)
+      assert.match(await dpc.locator('.dc-card-doc').innerText(), /Заключение ДП/)
       const bg = (sel) => page.locator(sel).evaluate((el) => getComputedStyle(el).backgroundColor)
       const [plainBg, dpcBg] = [await bg('.dc-card[data-id="dcr-1"]'), await bg('.dc-card[data-id="dcr-dpc-2"]')]
       assert.notEqual(dpcBg, plainBg, 'фон карточки отличается от обычной')
@@ -440,7 +440,8 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await page.locator('.dc-column .dc-card[data-id="dcr-dpc-2"]').first().click()
       const modal = page.locator('.dc-detail-modal')
       await modal.waitFor()
-      await modal.locator('.dc-status-opt', { hasText: 'В работе' }).click()
+      await modal.locator('.dc-status-picker .fdrop-trigger').click()
+      await page.locator('.fdrop-panel .fdrop-option', { hasText: 'В работе' }).click()
       await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-dpc-2').status === 'in_progress')
       await modal.getByRole('tab', { name: /^История/ }).click()
       await modal.locator('.dc-history li').first().waitFor()

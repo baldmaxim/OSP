@@ -9,7 +9,8 @@ import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
 import DocCheckLarix from './DocCheckLarix'
 import DocCheckAiAnalysis from './DocCheckAiAnalysis'
-import { IconCheck, IconLink } from '../icons/ActionIcons'
+import DocCheckStatusField from './DocCheckStatusField'
+import { IconLink } from '../icons/ActionIcons'
 import { IconUser } from '../icons/ToolbarIcons'
 import { employeeName } from '../../services/employees'
 import { docCheckTalk, fetchRequestAuthor, takePrefetched } from '../../services/docCheckCard'
@@ -59,8 +60,8 @@ import { docIdText } from '../../utils/contractDocId'
 // Исполнителей назначают прямо здесь, выбором в разделе «Исполнители» (11.11.2026: «сразу, без изменения заявки») — каждая
 // отметка сразу пишется в заявку и в историю, как смена исполнителей в форме; право — то же, правка раздела.
 //
-// Статус здесь тоже переключается — на телефоне доску не потаскаешь, а работать
-// с заявкой надо. Список колонок один и тот же (availableStatuses), поэтому
+// Статус здесь тоже переключается — выпадающим списком (DocCheckStatusField, 29.12.2026): на телефоне доску не потаскаешь, а
+// работать с заявкой надо. Список колонок один и тот же (availableStatuses), поэтому
 // доска и карточка не разойдутся.
 //
 // Закрывается только «×» и «Закрыть», как карточка задачи: щелчок мимо окна (или
@@ -390,24 +391,12 @@ export default function DocCheckDetailModal({
 
                 <div className="dc-info-col">
                   <Box title="Статус">
-                    <div className="dc-status-list">
-                      {statuses.map(s => {
-                        const current = request.status === s.value
-                        return (
-                          <button
-                            key={s.value}
-                            type="button"
-                            aria-pressed={current}
-                            className={`dc-status-opt ${DOC_CHECK_STATUS_CLASS[s.value]}${current ? ' is-current' : ''}`}
-                            onClick={() => canEdit && !current && onStatusChange(request, s.value)}
-                            disabled={!canEdit || isDeleted}
-                          >
-                            <span className="dc-status-dot" aria-hidden="true">{current && <IconCheck size={11} />}</span>
-                            <span>{s.label}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
+                    <DocCheckStatusField
+                      status={request.status}
+                      statuses={statuses}
+                      disabled={!canEdit || isDeleted}
+                      onChange={(status) => onStatusChange(request, status)}
+                    />
                   </Box>
 
                   {hasBoardFields && (

@@ -692,7 +692,6 @@ export default function DocCheckRequestsPage() {
                 {DOC_CHECK_STATUS_LABEL[r.status] || r.status}
               </span>
             </div>
-            {r.notes && <div className="mcard-desc">{r.notes}</div>}
             <div className="mcard-rows">
               <div className="mcard-row"><span className="mcard-label">Объект</span><span className="mcard-value">{r.objects?.name || '—'}</span></div>
               {hasBoardFields && r.assignee_ids.length > 0 && (

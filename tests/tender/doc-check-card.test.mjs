@@ -249,8 +249,13 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.ok(concept.y + concept.height <= info.y + info.height, 'понятийное соглашение — в видимой части окна')
       assert.match(await modal.locator('.dc-detail-sub .dc-status-chip').innerText(), /В работе/)
       assert.match(await modal.locator('.dc-detail-sub').innerText(), /Договор подряда/)
-      assert.equal(await modal.locator('.dc-status-opt.is-current').count(), 1)
-      assert.equal(await modal.locator('.dc-status-opt').count(), 9, 'каждая колонка доски — отдельной строкой (без убранной «Проверки документов», с «Нет визы ИВ» и «Отменой заявки»)')
+      const status = modal.locator('.dc-status-picker .fdrop-trigger')
+      assert.equal((await status.innerText()).replace('▾', '').trim(), 'В работе')
+      await status.click()
+      assert.equal(await page.locator('.fdrop-panel [role="option"][aria-selected="true"]').count(), 1)
+      assert.equal(await page.locator('.fdrop-panel [role="option"]').count(), 9, 'каждая колонка доски — отдельным пунктом (без убранной «Проверки документов», с «Нет визы ИВ» и «Отменой заявки»)')
+      await page.keyboard.press('Escape')
+      await page.locator('.fdrop-panel').waitFor({ state: 'detached' })
 
       const height = (await modal.boundingBox()).height
       for (const tab of ['История', 'Общая']) {
