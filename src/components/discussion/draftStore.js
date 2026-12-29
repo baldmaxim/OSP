@@ -49,16 +49,16 @@ export function confirmDropDraft(key) {
 
 // fn({ row, origin, files }) — сообщение заявки ушло; origin — окно, начавшее отправку, files — сколько в нём файлов.
 export const onDraftSent = (key, fn) => watch(sentWatchers, key, fn)
-// fn({ service, userId, files, open }) — ушло сообщение какой-то заявки; open — её окно сейчас открыто.
+// fn({ service, userId, files }) — ушло сообщение какой-то заявки.
 export const onAnyDraftSent = (fn) => watch(sentWatchers, ANY, fn)
 
-// Кто сейчас вошёл по отношению к автору черновика: 'author' — он; 'other' — другой или никто; 'unknown' — проверить не удалось.
-// Выход собственным входом страницу не перезагружает, а автора сообщения и файла база берёт из сессии. При сбое связи оба входа
-// не бросают, а отвечают без сессии и с error — это не «никто не вошёл».
-const whoIsIn = (userId) => auth.getSession().then(({ data, error }) => {
-  if (error) return 'unknown'
-  return userId && data?.session?.user?.id === userId ? 'author' : 'other'
-}, () => 'unknown')
+// Кто сейчас вошёл по отношению к автору черновика: 'author' — он; 'other' — другой; null — никто или проверить не удалось
+// (вход закончился, нет связи). Выход собственным входом страницу не перезагружает, а автора сообщения и файла база берёт из сессии.
+const whoIsIn = (userId) => auth.getSession().then(({ data }) => {
+  const id = data?.session?.user?.id
+  if (!id) return null
+  return id === userId ? 'author' : 'other'
+}, () => null)
 
 // Отправить черновик: сначала файлы, потом сообщение. Пока идёт отправка, вторая не начинается. userId — чей черновик: перед каждой
 // загрузкой и перед сообщением сверяется с вошедшим, при расхождении всё возвращается в черновик.
@@ -70,11 +70,10 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
   write(key, { text: '', pending: [], outgoing: { text, pending, progress: '' } })
   const uploaded = []
   let row
-  let stopped = null // чем ответила проверка, остановившая отправку
+  let stopped = false // остановила проверка перед шагом: отказа сервера, который стоило бы показать, нет
   const checkUser = async () => {
-    const who = await whoIsIn(userId)
-    if (who === 'author') return
-    stopped = who
+    if (await whoIsIn(userId) === 'author') return
+    stopped = true
     throw new Error('отправка остановлена')
   }
   try {
@@ -95,17 +94,20 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
     for (const doc of uploaded) service.removeDraft(doc).catch(() => {})
     const later = readDraft(key)
     write(key, { text: [text, later.text].filter(part => part.trim()).join('\n'), pending: [...pending, ...later.pending], outgoing: null })
-    const who = stopped || await whoIsIn(userId)
-    // Вошёл другой или никто — молча: сообщение об ошибке показало бы ему имя чужого файла.
+    const who = await whoIsIn(userId)
+    // Вошёл другой — молча: сообщение об ошибке показало бы ему имя чужого файла.
     if (who === 'other') return
-    // Проверить не удалось — перед экраном может быть кто угодно: без имени файла и текста сообщения.
+    if (who === 'author' && !stopped) {
+      alert('Не удалось отправить сообщение: ' + (err.message || err))
+      return
+    }
+    // Вход закончился или связи нет — перед экраном может быть кто угодно: без имени файла и текста сообщения.
     const kept = pending.length ? (body ? 'Текст и файлы сохранены' : 'Файлы сохранены') : 'Текст сохранён'
-    alert('Не удалось отправить сообщение: ' + (who === 'unknown' ? `нет связи с сервером. ${kept} — отправьте ещё раз.` : err.message || err))
+    alert(`Сообщение не отправлено: пропала связь или закончился вход. ${kept} — проверьте вход и отправьте ещё раз.`)
     return
   }
   write(key, { outgoing: null })
-  const open = sentWatchers.has(key)
   emit(sentWatchers, key, { row, origin, files: uploaded.length })
-  emit(sentWatchers, ANY, { service, userId, files: uploaded.length, open })
+  emit(sentWatchers, ANY, { service, userId, files: uploaded.length })
   if (uploaded.length) onFilesSent?.()
 }

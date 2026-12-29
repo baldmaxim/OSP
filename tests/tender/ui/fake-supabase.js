@@ -517,11 +517,13 @@ export const supabase = {
   },
   auth: {
     getUser: async () => ({ data: { user: { id: 'user-1' } } }),
-    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его. __fakeSessionError — сессию прочитать
-    // не удалось: как auth-js без связи, без сессии и с error.
-    getSession: async () => (window.__fakeSessionError
-      ? { data: { session: null }, error: window.__fakeSessionError }
-      : { data: { session: window.__testRole?.user ? { user: window.__testRole.user } : null }, error: null }),
+    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его. __fakeSessionEnded — вход закончился:
+    // сессии нет, ошибки тоже, а роль на странице прежняя. __fakeSessionError — сессию прочитать не удалось: как auth-js без связи.
+    getSession: async () => {
+      if (window.__fakeSessionError) return { data: { session: null }, error: window.__fakeSessionError }
+      const user = !window.__fakeSessionEnded && window.__testRole?.user
+      return { data: { session: user ? { user } : null }, error: null }
+    },
     onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
   },
   // Онлайн-обновления: подписки запоминаются, событие «с сервера» подаёт тест —

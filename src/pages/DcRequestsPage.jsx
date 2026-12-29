@@ -871,6 +871,8 @@ function DcRequestsPage() {
   // затёр бы только что приложенный файл.
   const docsEpochRef = useRef(0)
   const docsReadAtRef = useRef(0)
+  // Чтения файлов пронумерованы: опоздавший за более поздним ответ не применяется.
+  const docsReadsRef = useRef({ started: 0, applied: 0 })
   const [expandedDocs, setExpandedDocs] = useState(() => new Set(savedView.expanded))
   // Модалка загрузки документа: { requestId, file, description } | null
   const [docUpload, setDocUpload] = useState(null)
@@ -1174,6 +1176,7 @@ function DcRequestsPage() {
       for (let attempt = 0; attempt < 3; attempt++) {
         const epoch = docsEpochRef.current
         const startedAt = Date.now()
+        const mine = ++docsReadsRef.current.started
         // Хронологический порядок: первый загруженный — наверху, новые — снизу.
         const rows = await fetchAllRowsParallel((from, to, withCount) => db
           .from('s3_documents')
@@ -1183,6 +1186,8 @@ function DcRequestsPage() {
           .order('id', { ascending: true })
           .range(from, to))
         if (docsEpochRef.current !== epoch) continue
+        if (mine < docsReadsRef.current.applied) return
+        docsReadsRef.current.applied = mine
         docsReadAtRef.current = startedAt
         const { docs, chatCounts } = splitChatFiles(rows)
         setDocsByReq(groupDocsByRequest(docs))
@@ -3367,7 +3372,7 @@ function DcRequestsPage() {
         history={<DcHistory requestId={req.id} revision={historyRev} />}
         talk={talk.ready ? {
           currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
-          onOpenFile: setPreviewDoc, onFilesSent: rereadTalkFiles,
+          onOpenFile: setPreviewDoc,
         } : null}
         left={({ chatFiles, talkReady }) => (
           <>

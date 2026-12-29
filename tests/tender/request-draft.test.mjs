@@ -119,11 +119,13 @@ const holdUpload = (v, { error = null } = {}) => v.page.evaluate((err) => {
     return { wait: gate, ...(err ? { error: err } : {}) }
   }
 }, error)
+// Вход закончился (сессии нет, ошибки тоже) — и снова вошли.
+const sessionEnds = (v, on) => v.page.evaluate((ended) => { window.__fakeSessionEnded = ended }, on)
 // Проверить, кто вошёл, не удаётся (нет связи) — и снова удаётся.
 const sessionFails = (v, on) => v.page.evaluate((fails) => {
   window.__fakeSessionError = fails ? { name: 'AuthRetryableFetchError', message: 'Failed to fetch' } : null
 }, on)
-const OFFLINE = (kept) => `Не удалось отправить сообщение: нет связи с сервером. ${kept} — отправьте ещё раз.`
+const NOT_SENT = (kept) => `Сообщение не отправлено: пропала связь или закончился вход. ${kept} — проверьте вход и отправьте ещё раз.`
 // Дождаться, пока всё начатое после release() отработает.
 const settled = async (v) => {
   await v.page.waitForFunction(() => window.__supabaseStats.active === 0)
@@ -604,7 +606,7 @@ for (const strict of [false, true]) {
       })
     })
 
-    it('вышли, пока грузился первый из двух файлов: второй не загружается, сообщения нет', async () => {
+    it('вышли, пока грузился первый из двух файлов: второй не загружается, сообщения нет, о неотправке сказано', async () => {
       await sending(DP, async (v) => {
         await open(v, 'dcr-4')
         await attach(v, 'Акт.pdf', 'Смета.pdf')
@@ -619,11 +621,12 @@ for (const strict of [false, true]) {
         assert.equal(await v.page.evaluate(() => window.__uploads), 1, 'загрузок начато')
         assert.deepEqual(await stored(v, 'dcr-4'), [])
         assert.deepEqual(await chatFiles(v, 'dcr-4'), [])
+        assert.deepEqual(v.dialogs, [NOT_SENT('Текст и файлы сохранены')])
         await switchUser(v, 'user-1')
         await back(v)
         await open(v, 'dcr-4')
         await assertDraft(v, 'Набрано первым', ['Акт.pdf', 'Смета.pdf'])
-        assert.deepEqual(v.dialogs, [])
+        assert.equal(v.dialogs.length, 1)
       })
     })
 
@@ -645,7 +648,7 @@ for (const strict of [false, true]) {
 
     for (const [moment, files, kept] of [['только текст', [], 'Текст сохранён'], ['перед загрузкой файла', ['Акт.pdf'], 'Текст и файлы сохранены'],
       ['после загрузки, перед сообщением', ['Акт.pdf'], 'Текст и файлы сохранены']]) {
-      it(`проверить вошедшего не удалось (${moment}): одно сообщение о связи, всё в поле, повтор шлёт один раз`, async () => {
+      it(`проверить вошедшего не удалось (${moment}): одно сообщение о неотправке, всё в поле, повтор шлёт один раз`, async () => {
         await sending(DP, async (v) => {
           const uploaded = moment === 'после загрузки, перед сообщением'
           await open(v, 'dcr-4')
@@ -661,7 +664,7 @@ for (const strict of [false, true]) {
           }
           await assertIdle(v)
           await settled(v)
-          assert.deepEqual(v.dialogs, [OFFLINE(kept)])
+          assert.deepEqual(v.dialogs, [NOT_SENT(kept)])
           await assertDraft(v, 'Первое', files)
           assert.deepEqual(await stored(v, 'dcr-4'), [])
           assert.deepEqual(await chatFiles(v, 'dcr-4'), [])
@@ -675,7 +678,7 @@ for (const strict of [false, true]) {
       })
     }
 
-    it('не удалось ни загрузить файл, ни проверить вошедшего: то же сообщение о связи, без имени файла', async () => {
+    it('не удалось ни загрузить файл, ни проверить вошедшего: то же сообщение, без имени файла', async () => {
       await sending(DP, async (v) => {
         await open(v, 'dcr-4')
         await attach(v, 'Акт.pdf')
@@ -686,7 +689,7 @@ for (const strict of [false, true]) {
         await v.page.evaluate(() => window.__release())
         await assertIdle(v)
         await settled(v)
-        assert.deepEqual(v.dialogs, [OFFLINE('Файлы сохранены')])
+        assert.deepEqual(v.dialogs, [NOT_SENT('Файлы сохранены')])
         await assertDraft(v, '', ['Акт.pdf'])
         assert.deepEqual(await stored(v, 'dcr-4'), [])
       })
@@ -723,6 +726,93 @@ for (const strict of [false, true]) {
           })
         })
       }
+    }
+
+    for (const where of ['окно открыто', 'окно закрыто']) {
+      it(`вход закончился, пока сообщение шло на сервер (${where}): одно сообщение без имени файла, после входа уходит один раз`, async () => {
+        await sending(DP, async (v) => {
+          const closed = where === 'окно закрыто'
+          const expected = [...(closed ? [QUESTION] : []), NOT_SENT('Текст и файлы сохранены')]
+          await open(v, 'dcr-4')
+          await attach(v, 'Акт.pdf')
+          await sendHeld(v, 'Первое', { error: { code: 'PGRST301', message: 'JWT expired' } })
+          if (closed) await close(v)
+          await sessionEnds(v, true)
+          await release(v)
+          await settled(v)
+          assert.deepEqual(v.dialogs, expected)
+          if (closed) await open(v, 'dcr-4')
+          await assertDraft(v, 'Первое', ['Акт.pdf'])
+          assert.deepEqual(await stored(v, 'dcr-4'), [])
+          await sessionEnds(v, false)
+          await sendButton(v).click()
+          await assertSentOnce(v, 'dcr-4', ['Первое'])
+          await assertDraft(v, '', [])
+          assert.deepEqual(await chatFiles(v, 'dcr-4'), ['Акт.pdf'])
+          assert.deepEqual(v.dialogs, expected)
+        })
+      })
+    }
+
+    for (const [name, screen, id] of [['ДП/ДС', DP, 'dcr-4'], ['«Заявки на ДС»', DS, 'd3']]) {
+      it(`${name}: открыли заново и закрыли, пока переписка грузится, а отправка тем временем дошла — на карточке сообщение`, async () => {
+        await sending(screen, async (v) => {
+          await open(v, id)
+          await sendHeld(v, 'Первое')
+          await leave(v)
+          await back(v)
+          await holdReads(v)
+          await openCard(v, id)
+          await win(v).locator('.dc-talk-list').getByText('Загрузка…').waitFor()
+          // release() снимает задержки — чтения переписки остаются задержанными.
+          await v.page.evaluate(() => { const reads = window.__fakeHold; window.__release(); window.__fakeHold = reads })
+          await waitStored(v, id, 1)
+          await v.page.waitForTimeout(200)
+          await close(v)
+          await waitCardNumber(v, id, TALK, 1)
+          await v.page.evaluate(() => window.__releaseRead())
+          await settled(v)
+          assert.equal(await cardNumber(v, id, TALK), 1)
+          assert.deepEqual(v.dialogs, [])
+        })
+      })
+
+      it(`${name}: числа, прочитанные до отправки, пришли позже свежих — на карточке остаются новые`, async () => {
+        await sending(screen, async (v) => {
+          const files = await cardNumber(v, id, FILES)
+          await open(v, id)
+          await attach(v, 'Акт.pdf')
+          await holdUpload(v)
+          await field(v).fill('Первое')
+          await field(v).press('Enter')
+          await v.page.waitForFunction(() => window.__uploads === 1)
+          await leave(v)
+          // Чтения чисел новой страницы берут данные до отправки, а отвечают после неё.
+          await v.page.evaluate((table) => {
+            const gate = new Promise((resolve) => { window.__releaseStale = resolve })
+            window.__staleReads = []
+            window.__fakeHold = (q) => {
+              const counts = q.table === table && !q.filters.some((f) => f.col === 'request_id')
+              const docs = q.table === 's3_documents' && q.filters.some((f) => f.col === 'owner_type')
+              if (q.op !== 'select' || !(counts || docs)) return {}
+              window.__staleReads.push(q.table)
+              return { wait: gate, stale: true }
+            }
+          }, screen.table)
+          await back(v)
+          await boardCard(v, id).waitFor()
+          await v.page.waitForFunction((table) => window.__staleReads.includes(table) && window.__staleReads.includes('s3_documents'), screen.table)
+          await v.page.waitForTimeout(300)
+          await v.page.evaluate(() => { window.__fakeHold = null; window.__release() })
+          await waitStored(v, id, 1)
+          await waitCardNumber(v, id, TALK, 1)
+          await waitCardNumber(v, id, FILES, files + 1)
+          await v.page.evaluate(() => window.__releaseStale())
+          await settled(v)
+          assert.equal(await cardNumber(v, id, TALK), 1, 'сообщения')
+          assert.equal(await cardNumber(v, id, FILES), files + 1, 'файлы')
+        })
+      })
     }
 
     it('файл бросили или вставили во время отправки: рамки-подсказки нет, причина сказана', async () => {

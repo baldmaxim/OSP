@@ -226,8 +226,10 @@ export default function DocCheckRequestsPage() {
     }
   }, [scopeIds])
 
-  // Сколько файлов у заявок — скрепка на карточке.
+  // Сколько файлов у заявок — скрепка на карточке. Чтения пронумерованы: опоздавший за более поздним ответ не применяется.
+  const docCountReads = useRef({ started: 0, applied: 0 })
   const fetchDocCounts = useCallback(async () => {
+    const mine = ++docCountReads.current.started
     try {
       const rows = await fetchAllRows((from, to) => db
         .from('s3_documents')
@@ -235,6 +237,8 @@ export default function DocCheckRequestsPage() {
         .eq('owner_type', 'doc_check_request')
         .order('id', { ascending: true })
         .range(from, to))
+      if (mine < docCountReads.current.applied) return
+      docCountReads.current.applied = mine
       const map = new Map()
       for (const r of rows) map.set(r.owner_id, (map.get(r.owner_id) || 0) + 1)
       setDocCounts(prev => (sameCounts(prev, map) ? prev : map))
