@@ -174,7 +174,9 @@ describe('Страховочный релиз: обновление, ошибк�
   })
 
   it('новая обычная версия — окно с «Позже»; несовместимая — без «Позже», сворачивается в полосу', async () => {
-    Object.assign(state, { root: distA, config: null, version: { buildId: '1500', compat: 1, rollbackFloor: 1 } })
+    // Уровень, вшитый в сборку, — из release.json: «обычная» версия того же уровня, несовместимая — следующего.
+    const { compat } = JSON.parse(fs.readFileSync(path.join(REPO, 'release.json'), 'utf8'))
+    Object.assign(state, { root: distA, config: null, version: { buildId: '1500', compat, rollbackFloor: 1 } })
     state.requests.length = 0
     const { page } = await openPage()
     await page.goto(`${base}/login`)
@@ -187,7 +189,7 @@ describe('Страховочный релиз: обновление, ошибк�
     await page.locator('.upd-prompt-later').click()
 
     // Сервер поднял уровень совместимости: вкладка, отложившая обновление, его всё равно увидит.
-    state.version = { buildId: '3000', compat: 2, rollbackFloor: 2 }
+    state.version = { buildId: '3000', compat: compat + 1, rollbackFloor: 2 }
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await page.locator('.upd-prompt').waitFor({ timeout: 10000 })
     assert.match(await page.locator('.upd-prompt-title').innerText(), /Нужно обновить страницу/)
