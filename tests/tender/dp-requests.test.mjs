@@ -2,7 +2,7 @@
 // с пометкой «Заключение ДП»; существующие перенести в новые заявки»). Правила без браузера и страницы в Chromium (стенд
 // tests/tender/ui: доска ?docCheck=1&dcDpc=1, кнопка реестра и большое окно — dp-stand.jsx):
 //   • раздела «Заявка на заключение ДП» нет: ни блока в «Договорах и ДС», ни галочек в «Правах доступа»; прежний адрес ведёт на доску;
-//   • заявка на заключение ДП — третий тип документа доски (doc_type 'dp_conclusion'), карточка и строка реестра — светло-фиолетовые,
+//   • заявка на заключение ДП — тип документа доски (до 29.12.2026 'dp_conclusion', теперь 'conclude_dp'; прежний — архивный), карточка и строка реестра — светло-фиолетовые,
 //     тип — в заголовке; фильтр «Тип» его знает;
 //   • «+ Заявка на заключение ДП» в «Реестре по договорам» — форма доски с заданным типом: понятийное соглашение обязательно,
 //     контрагент и примечание — нет; заявка встаёт в «Новые заявки», файлы — по частям доски;
@@ -15,7 +15,7 @@ import path from 'node:path'
 import { Buffer } from 'node:buffer'
 import { chromium } from 'playwright'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
-import { DOC_TYPES, DP_CONCLUSION, cardTitle, isDpConclusion } from '../../src/utils/docCheckHelpers.js'
+import { CONCLUDE_DP, DOC_TYPES, DP_CONCLUSION, cardTitle, isArchivedDocType, isDpConclusion } from '../../src/utils/docCheckHelpers.js'
 import { docCheckNotifications } from '../../src/utils/siteNotifications.js'
 import { CONTRACT_SECTIONS } from '../../src/utils/contractsHub.js'
 import { RETIRED_SECTIONS, SECTIONS } from '../../src/contexts/roleConstants.js'
@@ -27,9 +27,10 @@ const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8')
 const PDF = (name) => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') })
 
 describe('Заключение ДП: правила без браузера', () => {
-  it('третий тип документа доски: «Заключение ДП», в заголовке карточки — он', () => {
-    assert.deepEqual(DOC_TYPES.map((t) => t.value), ['dp', 'ds', DP_CONCLUSION])
-    assert.equal(DOC_TYPES.find((t) => t.value === DP_CONCLUSION).option, 'Заключение ДП')
+  it('«Заключение ДП» — архивный тип доски (с 29.12.2026 — «Заключение: договор подряда»), в заголовке карточки — он', () => {
+    assert.equal(isArchivedDocType(DP_CONCLUSION), true)
+    assert.equal(DOC_TYPES.find((t) => t.value === DP_CONCLUSION).option, 'Заключение ДП (архивный тип)')
+    assert.equal(cardTitle({ doc_type: CONCLUDE_DP }), 'Заключение: договор подряда')
     const r = { doc_type: DP_CONCLUSION, counterparties: { name: 'ООО «Монолит»' } }
     assert.equal(isDpConclusion(r), true)
     assert.equal(isDpConclusion({ doc_type: 'dp' }), false)
@@ -135,13 +136,12 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
     } finally { await close() }
   })
 
-  it('форма доски: три типа; подающий выбрал «Заключение ДП» — без понятийного соглашения не создать, контрагент не нужен', async () => {
+  it('форма доски: шесть типов; подающий выбрал заключение договора подряда — без понятийного соглашения не создать, контрагент не нужен', async () => {
     const { page, errors, dialogs, close } = await open('/doc-check-requests', CREATOR, { ready: '.dc-board' })
     try {
       await page.getByRole('button', { name: '+ Новая заявка' }).click()
-      const types = form(page).locator('.dc-type-opt')
-      assert.deepEqual(await types.allInnerTexts(), ['ДП — Договор подряда', 'ДС — Дополнительное соглашение', 'Заключение ДП'])
-      await types.filter({ hasText: 'Заключение ДП' }).click()
+      assert.equal(await form(page).locator('.dc-type-opt').count(), 6)
+      await form(page).getByRole('group', { name: 'Заключение договора' }).getByRole('button', { name: 'Договор подряда' }).click()
       await form(page).getByRole('button', { name: 'Создать заявку' }).click()
       await form(page).getByRole('alert').getByText(/Приложите понятийное соглашение/).waitFor()
       assert.equal((await fresh(page)).length, 0)
@@ -149,7 +149,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await form(page).getByRole('button', { name: 'Создать заявку' }).click()
       await form(page).waitFor({ state: 'detached' })
       const [row] = await fresh(page)
-      assert.equal(row.doc_type, DP_CONCLUSION)
+      assert.equal(row.doc_type, CONCLUDE_DP)
       assert.equal(row.status, 'new')
       assert.equal(row.object_id, 'obj-1')
       assert.equal(row.counterparty_id, null)
@@ -181,7 +181,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await form(page).waitFor({ state: 'detached' })
 
       const [row] = await fresh(page)
-      assert.equal(row.doc_type, DP_CONCLUSION)
+      assert.equal(row.doc_type, CONCLUDE_DP)
       assert.equal(row.status, 'new')
       assert.equal(row.object_id, 'obj-1')
       assert.equal(row.notes, 'Новый подрядчик по кровле')
@@ -228,7 +228,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await form(page).getByRole('button', { name: 'Создать заявку' }).click()
       await form(page).waitFor({ state: 'detached' })
       const [row] = await fresh(page)
-      assert.equal(row.doc_type, DP_CONCLUSION)
+      assert.equal(row.doc_type, CONCLUDE_DP)
       assert.equal(row.tender_id, 'tender-1')
       assert.deepEqual(dialogs, [])
       assert.deepEqual(errors, [])
@@ -245,7 +245,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await form(page).getByRole('button', { name: 'Создать заявку' }).click()
       await form(page).waitFor({ state: 'detached' })
       const [row] = await fresh(page)
-      assert.equal(row.doc_type, DP_CONCLUSION)
+      assert.equal(row.doc_type, CONCLUDE_DP)
       assert.equal('tender_id' in row, false, 'неизвестную колонку не шлём')
       assert.deepEqual(dialogs, [])
       assert.deepEqual(errors, [])
@@ -314,13 +314,13 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await alert.waitFor()
       const [row] = await fresh(page)
       const text = await alert.innerText()
-      assert.match(text, /Новая заявка на заключение ДП/)
+      assert.match(text, /Новая заявка на заключение договора/)
       assert.match(text, new RegExp(`ID ${row.request_number}`))
       assert.match(text, /ЖК|Объект/)
       assert.doesNotMatch(text, /Сумма|0,00|Ответственный/, 'полей прежнего раздела нет')
       await alert.getByRole('button', { name: 'Открыть заявку' }).click()
       await page.locator('.dc-detail-modal').waitFor()
-      assert.match(await page.locator('.dc-detail-modal').innerText(), /Заключение ДП/)
+      assert.match(await page.locator('.dc-detail-modal').innerText(), /Заключение: договор подряда/)
       await page.waitForFunction(() => window.__dpAcks.length === 1)
       assert.deepEqual(await page.evaluate(() => window.__dpAcks), [[row.id]])
       assert.deepEqual(errors, [])
@@ -378,7 +378,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       await page.locator('.dpa-card[data-kind="assigned"]').nth(1).waitFor()
       assert.equal(await page.locator('.dpa-dialog').count(), 1)
       const alert = page.locator('.dpa-dialog')
-      assert.equal(await alert.locator('#dpa-title').innerText(), 'Заявки на заключение ДП')
+      assert.equal(await alert.locator('#dpa-title').innerText(), 'Заявки на заключение договоров')
       assert.deepEqual(await alert.locator('h3.dpa-section').allTextContents(), ['Вы — исполнитель', 'Новые заявки'])
       const fresh = alert.locator('.dpa-card[data-kind="assigned"]').nth(1)
       assert.match(await fresh.innerText(), /Договор\s*в реестре не создан/)
@@ -449,7 +449,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
   it('получатели окна — у администратора на доске: добавить и убрать; у остальных кнопки нет', async () => {
     const { page, errors, close } = await open('/doc-check-requests', '', { ready: '.dc-board' })
     try {
-      await page.getByRole('button', { name: 'Окно «Заключение ДП»' }).click()
+      await page.getByRole('button', { name: 'Окно «Заключение договора»' }).click()
       const d = page.locator('.dpr-dialog')
       await d.getByRole('list', { name: 'Получатели' }).getByText('Стендов Стенд Стендович').waitFor()
       assert.equal(await d.evaluate((el) => getComputedStyle(el.parentElement).position), 'fixed', 'окно на своих стилях')
@@ -465,7 +465,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
     } finally { await close() }
     const other = await open('/doc-check-requests', CREATOR, { ready: '.dc-board' })
     try {
-      assert.equal(await other.page.getByRole('button', { name: 'Окно «Заключение ДП»' }).count(), 0)
+      assert.equal(await other.page.getByRole('button', { name: 'Окно «Заключение договора»' }).count(), 0)
     } finally { await other.close() }
   })
 

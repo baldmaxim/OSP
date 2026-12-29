@@ -78,7 +78,7 @@
 /* Назначение — с полосой слева: в общем окне его не спутать с новой заявкой. */
 .dpa-card--assigned { border-left: 0.25rem solid var(--primary-color); }
 
-/* Вид заявки: ДП, ДС, «Заключение ДП». */
+/* Вид заявки: DOC_TYPE_LABEL. */
 .dpa-kind {
   padding: 0 0.5rem;
   border: 1px solid var(--border-color-dark);

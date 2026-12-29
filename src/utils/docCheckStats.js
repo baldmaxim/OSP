@@ -18,7 +18,7 @@
 // бывает несколько — в разрезе по исполнителям она у каждого.
 //
 // Периоды и столбцы графика — как в статистике КП и заявок на ДС (utils/kpStats.js).
-import { CANCELLED, CLOSED_DOC_CHECK_STATUSES, DOC_CHECK_STATUSES, NO_IV_VISA, shownAssigneeIds } from './docCheckHelpers.js'
+import { CANCELLED, CLOSED_DOC_CHECK_STATUSES, DOC_CHECK_STATUSES, NO_IV_VISA, docTypeBase, shownAssigneeIds } from './docCheckHelpers.js'
 import { KP_PERIODS, bucketStart, makeBuckets, median, periodStarts } from './kpStats.js'
 
 export const DOC_CHECK_STAT_STATUSES = DOC_CHECK_STATUSES.map(s => s.value)
@@ -61,15 +61,16 @@ export function docCheckStatusTimes(statusEvents) {
   return out
 }
 
-// ДП или ДС для столбцов «ДП / ДС»: «Заключение ДП» — договор подряда.
-const dpOrDs = (type) => (type === 'ds' ? 'ds' : type === 'dp' || type === 'dp_conclusion' ? 'dp' : null)
+// Договор или ДС для столбцов «Договоры / ДС»: заключение — тоже договор. Архивные типы считаются вместе с новыми (docTypeBase).
+const dpOrDs = (type) => ({ ds: 'ds', dp: 'dp', dp_conclusion: 'dp' }[docTypeBase(type)] || null)
 
-/** Отбор по фильтрам отчёта: отдел (статус объекта), объект, исполнитель, вид документа. Удалённые остаются — их только считаем. */
-export function filterDocCheckRequests(rows, { dept = 'all', objectId = 'all', assignee = 'all', docType = 'all' } = {}, employees = new Map()) {
+/** Отбор по фильтрам отчёта: отдел (статус объекта), объект, исполнитель, тип документа, группа типов (docTypeBase). Удалённые остаются — их только считаем. */
+export function filterDocCheckRequests(rows, { dept = 'all', objectId = 'all', assignee = 'all', docType = 'all', docBase = 'all' } = {}, employees = new Map()) {
   return (rows || []).filter(r => {
     if (dept !== 'all' && r.objects?.status !== dept) return false
     if (objectId !== 'all' && (r.object_id || '_none') !== objectId) return false
     if (docType !== 'all' && r.doc_type !== docType) return false
+    if (docBase !== 'all' && docTypeBase(r.doc_type) !== docBase) return false
     if (assignee !== 'all') {
       const ids = shownAssigneeIds(r, employees)
       if (assignee === '_none' ? ids.length > 0 : !ids.includes(assignee)) return false
@@ -127,7 +128,7 @@ export function computeDocCheckStats(rows, times = new Map(), employees = new Ma
   const live = all.filter(r => !r.deleted_at)
 
   const byStatus = { ...Object.fromEntries(DOC_CHECK_STAT_STATUSES.map(s => [s, 0])), other: 0 }
-  // «Заключение ДП» (19.11.2026) — своим счётом; в столбцах «ДП / ДС» и строке «ДП» потока — вместе с ДП (это договор подряда).
+  // Заключения договоров — своим счётом; в столбцах «Договоры / ДС» и строке «Договоры» потока — вместе с проверкой договоров.
   const byType = { dp: 0, ds: 0, dp_conclusion: 0 }
   const deadlines = { overdue: 0, dueSoon: 0, noDeadline: 0, overdueList: [] }
   const attention = { unassigned: 0, staleNew: 0, oldestNewDays: null, staleScan: 0 }
@@ -144,7 +145,8 @@ export function computeDocCheckStats(rows, times = new Map(), employees = new Ma
     const known = DOC_CHECK_STAT_STATUSES.includes(r.status)
     const status = known ? r.status : 'other'
     byStatus[status] += 1
-    if (byType[r.doc_type] != null) byType[r.doc_type] += 1
+    const base = docTypeBase(r.doc_type)
+    if (base) byType[base] += 1
     if (r.archived_at) archived += 1
     const isOpen = !CLOSED_DOC_CHECK_STATUSES.has(r.status)
     const ev = times.get(r.id) || { taken: null, done: null, last: null }

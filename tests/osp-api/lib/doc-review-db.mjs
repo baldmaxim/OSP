@@ -155,6 +155,8 @@ ${portalBase()}
 ${files(MIGRATIONS)}
 -- 20270219_doc_check_dp_conclusion.sql, раздел 1: третий вид заявки.
 ${section(['migration', 'yandex', '20270219_doc_check_dp_conclusion.sql'], '-- ── 1. Третий тип заявки', '-- ── 2. Резерв')}
+-- 20270430_doc_check_doc_types.sql, раздел 1: шесть новых типов рядом с архивными.
+${section(['migration', 'yandex', '20270430_doc_check_doc_types.sql'], '-- ── 1. Типы', '-- ── 2. Архивный тип')}
 ${files(MIGRATIONS_AFTER)}
 -- Служебные функции (SECURITY DEFINER) работают под отметкой пропуска, как после загрузки в базу Яндекса
 -- (migration/target/sql/load-single-owner.sql, шаг 3): иначе osp_can, is_negotiation_employee и триггеры истории не видят user_roles

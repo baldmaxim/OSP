@@ -633,7 +633,7 @@ function ReportsPage() {
     { key: 'overview', label: 'Обзор', count: s.cTotal },
     // Счётчиков нет: заявки грузятся отдельно, при открытии подвкладки.
     { key: 'dc_requests', label: 'Заявки на ДС' },
-    { key: 'dp_requests', label: 'Заключение ДП' },
+    { key: 'dp_requests', label: 'Заключение договоров' },
     { key: 'doc_check', label: 'Проверка ДП/ДС' },
   ].filter(tab => contractSubs.includes(tab.key))
   const updatedLabel = loadedAt
@@ -1287,7 +1287,7 @@ function ReportsPage() {
         {/* Заключение ДП и проверка ДП/ДС: так же — свои данные, после первого открытия остаются смонтированными. */}
         {(dpVisited || showContractSub('dp_requests')) && contractSubs.includes('dp_requests') && (
           <div className="reports-subview" hidden={!showContractSub('dp_requests')}>
-            <DocCheckStats scopedObjectIds={scopedObjectIds} canOpenBoard={canView('doc_check_requests')} fixedDocType="dp_conclusion" />
+            <DocCheckStats scopedObjectIds={scopedObjectIds} canOpenBoard={canView('doc_check_requests')} fixedDocBase="dp_conclusion" />
           </div>
         )}
         {(docCheckVisited || showContractSub('doc_check')) && contractSubs.includes('doc_check') && (

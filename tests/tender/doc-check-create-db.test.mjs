@@ -15,6 +15,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270102_doc_check_create'
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations')
@@ -234,6 +235,7 @@ describe('Заявки на проверку: создание — база Ян
     select set_config('request.jwt.claims', '${JSON.stringify({ osp_role: 'authenticated', sub })}', true);
     ${text};
     commit;`, { appName: 'osp-test' }).split('\n').filter((l) => l !== '' && !/^\{/.test(l)).join('\n')
+  const insertNow = (o) => withCurrentTypes(INSERT(o))
   const row = (id) => JSON.parse(internal(`select row_to_json(r) from public.doc_check_requests r where id = '${id}'`))
 
   before(() => {
@@ -250,7 +252,7 @@ describe('Заявки на проверку: создание — база Ян
       insert into public.role_permissions (role, section, can_view, can_edit) values
         ('dc_viewer', 'doc_check_requests', true, false), ('dc_lawyer', 'doc_check_requests', true, true)
       on conflict (role, section) do update set can_view = excluded.can_view, can_edit = excluded.can_edit;`)
-    internal(SEED.replace(`('${U.engineer}', 'engineer'`, `('${U.engineer}', 'dc_lawyer'`))
+    internal(withCurrentTypes(SEED.replace(`('${U.engineer}', 'engineer'`, `('${U.engineer}', 'dc_lawyer'`)))
   })
   after(() => {
     db?.stop()
@@ -264,18 +266,18 @@ describe('Заявки на проверку: создание — база Ян
   })
 
   it('автор: только «Новые», свой объект, работа отдела снята, кто создал — по учётке; изменить и удалить — нет', () => {
-    const id = as(U.manager, INSERT({ priority: "'high'", labels: "array['Срочно']" }))
+    const id = as(U.manager, insertNow({ priority: "'high'", labels: "array['Срочно']" }))
     const r = row(id)
     assert.deepEqual([r.status, r.created_by, r.created_by_name, r.priority, r.labels], ['new', U.manager, 'Стройкин С. С.', null, []])
-    assert.throws(() => as(U.manager, INSERT({ status: "'in_progress'" })), /только в «Новые заявки»/)
-    assert.throws(() => as(U.manager, INSERT({ object_id: `'${O.b}'` })), /row-level security/)
+    assert.throws(() => as(U.manager, insertNow({ status: "'in_progress'" })), /только в «Новые заявки»/)
+    assert.throws(() => as(U.manager, insertNow({ object_id: `'${O.b}'` })), /row-level security/)
     assert.throws(() => as(U.manager, `update public.doc_check_requests set notes = 'x' where id = '${id}'`), /только сотрудник с правом правки/)
     assert.throws(() => as(U.viewer, `update public.doc_check_requests set notes = 'x' where id = '${R.b}'`), /только сотрудник с правом правки/)
     assert.equal(as(U.engineer, `update public.doc_check_requests set status = 'in_progress' where id = '${id}' returning status`), 'in_progress')
   })
 
   it('файлы: автор — у своей заявки в «Новых»; у чужой — нет', () => {
-    const id = as(U.manager, INSERT())
+    const id = as(U.manager, insertNow())
     assert.match(as(U.manager, fileSql(id)), /^[0-9a-f-]{36}$/)
     assert.throws(() => as(U.manager, fileSql(R.a)), /Файлы этой заявки/)
     as(U.engineer, `update public.doc_check_requests set status = 'in_progress' where id = '${id}'`)

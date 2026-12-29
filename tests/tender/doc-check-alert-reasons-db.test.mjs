@@ -14,6 +14,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270426_doc_check_alert_reasons'
 const file = (...p) => path.join(ROOT, ...p)
@@ -424,12 +425,12 @@ describe('Поводы обязательного окна — база Янде
   })
 
   it('под учёткой-владельцем (FORCE RLS): три повода заводятся, окно отдаёт своё с поводом и видом, «прочитано» гасит', () => {
-    const id = as(U.author, createSql({ tender: T.a })).split('\n')[0]
+    const id = as(U.author, withCurrentTypes(createSql({ tender: T.a }))).split('\n')[0]
     assert.match(id, /^[0-9a-f-]{36}$/, id)
     as(U.lawyer, `update public.doc_check_requests set psdc_responsible_id = '${U.econ}', assignee_ids = ${ids([U.lawyer2])} where id = '${id}'`)
     assert.equal(named(internal(ALERTS(id))), 'lawyer2:assignee:new econ:psdc:new eng:tender_engineer:new')
     for (const [uid, reason] of [[U.lawyer2, 'assignee'], [U.econ, 'psdc'], [U.eng, 'tender_engineer']]) {
-      assert.equal(as(uid, `select reason || '/' || doc_type from public.doc_check_assign_my_alerts()`), `${reason}/dp_conclusion`)
+      assert.equal(as(uid, `select reason || '/' || doc_type from public.doc_check_assign_my_alerts()`), `${reason}/conclude_dp`)
       assert.equal(as(uid, `select public.doc_check_assign_alerts_ack(${ids([id])})`), '1')
     }
     assert.equal(as(U.econ, `select count(*) from public.doc_check_assign_alerts`), '0', 'таблица вошедшему не видна')

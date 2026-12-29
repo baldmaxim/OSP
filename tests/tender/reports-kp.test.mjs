@@ -53,7 +53,7 @@ describe('Отчёты: вкладки «Тендеры», «Договоры»,
       await page.locator('.reports-tab', { hasText: 'Договоры' }).click()
       await page.locator('h3', { hasText: 'По ответственным юристам' }).waitFor()
       const contractSubs = await page.locator('.reports-subtab').evaluateAll((els) => els.map((e) => e.childNodes[0].textContent))
-      assert.deepEqual(contractSubs, ['Обзор', 'Заявки на ДС', 'Заключение ДП', 'Проверка ДП/ДС'])
+      assert.deepEqual(contractSubs, ['Обзор', 'Заявки на ДС', 'Заключение договоров', 'Проверка ДП/ДС'])
       assert.deepEqual(errors, [])
     } finally {
       await context.close()

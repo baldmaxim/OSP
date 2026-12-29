@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { useRole } from '../../contexts/RoleContext'
 import { ROLES } from '../../contexts/roleConstants'
 import { ackAssignAlerts, ackDpAlerts, fetchAssignAlerts, fetchDpAlerts, isDpAlertRecipient } from '../../services/dpRequests'
-import { DOC_CHECK_STATUS_LABEL, DOC_TYPE_LABEL, DP_CONCLUSION } from '../../utils/docCheckHelpers'
+import { DOC_CHECK_STATUS_LABEL, DOC_TYPE_LABEL, docTypeBase, isConclusion } from '../../utils/docCheckHelpers'
 import { formatAmount } from '../../utils/money'
 import {
   ASSIGN_REASON_TEXT, DP_ALERTS_EVENT, DP_CREATED_EVENT, DP_ROLE_LABEL, assignAlertKey, assignTitle, commonAssignReason,
@@ -14,7 +14,7 @@ import { IconDpRequest } from '../icons/NavIcons'
 import './DpRequestAlert.css'
 
 // Большое окно по заявкам доски — на любой странице сайта. Два повода, одно окно (два окна поверх друг друга спорили бы за фокус):
-//  • новая заявка на заключение ДП (решение пользователя 05.11.2026: «большое всплывать») — у получателей из списка
+//  • новая заявка на заключение договора — любого из трёх типов (29.12.2026; решение пользователя 05.11.2026: «большое всплывать») — у получателей из списка
 //    (dp_request_alert_recipients, ведёт администратор на доске «Заявки на проверку ДП/ДС»). С 19.11.2026 заявка на заключение ДП —
 //    карточка этой доски (doc_type 'dp_conclusion', миграция 20270219): уведомление заводит база при её создании. Номер — «ID» доски;
 //  • назначения (обязательные оповещения, решение владельца 29.12.2026; миграции 20270225, 20270426): исполнитель заявки любого
@@ -174,21 +174,21 @@ export default function DpRequestAlert() {
   const cards = groupAssignAlerts(assigned)
   const both = alerts.length > 0 && cards.length > 0
   const reason = commonAssignReason(cards)
-  const allConclusion = cards.every((c) => c.doc_type === DP_CONCLUSION)
+  const allConclusion = cards.every(isConclusion)
   // Окно с одной заявкой и одним поводом называет его в заголовке — на карточке не повторяем.
   const capacityInTitle = !both && cards.length === 1 && !!reason
   const title = both
-    ? (allConclusion ? 'Заявки на заключение ДП' : 'Заявки для вас')
+    ? (allConclusion ? 'Заявки на заключение договоров' : 'Заявки для вас')
     : cards.length > 0
       ? assignTitle(cards)
-      : (alerts.length === 1 ? 'Новая заявка на заключение ДП' : `Заявки на заключение ДП: ${newRequestsLabel(alerts.length)}`)
+      : (alerts.length === 1 ? 'Новая заявка на заключение договора' : `Заявки на заключение договоров: ${newRequestsLabel(alerts.length)}`)
   // Что договор заводится сам, говорим, только когда это видно по всем заявкам окна: ДС и повторный договор в реестр не встают.
   const registered = allConclusion && cards.every((c) => c.contract_display_id != null)
   const lead = both
     ? `${reason === 'assignee' ? 'Вас назначили исполнителем и есть новые заявки' : 'Есть заявки для вас и новые заявки'} — всё в «Заявках на проверку ДП/ДС».`
     : cards.length > 0
-      ? `${cards.length === 1 ? 'Заявка' : 'Заявки'}${allConclusion ? ' на заключение ДП' : ''} в «Заявках на проверку ДП/ДС».${registered ? ' Договор в «Реестре по договорам» создаётся сам при подаче заявки.' : ''}`
-      : 'Создана заявка на договор подряда — она в «Заявках на проверку ДП/ДС», колонка «Новые заявки».'
+      ? `${cards.length === 1 ? 'Заявка' : 'Заявки'}${allConclusion ? (cards.length === 1 ? ' на заключение договора' : ' на заключение договоров') : ''} в «Заявках на проверку ДП/ДС».${registered ? ' Договор в «Реестре по договорам» создаётся сам при подаче заявки.' : ''}`
+      : 'Создана заявка на заключение договора — она в «Заявках на проверку ДП/ДС», колонка «Новые заявки».'
 
   return createPortal(
     <div className="dpa-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) e.preventDefault() }}>
@@ -231,11 +231,11 @@ export default function DpRequestAlert() {
                 )}
                 <dt>Статус</dt>
                 <dd>{DOC_CHECK_STATUS_LABEL[a.status] || a.status || '—'}</dd>
-                <dt>{a.doc_type === 'ds' ? 'ДС' : 'Договор'}</dt>
+                <dt>{docTypeBase(a.doc_type) === 'ds' ? 'ДС' : 'Договор'}</dt>
                 <dd>
                   {a.contract_display_id != null
                     ? <>в «Реестре по договорам», ID {a.contract_display_id}</>
-                    : `в реестре не ${a.doc_type === 'ds' ? 'создано' : 'создан'}`}
+                    : `в реестре не ${docTypeBase(a.doc_type) === 'ds' ? 'создано' : 'создан'}`}
                 </dd>
                 {a.notes && (
                   <>
@@ -263,6 +263,7 @@ export default function DpRequestAlert() {
             <article key={a.request_id} className="dpa-card" data-kind="new">
               <div className="dpa-card-title">
                 {a.request_number != null && <span className="dpa-num">ID {a.request_number}</span>}
+                {a.doc_type && <span className="dpa-kind">{DOC_TYPE_LABEL[a.doc_type] || 'Документ'}</span>}
                 <span className="dpa-object">{a.object_name || 'Объект не указан'}</span>
                 {canOpen && (
                   <button type="button" className="dpa-open" onClick={() => openRequest(a.request_id)}>Открыть заявку</button>

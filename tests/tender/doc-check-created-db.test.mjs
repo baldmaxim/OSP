@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20261228_doc_check_created_guard'
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', `${NAME}.sql`)
@@ -166,7 +167,7 @@ describe('Заявки на проверку — база Яндекса (одн
       env: { ...process.env, PROBE_REPORT_DIR: path.join(tmp, 'reports'), BACKUP_OUT_DIR: path.join(tmp, 'exports'), PROBE_CONNECT_TIMEOUT: '5' } })
     assert.equal(res.status, 0, res.stdout + res.stderr)
     assert.match(res.stdout, new RegExp(`OK ${NAME}: применена`))
-    internal(SEED)
+    internal(withCurrentTypes(SEED))
   })
   after(() => {
     db?.stop()

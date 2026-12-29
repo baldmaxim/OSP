@@ -13,6 +13,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270221_doc_check_tender_link'
 const file = (...p) => path.join(ROOT, ...p)
@@ -194,7 +195,7 @@ describe('Тендер «Заключения ДП» — база Яндекса
   })
 
   it('под учёткой-владельцем (FORCE RLS): подающий создаёт с тендером, отдел меняет — смена в истории', () => {
-    const id = as(U.author, createSql(T.a)).split('\n')[0]
+    const id = as(U.author, withCurrentTypes(createSql(T.a))).split('\n')[0]
     assert.match(id, /^[0-9a-f-]{36}$/, id)
     assert.equal(internal(`select tender_id from public.doc_check_requests where id = '${id}'`), T.a)
     as(U.lawyer, `update public.doc_check_requests set tender_id = '${T.b}' where id = '${id}'`)

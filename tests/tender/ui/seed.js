@@ -1831,10 +1831,18 @@ if (params.get('docCheck') === '1') {
       window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), counterparties: ['counterparty_number'] }
     }
   }
+  const ARCHIVED_TYPES = ['dp', 'ds', 'dp_conclusion']
+  const CONCLUSION_TYPES = ['conclude_dp', 'conclude_sale', 'conclude_other']
   // Встраивание objects(...) / counterparties(...) после записи — как PostgREST (стенд встраивания не разбирает).
   // Дату добавления ставит база (значение колонки по умолчанию).
   window.__fakeTriggers = { ...(window.__fakeTriggers || {}),
     doc_check_requests: (row, old) => {
+      // Архивный тип (ДП, ДС, «Заключение ДП») не присвоить никому и никак (doc_check_type_archived, 20270430); прежний тип,
+      // присланный без изменений, — можно.
+      if (ARCHIVED_TYPES.includes(row.doc_type) && row.doc_type !== old?.doc_type) {
+        throw Object.assign(new Error('Этот тип документа — архивный, назначить его нельзя. Обновите страницу и выберите тип из нового списка'),
+          { code: '23514', hint: 'doc_check_type_archived' })
+      }
       row.created_at ??= new Date().toISOString()
       // Автора ставит база (doc_check_requests_write_guard, 20270102): при создании — вошедший (страница его не шлёт).
       if (!old) row.created_by = params.get('asUser') || 'user-1'
@@ -1934,8 +1942,8 @@ if (params.get('docCheck') === '1') {
   }
   // dcDpc=1 — «Заключение ДП» (19.11.2026: заявки на заключение ДП — карточки этой доски, doc_type 'dp_conclusion', миграция
   // 20270219): две в «Новых заявках» (перенесённые из прежнего раздела, с понятийным соглашением), получатель большого окна —
-  // вошедший (dpRecipient=0 — нет), dpAlerts=N — у него N непрочитанных уведомлений. Уведомление о новой заявке «Заключение ДП»
-  // заводит «база» (как триггер doc_check_dp_conclusion_alert). Стенд кнопки реестра и окна — tests/tender/ui/dp-stand.jsx.
+  // вошедший (dpRecipient=0 — нет), dpAlerts=N — у него N непрочитанных уведомлений. Уведомление о новой заявке на заключение
+  // договора (три типа, 20270430) заводит «база» (как триггер doc_check_dp_conclusion_alert). Стенд кнопки реестра и окна — tests/tender/ui/dp-stand.jsx.
   if (params.get('dcDpc') === '1') {
     const top = Math.max(0, ...fdb.doc_check_requests.map((r) => r.request_number || 0))
     const dpc = [
@@ -1956,7 +1964,7 @@ if (params.get('docCheck') === '1') {
     const addAlert = (r) => alerts.set(r.id, {
       request_id: r.id, request_number: r.request_number ?? null, object_name: r.objects?.name ?? obj(r.object_id)?.name ?? null,
       contract_title: null, amount: null, responsible_name: null, responsible_role: null, reason: r.notes ?? null,
-      created_by_name: r.created_by_name ?? null, alerted_at: new Date().toISOString(),
+      created_by_name: r.created_by_name ?? null, alerted_at: new Date().toISOString(), doc_type: r.doc_type,
     })
     for (const r of dpc.slice(0, Number(params.get('dpAlerts') || 0))) addAlert(r)
     window.__dpAlerts = alerts
@@ -1972,7 +1980,7 @@ if (params.get('docCheck') === '1') {
     const before = window.__fakeTriggers.doc_check_requests
     window.__fakeTriggers.doc_check_requests = (row, old) => {
       before(row, old)
-      if (!old && row.doc_type === 'dp_conclusion' && !row.deleted_at && fdb.dp_request_alert_recipients.some((x) => x.user_id === me)) addAlert(row)
+      if (!old && CONCLUSION_TYPES.includes(row.doc_type) && !row.deleted_at && fdb.dp_request_alert_recipients.some((x) => x.user_id === me)) addAlert(row)
     }
     if (params.get('dpFailUpload') === '1') {
       window.__fakeHold = ({ table, op }) => (table === 's3_documents' && op === 'insert' ? { error: { message: 'Хранилище не ответило' } } : {})
@@ -1983,7 +1991,7 @@ if (params.get('docCheck') === '1') {
     // dpOldRows=1 — прежние функции (база раньше 20270426): повода и вида заявки в ответе нет. dpAssignMissing=1 — функций окна
     // ещё нет (база раньше 20270225). window.__addAssigned(заявка, повод, поля) — «база» завела уведомление, пока вкладка открыта.
     // dpAssignFail=1 — первый запрос уведомлений обрывается по сети; dpAckFail=1 — первое «прочитано» не записывается.
-    // Вход «Заключения ДП» в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
+    // Вход заявки на заключение договора в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
     // doc_check_dp_conclusion_contract).
     const assignAlerts = new Map()
     const cpName = (r) => r.counterparties?.name ?? fdb.counterparties?.find((c) => c.id === r.counterparty_id)?.name ?? null
@@ -2029,7 +2037,7 @@ if (params.get('docCheck') === '1') {
     const afterDpc = window.__fakeAfter.doc_check_requests
     window.__fakeAfter.doc_check_requests = (op, row, old) => {
       afterDpc(op, row, old)
-      if (op === 'delete' || row.doc_type !== 'dp_conclusion' || row.deleted_at || row.status !== 'in_progress') return
+      if (op === 'delete' || ![...CONCLUSION_TYPES, 'dp_conclusion'].includes(row.doc_type) || row.deleted_at || row.status !== 'in_progress') return
       if (op === 'update' && old.status === 'in_progress') return
       if (withContract.has(row.id)) return
       withContract.add(row.id)

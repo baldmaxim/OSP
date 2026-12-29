@@ -19,6 +19,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270216_doc_check_chat_history'
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', `${NAME}.sql`)
@@ -375,7 +376,7 @@ describe('Обсуждение, история и ПСДЦ заявок на п�
       env: { ...process.env, PROBE_REPORT_DIR: path.join(tmp, 'reports'), BACKUP_OUT_DIR: path.join(tmp, 'exports'), PROBE_CONNECT_TIMEOUT: '5' } })
     assert.equal(res.status, 0, res.stdout + res.stderr)
     assert.match(res.stdout, new RegExp(`OK ${NAME}: применена`))
-    internal(FIXTURE)
+    internal(withCurrentTypes(FIXTURE))
   })
   after(() => {
     db?.stop()

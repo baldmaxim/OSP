@@ -17,6 +17,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270225_dp_conclusion_registry_contract'
 const file = (...p) => path.join(ROOT, ...p)
@@ -302,7 +303,7 @@ describe('Договор из «Заключения ДП» — база Янд�
   })
 
   it('под учёткой-владельцем (FORCE RLS): отдел берёт в работу — договор в реестре; назначенному — окно, читает и гасит своё', () => {
-    const id = as(U.author, createSql()).split('\n')[0]
+    const id = as(U.author, withCurrentTypes(createSql())).split('\n')[0]
     assert.match(id, /^[0-9a-f-]{36}$/, id)
     as(U.lawyer, `update public.doc_check_requests set status = 'in_progress', assignee_ids = array['${U.lawyer2}']::uuid[] where id = '${id}'`)
     assert.equal(internal(contractsOf(id)), '1')

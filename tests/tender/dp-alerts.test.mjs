@@ -41,8 +41,8 @@ describe('Окно назначений: правила без браузера'
     assert.equal(title(row('a', 'assignee')), 'Вас назначили исполнителем')
     assert.equal(title(row('a', 'assignee'), row('b', 'assignee')), 'Вас назначили исполнителем: 2 заявки')
     assert.equal(title(row('a', 'psdc')), 'Вас назначили ответственным за согласование ПСДЦ')
-    assert.equal(title(row('a', 'tender_engineer')), 'Заявка на заключение ДП по вашему тендеру')
-    assert.equal(title(row('a', 'tender_engineer'), row('b', 'tender_engineer')), 'Заявки на заключение ДП по вашим тендерам: 2 заявки')
+    assert.equal(title(row('a', 'tender_engineer')), 'Заявка на заключение договора подряда по вашему тендеру')
+    assert.equal(title(row('a', 'tender_engineer'), row('b', 'tender_engineer')), 'Заявки на заключение договора подряда по вашим тендерам: 2 заявки')
     assert.equal(title(row('a', 'assignee'), row('a', 'psdc')), 'Заявка для вас')
     assert.equal(title(row('a', 'assignee'), row('b', 'psdc'), row('c', 'psdc')), 'Для вас 3 заявки')
   })
@@ -90,7 +90,7 @@ describe('Окно назначений: страницы', { skip: !launch && '
       const text = await dialog(page).innerText()
       assert.match(text, /Заявка в «Заявках на проверку ДП\/ДС»\./)
       assert.match(text, /ДС\s*в реестре не создано/)
-      assert.doesNotMatch(text, /заключение ДП|создаётся сам|появится/)
+      assert.doesNotMatch(text, /заключение ДП|заключение договор|создаётся сам|появится/)
       assert.match(text, /Назначил\(а\)\s*Начальникова Нина/)
       assert.equal(await dialog(page).locator('.dpa-capacity').count(), 0, 'повод уже в заголовке')
       assert.deepEqual(errors, [])
@@ -114,13 +114,13 @@ describe('Окно назначений: страницы', { skip: !launch && '
     } finally { await close() }
   })
 
-  it('инженер тендера: «Заявка на заключение ДП по вашему тендеру», без «Назначил(а)»; про договор при подаче — когда он есть', async () => {
+  it('инженер тендера: «Заявка на заключение договора подряда по вашему тендеру», без «Назначил(а)»; про договор при подаче — когда он есть', async () => {
     const { page, errors, close } = await open(`&dpWhy=tender_engineer:dcr-dpc-2:4321${as('engineer')}`)
     try {
-      assert.equal(await page.locator('#dpa-title').innerText(), 'Заявка на заключение ДП по вашему тендеру')
+      assert.equal(await page.locator('#dpa-title').innerText(), 'Заявка на заключение договора подряда по вашему тендеру')
       assert.equal(await card(page, 'dcr-dpc-2').locator('.dpa-kind').innerText(), 'Заключение ДП')
       const text = await dialog(page).innerText()
-      assert.match(text, /Заявка на заключение ДП в «Заявках на проверку ДП\/ДС»\. Договор в «Реестре по договорам» создаётся сам при подаче заявки\./)
+      assert.match(text, /Заявка на заключение договора в «Заявках на проверку ДП\/ДС»\. Договор в «Реестре по договорам» создаётся сам при подаче заявки\./)
       assert.doesNotMatch(text, /Назначил\(а\)|назначили/)
       await page.keyboard.press('Escape')
       await page.mouse.click(5, 5)
@@ -135,7 +135,7 @@ describe('Окно назначений: страницы', { skip: !launch && '
       assert.equal(await page.locator('#dpa-title').innerText(), 'Для вас 2 заявки')
       assert.equal(await dialog(page).locator('.dpa-card').count(), 2)
       assert.deepEqual(await capacity(page, 'dcr-2'), ['Вас назначили исполнителем', 'Вас назначили ответственным за согласование ПСДЦ'])
-      assert.deepEqual(await capacity(page, 'dcr-dpc-2'), ['Заявка на заключение ДП по вашему тендеру'])
+      assert.deepEqual(await capacity(page, 'dcr-dpc-2'), ['Заявка на заключение договора подряда по вашему тендеру'])
       // Tab ходит только по кнопкам окна.
       for (let i = 0; i < 4; i++) {
         await page.keyboard.press('Tab')
@@ -221,7 +221,7 @@ describe('Окно назначений: страницы', { skip: !launch && '
     it(`${role} спрашивает при входе и не чаще раза в 10 минут`, async () => {
       const { page, errors, close } = await open(`${as(role)}&dpWhy=tender_engineer:dcr-dpc-2`)
       try {
-        assert.equal(await page.locator('#dpa-title').innerText(), 'Заявка на заключение ДП по вашему тендеру', 'окно — при входе')
+        assert.equal(await page.locator('#dpa-title').innerText(), 'Заявка на заключение договора подряда по вашему тендеру', 'окно — при входе')
       } finally { await close() }
       const quiet = await open(as(role), ready)
       try {

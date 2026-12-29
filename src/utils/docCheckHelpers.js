@@ -56,18 +56,52 @@ export function extraColumn(value) {
   return { value, label: DOC_CHECK_STATUS_LABEL[value] || value, className: DOC_CHECK_STATUS_CLASS[value] || '', kind: 'extra' }
 }
 
-// «Заключение ДП» (решение пользователя 19.11.2026): заявки на заключение договора подряда живут на этой доске, а не в отдельном
-// разделе /dp-requests. Это третий тип документа (миграция 20270219: doc_type 'dp_conclusion'), карточка — светло-фиолетовая.
-// Подают из «Реестра по договорам» (+ Заявка на заключение ДП) или здесь; понятийное соглашение у подающего обязательно (форма).
+// Тип документа (решение владельца 29.12.2026, миграция 20270430): шесть типов в двух группах — «Проверка документов» и
+// «Заключение договора». Прежние ДП, ДС и «Заключение ДП» — архивные: остаются у своих заявок, их можно заменить новым типом, а
+// назначить нельзя (в форме их не выбрать, запрет держит триггер базы doc_check_type_archived).
+//   name, hint — кнопка формы; label — карточка и заголовок («ДС № 1 от …»); title — шапка окна; option — фильтр, отчёт, история.
+//   base — поведение словами прежних типов, как doc_check_type_base в базе: dp — договор на проверку, ds — ДС на проверку,
+//   dp_conclusion — заключение (карточка светло-фиолетовая). Запись в «Реестр по договорам» база заводит по всем шести.
+export const CONCLUDE_DP = 'conclude_dp'
 export const DP_CONCLUSION = 'dp_conclusion'
-export const DOC_TYPES = [
-  { value: 'dp', label: 'ДП', title: 'Договор подряда', option: 'ДП — Договор подряда' },
-  { value: 'ds', label: 'ДС', title: 'Дополнительное соглашение', option: 'ДС — Дополнительное соглашение' },
-  { value: DP_CONCLUSION, label: 'Заключение ДП', title: 'Заявка на заключение договора подряда', option: 'Заключение ДП' },
+export const DEFAULT_DOC_TYPE = 'check_ds'
+export const DOC_TYPE_GROUPS = [
+  {
+    key: 'check',
+    label: 'Проверка документов',
+    types: [
+      { value: 'check_contract', base: 'dp', name: 'Договоры', hint: 'подряда, услуг, аренды и т.д.', label: 'Договор', title: 'Проверка договора (подряда, услуг, аренды и т.д.)', option: 'Проверка: договоры' },
+      { value: 'check_sale', base: 'dp', name: 'Договор реализации', label: 'Договор реализации', title: 'Проверка договора реализации', option: 'Проверка: договор реализации' },
+      { value: 'check_ds', base: 'ds', name: 'Доп. соглашение', label: 'ДС', title: 'Проверка доп. соглашения', option: 'Проверка: доп. соглашение' },
+    ],
+  },
+  {
+    key: 'conclude',
+    label: 'Заключение договора',
+    types: [
+      { value: CONCLUDE_DP, base: DP_CONCLUSION, name: 'Договор подряда', label: 'Заключение: договор подряда', title: 'Заключение договора подряда', option: 'Заключение: договор подряда' },
+      { value: 'conclude_sale', base: DP_CONCLUSION, name: 'Договор реализации', label: 'Заключение: договор реализации', title: 'Заключение договора реализации', option: 'Заключение: договор реализации' },
+      { value: 'conclude_other', base: DP_CONCLUSION, name: 'Прочие договоры', hint: 'аренда, услуги и т.д.', label: 'Заключение: прочий договор', title: 'Заключение прочего договора (аренда, услуги и т.д.)', option: 'Заключение: прочие договоры' },
+    ],
+  },
 ]
+export const ARCHIVED_DOC_TYPES = [
+  { value: 'dp', base: 'dp', label: 'ДП', title: 'Договор подряда — архивный тип', option: 'ДП (архивный тип)' },
+  { value: 'ds', base: 'ds', label: 'ДС', title: 'Дополнительное соглашение — архивный тип', option: 'ДС (архивный тип)' },
+  { value: DP_CONCLUSION, base: DP_CONCLUSION, label: 'Заключение ДП', title: 'Заявка на заключение договора подряда — архивный тип', option: 'Заключение ДП (архивный тип)' },
+]
+// Все типы для показа и отбора: новые, затем архивные.
+export const DOC_TYPES = [...DOC_TYPE_GROUPS.flatMap(g => g.types), ...ARCHIVED_DOC_TYPES]
 export const DOC_TYPE_LABEL = Object.fromEntries(DOC_TYPES.map(t => [t.value, t.label]))
 export const DOC_TYPE_TITLE = Object.fromEntries(DOC_TYPES.map(t => [t.value, t.title]))
-export const isDpConclusion = (request) => request?.doc_type === DP_CONCLUSION
+export const DOC_TYPE_OPTION = Object.fromEntries(DOC_TYPES.map(t => [t.value, t.option]))
+const DOC_TYPE_BASE = Object.fromEntries(DOC_TYPES.map(t => [t.value, t.base]))
+export const docTypeBase = (type) => DOC_TYPE_BASE[type] || null
+export const isArchivedDocType = (type) => ARCHIVED_DOC_TYPES.some(t => t.value === type)
+// Любая заявка на заключение договора — новые три типа и архивное «Заключение ДП».
+export const isConclusion = (request) => docTypeBase(request?.doc_type) === DP_CONCLUSION
+// Заключение именно договора подряда: только у него понятийное соглашение обязательно и бывает тендер (решение владельца 29.12.2026).
+export const isDpConclusion = (request) => request?.doc_type === CONCLUDE_DP || request?.doc_type === DP_CONCLUSION
 
 // Приоритет и цвет карточки — только чтобы прежние записи истории («Приоритет: Высокий → —») читались словами: на доске,
 // в форме и фильтрах их нет с 18.11.2026.

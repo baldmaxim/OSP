@@ -43,7 +43,7 @@ import {
   fieldEvents,
   fmtDocDate,
   fmtDocDateTime,
-  isDpConclusion,
+  isConclusion,
   isMissingBoardColumn,
   labelSuggestions,
   matchesAssignees,
@@ -649,7 +649,7 @@ export default function DocCheckRequestsPage() {
             key={r.id}
             role="button"
             tabIndex={0}
-            className={`mcard is-tappable dc-mcard${isDpConclusion(r) ? ' is-dp-conclusion' : ''}`}
+            className={`mcard is-tappable dc-mcard${isConclusion(r) ? ' is-dp-conclusion' : ''}`}
             data-dc-open={r.id}
             onClick={() => setDetailId(r.id)}
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailId(r.id) } }}
@@ -721,7 +721,7 @@ export default function DocCheckRequestsPage() {
           </thead>
           <tbody>
             {listRows.map(r => (
-              <tr key={r.id} data-dc-open={r.id} onClick={() => setDetailId(r.id)} className={`dc-row${isDpConclusion(r) ? ' is-dp-conclusion' : ''}`}>
+              <tr key={r.id} data-dc-open={r.id} onClick={() => setDetailId(r.id)} className={`dc-row${isConclusion(r) ? ' is-dp-conclusion' : ''}`}>
                 {hasNumbers && <td className="dc-col-id ui-num">{r.request_number ?? '—'}</td>}
                 <td>
                   <div className="dc-row-title">{cardTitle(r)}</div>
@@ -842,9 +842,9 @@ export default function DocCheckRequestsPage() {
             <button
               type="button"
               className="dc-mode-toggle"
-              title="Кому всплывает окно о новой заявке на заключение ДП"
+              title="Кому всплывает окно о новой заявке на заключение договора"
               onClick={() => setShowDpRecipients(true)}
-            >Окно «Заключение ДП»</button>
+            >Окно «Заключение договора»</button>
           )}
           {canCreate && (
             <button className="btn-primary dc-new-btn" onClick={() => setFormFor({ request: null, status: 'new' })}>

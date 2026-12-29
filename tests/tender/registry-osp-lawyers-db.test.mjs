@@ -14,6 +14,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270226_registry_osp_lawyers'
 const file = (...p) => path.join(ROOT, ...p)
@@ -357,7 +358,7 @@ describe('Юристы реестра — база Яндекса (одна уч
   })
 
   it('под учёткой-владельцем (FORCE RLS): подача — договор; исполнитель — юрист договора; не юриста база не назначит', () => {
-    const id = as(U.author, createSql()).split('\n')[0]
+    const id = as(U.author, withCurrentTypes(createSql())).split('\n')[0]
     assert.match(id, /^[0-9a-f-]{36}$/, id)
     assert.equal(internal(contractOf(id, 'status')), 'new_request')
     as(U.lawyer, `update public.doc_check_requests set assignee_ids = array['${U.lawyer2}']::uuid[] where id = '${id}'`)

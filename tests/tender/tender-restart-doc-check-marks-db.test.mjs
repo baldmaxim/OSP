@@ -15,6 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const RESTART = '20270217_tenders_restart_link'
 const MARKS = '20270218_doc_check_marks_reset'
@@ -262,7 +263,7 @@ describe('Перезапуск тендера, цвета заявок ДП/ДС
   // цветом и приоритетом (удалённая и в архиве тоже) и то же тело миграции под учёткой-владельцем, со всеми триггерами базы
   // Яндекса (FORCE RLS, запрет записи, история, журнал данных).
   it('сброс на базе Яндекса: отметки сняты у всех, updated_at прежний, прежние значения сохранены, история не тронута', () => {
-    internal(SEED.slice(SEED.indexOf('insert into public.doc_check_requests')))
+    internal(withCurrentTypes(SEED.slice(SEED.indexOf('insert into public.doc_check_requests'))))
     assert.equal(internal(MARKS_NOW), MARKS_BEFORE)
     const history = `select count(*) from public.doc_check_request_audit_log where request_id in (${IDS})`
     const historyBefore = internal(history)

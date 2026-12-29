@@ -160,7 +160,7 @@ describe('«Проверка документов» убрана — база Я
     const out = internal(fs.readFileSync(YANDEX_CHECK, 'utf8'))
     assert.doesNotMatch(out, /^FAIL/m, out)
     assert.equal(out.split('\n').filter((l) => l.startsWith('OK ')).length, 7, out)
-    assert.throws(() => internal(`insert into public.doc_check_requests (doc_type, status, created_by_name) values ('ds', 'tax_clause', 'Тест')`),
+    assert.throws(() => internal(`insert into public.doc_check_requests (doc_type, status, created_by_name) values ('check_ds', 'tax_clause', 'Тест')`),
       /doc_check_requests_status_check/)
   })
 })

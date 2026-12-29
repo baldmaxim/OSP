@@ -64,7 +64,7 @@ export default function DpRecipientsModal({ roleLabels, onClose }) {
     <div className="dpr-overlay">
       <div className="dpr-dialog is-narrow" role="dialog" aria-modal="true" aria-labelledby="dpr-recipients-title">
         <header className="dpr-dialog-head">
-          <h3 id="dpr-recipients-title">Кому показывать окно о новой заявке на заключение ДП</h3>
+          <h3 id="dpr-recipients-title">Кому показывать окно о новой заявке на заключение договора</h3>
           <button type="button" className="dpr-x" aria-label="Закрыть" onClick={onClose}><IconClose size={18} /></button>
         </header>
         <div className="dpr-dialog-body">

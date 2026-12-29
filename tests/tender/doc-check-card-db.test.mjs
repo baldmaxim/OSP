@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
 import { candidateMigrations } from '../db/lib/rights.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20261124_doc_check_card'
 const MIGRATIONS = path.join(ROOT, 'supabase', 'migrations')
@@ -241,7 +242,7 @@ describe('Карточка заявки на проверку ДП/ДС: баз�
       env: { ...process.env, PROBE_REPORT_DIR: path.join(tmp, 'reports'), BACKUP_OUT_DIR: path.join(tmp, 'exports'), PROBE_CONNECT_TIMEOUT: '5' } })
     assert.equal(res.status, 0, res.stdout + res.stderr)
     assert.match(res.stdout, new RegExp(`OK ${NAME}: применена`))
-    internal(FIXTURE)
+    internal(withCurrentTypes(FIXTURE))
   })
   after(() => {
     db?.stop()

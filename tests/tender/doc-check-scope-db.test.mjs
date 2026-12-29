@@ -11,6 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { ROOT, skipReason, startSnapshot, psqlAt, appliedAfter, latestVerifiedCopy, startSingleOwner } from '../db/lib/stand.mjs'
+import { withCurrentTypes } from './lib/doc-check-types.mjs'
 
 const NAME = '20270101_doc_check_object_scope'
 const MIGRATION = path.join(ROOT, 'supabase', 'migrations', `${NAME}.sql`)
@@ -188,7 +189,7 @@ describe('Заявки на проверку по объектам — база 
     assert.equal(res.status, 0, res.stdout + res.stderr)
     assert.match(res.stdout, new RegExp(`OK ${NAME}: применена`))
     // Права ролей миграция уже выставила: сид их не трогает, иначе проверка ниже проверяла бы сид.
-    internal(SEED.replace(/insert into public\.role_permissions[\s\S]*?delete from public\.role_permissions[^;]*;/, ''))
+    internal(withCurrentTypes(SEED.replace(/insert into public\.role_permissions[\s\S]*?delete from public\.role_permissions[^;]*;/, '')))
   })
   after(() => {
     db?.stop()

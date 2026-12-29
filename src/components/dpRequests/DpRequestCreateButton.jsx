@@ -11,15 +11,15 @@ import {
 } from '../../services/docCheckRequests'
 import { counterpartyNumbers } from '../../utils/counterpartyFilters'
 import { counterpartyPickerOptions, isPickableCounterparty } from '../../utils/counterpartyPicker'
-import { DP_CONCLUSION } from '../../utils/docCheckHelpers'
+import { CONCLUDE_DP } from '../../utils/docCheckHelpers'
 import { DP_CREATED_EVENT } from '../../utils/dpRequests'
 import '../../styles/workUi.css'
 import '../../pages/DocCheckRequestsPage.css'
 import './DpRequestCreateButton.css'
 
 // «+ Заявка на заключение ДП» в «Реестре по договорам» (10.11.2026 — плюсиком у вкладок, с 11.11.2026 — среди действий шапки).
-// С 19.11.2026 (решение пользователя) заявка на заключение ДП — карточка доски «Заявки на проверку ДП/ДС» (doc_type 'dp_conclusion',
-// светло-фиолетовая), отдельного раздела /dp-requests нет. Окно — форма доски с заданным типом: объект (свой — из «Ролей»),
+// С 19.11.2026 (решение пользователя) заявка на заключение ДП — карточка доски «Заявки на проверку ДП/ДС» (с 29.12.2026 —
+// тип «Заключение: договор подряда», conclude_dp; светло-фиолетовая), отдельного раздела /dp-requests нет. Окно — форма доски с заданным типом: объект (свой — из «Ролей»),
 // контрагент (если известен), примечание, понятийное соглашение (обязательно) и документы. Заявка встаёт в «Новые заявки».
 // Кнопка — у права создания заявок доски (doc_check_requests_create: руководитель строительства и экономист объекта; администратор
 // всегда) — у тех же ролей, что раньше было право «Заявка на заключение ДП: создание». Запреты — в базе (20270102, 20270219).
@@ -91,7 +91,7 @@ export default function DpRequestCreateButton() {
     try {
       const sortOrder = await topSortOrder('new').catch(() => 1)
       const { id, failed } = await createDocCheckRequest({
-        payload: { ...payload, doc_type: DP_CONCLUSION },
+        payload: { ...payload, doc_type: CONCLUDE_DP },
         status: 'new',
         sortOrder,
         author: userProfile?.full_name || user?.email || 'Пользователь',
@@ -134,7 +134,7 @@ export default function DpRequestCreateButton() {
               creatorOnly
               ownObjects={scopeKey ? objects : undefined}
               ownObjectsFailed={objectsFailed}
-              fixedType={DP_CONCLUSION}
+              fixedType={CONCLUDE_DP}
               hasTenderField={hasTender}
               tenders={tenders}
               tendersFailed={tendersFailed}

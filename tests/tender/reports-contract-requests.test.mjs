@@ -1,5 +1,5 @@
-// «Отчёты → Договоры → Заключение ДП» и «Проверка ДП/ДС» в Chromium (стенд tests/tender/ui, contractStats=1 — данные в seed.js).
-// С 19.11.2026 заявки на заключение ДП — карточки доски проверки ДП/ДС, «Заключение ДП» — отчёт доски по одному виду.
+// «Отчёты → Договоры → Заключение договоров» и «Проверка ДП/ДС» в Chromium (стенд tests/tender/ui, contractStats=1 — данные в seed.js).
+// С 19.11.2026 заявки на заключение ДП — карточки доски проверки ДП/ДС, «Заключение договоров» — отчёт доски по этой группе типов (три новых и архивное «Заключение ДП»).
 //   • заявки грузятся при первом открытии подвкладки, не раньше, и не перечитываются при переключении;
 //   • карточки, незавершённые и просроченные заявки, разрезы, таблица за период; фильтры пересчитывают всё;
 //   • без права на доску подвкладок нет;
@@ -50,14 +50,14 @@ describe('Отчёты: заключение ДП и проверка ДП/ДС'
     .locator('td.num').allInnerTexts()).map(plain)
   const section = (page, title) => view(page).locator('.report-section', { has: page.locator('h3', { hasText: title }) })
 
-  it('«Заключение ДП»: грузится при открытии; только этот вид, без выбора документа; разрезы и фильтр', async () => {
+  it('«Заключение договоров»: грузится при открытии; только этот вид, без выбора документа; разрезы и фильтр', async () => {
     const { page, errors, close } = await open()
     try {
       await page.locator('.dept-table').waitFor()
       await page.locator('.reports-tab', { hasText: 'Договоры' }).click()
       await page.locator('h3', { hasText: 'По ответственным юристам' }).waitFor()
       assert.equal(await loads(page, DC_TABLES), 0, 'до открытия подвкладки заявки не грузятся')
-      await page.locator('.reports-subtab', { hasText: 'Заключение ДП' }).click()
+      await page.locator('.reports-subtab', { hasText: 'Заключение договоров' }).click()
       await view(page).locator('.dck-kpi').waitFor({ timeout: 60000 })
 
       assert.equal(await kpi(page, 'Всего заявок'), '2')
@@ -79,7 +79,7 @@ describe('Отчёты: заключение ДП и проверка ДП/ДС'
       // Переключение подвкладок не перечитывает заявки.
       const loaded = await loads(page, DC_TABLES)
       await page.locator('.reports-subtab', { hasText: 'Обзор' }).click()
-      await page.locator('.reports-subtab', { hasText: 'Заключение ДП' }).click()
+      await page.locator('.reports-subtab', { hasText: 'Заключение договоров' }).click()
       await view(page).locator('.dck-kpi').waitFor()
       assert.equal(await loads(page, DC_TABLES), loaded)
       assert.deepEqual(errors, [])
@@ -96,7 +96,7 @@ describe('Отчёты: заключение ДП и проверка ДП/ДС'
 
       assert.equal(await kpi(page, 'Всего заявок'), '6')
       assert.match(await view(page).locator('.kpi-card', { hasText: 'Всего заявок' }).locator('.kpi-foot').innerText(),
-        /ДП: 1 · ДС: 3 · заключение ДП: 2 · в архиве: 1 · в «Удалённых»: 1/)
+        /договоры: 1 · ДС: 3 · заключение договоров: 2 · в архиве: 1 · в «Удалённых»: 1/)
       assert.equal(await kpi(page, 'В работе у отдела'), '4')
       assert.equal(await kpi(page, 'Просрочен срок'), '1')
 
@@ -136,7 +136,7 @@ describe('Отчёты: заключение ДП и проверка ДП/ДС'
     try {
       await page.locator('.reports-tab', { hasText: 'Договоры' }).click()
       await page.locator('.reports-subtab', { hasText: 'Заявки на ДС' }).waitFor()
-      assert.equal(await page.locator('.reports-subtab', { hasText: 'Заключение ДП' }).count(), 0)
+      assert.equal(await page.locator('.reports-subtab', { hasText: 'Заключение договоров' }).count(), 0)
       assert.equal(await page.locator('.reports-subtab', { hasText: 'Проверка ДП/ДС' }).count(), 0)
       assert.deepEqual(errors, [])
     } finally {
@@ -151,7 +151,7 @@ describe('Отчёты: заключение ДП и проверка ДП/ДС'
         const main = document.querySelector('.main-content')
         return Math.max(document.documentElement.scrollWidth - window.innerWidth, main.scrollWidth - main.clientWidth)
       })
-      await openSub(page, 'Заключение ДП')
+      await openSub(page, 'Заключение договоров')
       await view(page).locator('.dck-kpi').waitFor({ timeout: 60000 })
       assert.ok(await side() <= 0, 'заключение ДП: прокрутка вбок')
       await page.locator('.reports-subtab', { hasText: 'Проверка ДП/ДС' }).click()
