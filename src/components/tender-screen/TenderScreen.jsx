@@ -120,10 +120,11 @@ function TenderNotes({ filled, children }) {
 //               (hidden), пока выбрана другая вкладка;
 //   facts     — сведения шапки строкой (TenderFacts variant="line"); без них — сведения сотрудника (factColumns из view.facts);
 //   className — класс корня сверх базовых (стили экрана подрядчика);
+//   tabsLabel — имя списка вкладок для диктора; без него — «Разделы тендера»;
 //   onArchiveDocs(row) — «Документы (N)» архивной строки; children — окна, им нужен корень экрана (стили ui-work).
 export default function TenderScreen({
   view, lead = null, marks = null, links = null, actions = null, notes = null, notesFilled = false, alert = null, tabs, active, onTab, onDisabledTab, onSub, keepAlive = [], onArchiveDocs, children,
-  facts = null, className = '',
+  facts = null, className = '', tabsLabel,
 }) {
   const [archiveOpen, setArchiveOpen] = useState({})
   const tab = tabs.find((t) => t.key === active.tab && !t.disabled) || tabs.find((t) => !t.disabled) || tabs[0]
@@ -143,7 +144,7 @@ export default function TenderScreen({
         {notes && <TenderNotes key={view.id} filled={notesFilled}>{notes}</TenderNotes>}
         {alert}
         {/* Вкладки — корешками у нижнего края шапки, панель примыкает к ним. */}
-        <TenderTabCards tabs={tabs} active={tab.key} onSelect={onTab} onDisabledSelect={onDisabledTab} />
+        <TenderTabCards tabs={tabs} active={tab.key} onSelect={onTab} onDisabledSelect={onDisabledTab} label={tabsLabel} />
       </header>
 
       <section className="tsc-panel" id={`tsc-panel-${tab.key}`} role="tabpanel" aria-labelledby={`tsc-tab-${tab.key}`} data-panel={tab.key}>

@@ -1,0 +1,65 @@
+/* Акты КС: то, чего нет в общих стилях раздела (ContractorContracts.css). Окно загрузки КС-2 — в <body>, поэтому без .ccn-screen. */
+.ccn-forms { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.ccn-period { display: inline-flex; align-items: center; gap: 0.375rem; }
+.ccn-period select { height: 1.75rem; padding: 0 0.375rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius); background: var(--bg-secondary); color: var(--text-primary); font: inherit; }
+.ccn-screen .ccn-act-note { margin: 0; }
+
+/* ── Блоки акта ── */
+.ccn-more { padding: 0.5rem 0.75rem; border-top: 1px solid var(--border-color); }
+.ccn-ks3-wrap { overflow-x: auto; }
+.ccn-ks3 { width: 100%; min-width: 34rem; border-collapse: collapse; font-size: var(--ui-th); font-variant-numeric: tabular-nums; }
+.ccn-ks3 :is(th, td) { padding: 0.375rem 0.75rem; text-align: right; font-weight: var(--ui-regular); }
+.ccn-ks3 tbody th { text-align: left; }
+.ccn-ks3 thead th { color: var(--text-secondary); font-weight: var(--ui-medium); }
+.ccn-ks3 tr > * + * { border-left: 1px solid var(--table-divider); }
+.ccn-ks3 tbody tr > * { border-top: 1px solid var(--table-divider); }
+.ccn-ks3 tbody tr:last-child > * { font-weight: var(--ui-semibold); }
+
+/* ── Загрузка КС-2 ── */
+.sh-dialog.kp-dialog.ccn-import { width: 44rem; max-width: calc(100vw - 2rem); }
+.sh-dialog.sh-dialog--wide.kp-dialog.ccn-import { width: 62rem; }
+.ccn-error { padding: 0.5rem 0.75rem; border: 1px solid var(--danger-muted); border-radius: 6px; background: var(--danger-light); color: var(--danger-color); }
+.ccn-drop { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 1.5rem 1rem; border: 1px dashed var(--border-color-dark); border-radius: 8px; text-align: center; color: var(--text-secondary); }
+.ccn-drop > span { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+.ccn-import-file { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; overflow-wrap: anywhere; }
+.ccn-import-file > b { flex: 1; min-width: 0; }
+.ccn-import-file > .cab-btn { flex: none; width: auto; }
+.ccn-import :is(.ccn-import-source, .ctp-note) { margin: 0; overflow-wrap: anywhere; }
+.ccn-match { margin: 0; padding: 0; border: 1px solid var(--table-divider); border-radius: 8px; list-style: none; font-size: var(--ui-th); }
+.ccn-match > li { display: grid; grid-template-columns: minmax(0, 1fr) 7rem minmax(0, 1.4fr) 9rem; align-items: start; gap: 0.25rem 0.75rem; padding: 0.375rem 0.75rem; }
+.ccn-match > li + li { border-top: 1px solid var(--table-divider); }
+.ccn-match > li.is-bad { background: var(--danger-light); }
+.ccn-match > li.is-skip { color: var(--text-secondary); background: var(--bg-tertiary); }
+.ccn-match-name { padding-top: 0.375rem; overflow-wrap: anywhere; }
+.ccn-match-qty { display: flex; flex-direction: column; align-items: flex-end; padding-top: 0.375rem; }
+.ccn-match-state { display: flex; flex-direction: column; align-items: flex-start; padding-top: 0.375rem; }
+/* Длинная пометка переносится внутри своей колонки и строки. */
+.ccn-match-state .cab-chip { white-space: normal; border-radius: 0.625rem; }
+.ccn-match :is(.ccn-match-qty, .ccn-match-state) small { color: var(--text-secondary); font-size: var(--ui-hint); }
+.ccn-import-total { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+
+/* ── Выбор позиции: список раскрывается в самой строке и не обрезается окном ── */
+.ccn-pick { min-width: 0; }
+.ccn-pick-input { box-sizing: border-box; width: 100%; height: 2rem; padding: 0 0.5rem; border: 1px solid var(--border-color-dark); border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; text-overflow: ellipsis; }
+.ccn-pick-list { max-height: 15rem; overflow-y: auto; margin: 0.25rem 0 0; padding: 0; border: 1px solid var(--border-color-dark); border-radius: 6px; background: var(--bg-secondary); list-style: none; color: var(--text-primary); }
+.ccn-pick-list li { padding: 0.375rem 0.5rem; cursor: pointer; }
+.ccn-pick-list li + li { border-top: 1px solid var(--table-divider); }
+.ccn-pick-list li:hover { background: var(--hover-bg); }
+.ccn-pick-list li[aria-selected='true'] { background: color-mix(in srgb, var(--ui-link) 12%, var(--bg-secondary)); box-shadow: inset 2px 0 0 var(--ui-link); }
+.ccn-pick-list small { display: block; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.ccn-pick-note { margin: 0.25rem 0 0; color: var(--text-secondary); font-size: var(--ui-hint); }
+.ccn-pick-note:empty { display: none; }
+
+@media (max-width: 768px) {
+  .ccn-match > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ccn-pick { grid-column: 1 / -1; }
+  .ccn-pick-input { height: 2.5rem; font-size: 1rem; }
+  .ccn-pick-list li { min-height: 2.5rem; }
+  .ccn-match-state { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; gap: 0.5rem; padding-top: 0; }
+}
+/* В окне импорта три шага входят в одну строку и при ширине меньше порога общей строки шагов. */
+@media (min-width: 769px) {
+  .ccn-import .kp-steps:not(.is-column) { grid-template-columns: repeat(3, auto); }
+  .ccn-import .kp-steps:not(.is-column) li + li { padding-left: 1.25rem; }
+  .ccn-import .kp-steps:not(.is-column) li + li::before { display: block; }
+}

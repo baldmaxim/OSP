@@ -393,8 +393,9 @@ describe('Вкладка «Права доступа»', { skip: !launch && 'Н�
 
       await page.getByRole('button', { name: 'Посмотреть как подрядчик' }).click()
       await page.waitForFunction(() => window.__rolePreview)
+      // Учётка с регистрации на сайте — с признаком: по нему боковая панель не показывает раздел «Договоры».
       assert.deepEqual(await page.evaluate(() => window.__rolePreview), {
-        role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' }, accountId: 'acc-2-site',
+        role: 'contractor', objectIds: [], counterparty: { id: 'cp-2', name: 'ООО Подрядчик Два' }, accountId: 'acc-2-site', selfRegistered: true,
       })
       assert.deepEqual(errors, [])
     } finally { await close() }

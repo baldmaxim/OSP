@@ -1,9 +1,12 @@
 // Клиент Supabase в памяти браузера для стенда карточки тендера.
 // Реализует ровно те части PostgREST-построителя, которые использует карточка:
 // select (с count/head), eq/in/is, gt/gte/lt/lte, or (логическое дерево: eq, in, is, not., and/or), order, range/limit, single/maybeSingle,
-// insert/upsert/update/delete с .select(). Встраивания (objects(name)…) не
+// insert/upsert/update/delete с .select(). Встраивания (objects(name)…) по умолчанию не
 // разбираются — нужные поля заранее лежат в данных. Каждый запрос ждёт
 // искусственную «сетевую» задержку и учитывается в window.__supabaseStats.
+// window.__fakeRelations[таблица] = { ключ: { table, column } } — связи, которые выборка из этой таблицы встраивает сама, как
+// PostgREST: «objects(id, name)», «responsible:contacts!колонка(full_name)»; column — ссылка строки на id связанной. Ответ такой
+// таблицы — только названные в списке поля (забытой колонки в нём нет); поле, уже лежащее в строке под ключом связи, не меняется.
 // window.__fakeTriggers[таблица](строка, прежняя) — подмена триггера «до записи» (расчёт в базе); триггер может отклонить запись, бросив
 // ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
 // EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
@@ -30,7 +33,7 @@
 // (правка «в другом разделе»): выборки перестают отдавать прежний ответ, как после записи через API.
 // window.__fakeGenerated[таблица](строка) — вычисляемые колонки (GENERATED): считаются до проверки ключа.
 // window.__fakeFiles[s3_key] — содержимое файла (data: URL): хранилище отдаёт его по ссылке на скачивание;
-// window.__fakeFileRequests — какие файлы запрашивали.
+// window.__fakeFileRequests — какие файлы запрашивали; window.__fakeS3Actions — все вызовы s3-presign ({ action, s3_key }).
 // window.__fakeRpc[имя](аргументы) → { data, error } — функции базы (db.rpc); функции нет — пустой ответ, как
 // раньше. Вызов учитывается в window.__supabaseStats как { table: 'rpc:<имя>', op: 'rpc' }. Набор строк (массив в data)
 // можно упорядочить и читать страницами — .order / .range / .limit, как у PostgREST (fetchAllRows по функции).
@@ -283,6 +286,22 @@ function builder(table) {
   return self
 }
 
+// Строка так, как её отдаёт PostgREST по списку полей cols: названные поля и встроенные связи (window.__fakeRelations).
+function shaped(table, row, cols) {
+  const out = {}
+  for (const item of splitTop(String(cols)).map((s) => s.trim())) {
+    if (item === '*') { Object.assign(out, row); continue }
+    const embed = /^(?:(\w+):)?(\w+)(?:!\w+)?\((.*)\)$/s.exec(item)
+    if (!embed) { out[item] = row[item] ?? null; continue }
+    const key = embed[1] || embed[2]
+    const relation = window.__fakeRelations?.[table]?.[key]
+    if (row[key] !== undefined || !relation) { out[key] = row[key] ?? null; continue }
+    const found = tableRows(relation.table).find((r) => r.id === row[relation.column])
+    out[key] = found ? shaped(relation.table, found, embed[3]) : null
+  }
+  return out
+}
+
 // Ответ записи с .select(): массив строк, с .single() — одна строка (как PostgREST).
 function written(q, affected) {
   if (!q.returning) return { data: null, error: null }
@@ -362,7 +381,7 @@ async function run(q) {
     if (q.limit != null) result = result.slice(0, q.limit)
     if (MAX_ROWS > 0) result = result.slice(0, MAX_ROWS)
     if (q.head) return { data: null, count, error: null }
-    const data = result.map((r) => ({ ...r }))
+    const data = result.map((r) => (window.__fakeRelations?.[q.table] && q.cols ? shaped(q.table, r, q.cols) : { ...r }))
     if (q.single) {
       if (!data.length) return q.maybe ? { data: null, error: null } : { data: null, error: { message: 'Строка не найдена', code: 'PGRST116' } }
       return { data: data[0], error: null }
@@ -462,6 +481,7 @@ export const supabase = {
   functions: {
     invoke: async (name, opts = {}) => {
       const action = opts.body?.action
+      if (name === 's3-presign') (window.__fakeS3Actions ||= []).push({ action, s3_key: opts.body?.s3_key ?? null })
       if (name === 's3-presign' && action === 'upload') {
         const b = opts.body
         const s3Key = `tenders/${b.owner_id}/${uuid()}-${b.file_name}`

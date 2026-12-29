@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo, u
 import { db, auth } from '../api'
 import { ROLES, ROLE_LABELS, SECTIONS, hasSectionPermission } from './roleConstants'
 import { useAvailableRoles } from './useAvailableRoles'
+import { buildPreviewState, isPreviewActive, mayPreviewRoles } from './rolePreview'
 import { setCabinetPreview } from '../services/cabinetPreview'
 
 // Справочник ролей для useAvailableRoles: системные первыми, затем по названию.
@@ -593,14 +594,11 @@ export function RoleProvider({ children }) {
   // ── Предпросмотр роли ────────────────────────────────────────────────────
   // Реальные права (по ним решаем, можно ли вообще включать режим и кто может
   // из него выйти) — считаются ДО подмены.
-  const realIsAdmin = role === ROLES.ADMIN
   const realIsSuperAdmin = user?.isSuperadmin === true
-  const canPreviewRoles = realIsAdmin || realIsSuperAdmin
-  // Режим считается активным, только если его включил тот, кому это разрешено:
-  // подложенный в sessionStorage ключ сам по себе прав не меняет (он их только
-  // сужает, но проверка всё равно нужна — иначе режим «залипнет» у обычного
-  // сотрудника, открывшего вкладку после админа).
-  const previewActive = !!preview && canPreviewRoles
+  const realAccount = { role, isSuperadmin: realIsSuperAdmin }
+  const canPreviewRoles = mayPreviewRoles(realAccount)
+  // Действует ли включённый режим — правило в rolePreview.js.
+  const previewActive = isPreviewActive(preview, realAccount)
 
   useEffect(() => {
     try {
@@ -625,20 +623,7 @@ export function RoleProvider({ children }) {
         perms[pRow.section] = { can_view: pRow.can_view, can_edit: pRow.can_edit }
       })
     }
-    setPreview({
-      role: previewRoleKey,
-      permissions: perms,
-      // Привязка к объектам: у руководителя строительства от неё зависит половина
-      // интерфейса, поэтому её тоже можно смоделировать.
-      objectIds: Array.isArray(options.objectIds) ? options.objectIds : [],
-      // Для подрядчика нужна организация — под неё фильтруется весь кабинет.
-      counterparty: options.counterparty || null,
-      // Учётка организации (user_roles.user_id), от имени которой смотрит администратор: список кабинета применяет её правило (с
-      // регистрации или обычная), итог завершённого тендера — bid_tender_result(p_tender, p_account). Пусто — просмотр по организации,
-      // как раньше (первая учётка организации). Переживает F5 вместе со всем состоянием просмотра (sessionStorage).
-      accountId: previewRoleKey === ROLES.CONTRACTOR && options.accountId ? String(options.accountId) : null,
-      startedAt: new Date().toISOString(),
-    })
+    setPreview(buildPreviewState(previewRoleKey, perms, options))
   }, [canPreviewRoles])
 
   const stopRolePreview = useCallback(() => setPreview(null), [])
@@ -698,6 +683,8 @@ export function RoleProvider({ children }) {
         : contractorInfo,
       // Учётка, от имени которой смотрят кабинет подрядчика (см. startRolePreview); вне такого просмотра — null.
       previewAccountId: previewActive && preview.role === ROLES.CONTRACTOR ? (preview.accountId || null) : null,
+      // Просмотр от имени учётки с регистрации на сайте.
+      previewSelfRegistered: previewActive && preview.role === ROLES.CONTRACTOR && preview.selfRegistered === true,
       permissions: effectivePermissions,
       isAdmin,
       isSuperAdmin,

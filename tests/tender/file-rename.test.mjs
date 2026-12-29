@@ -58,7 +58,9 @@ describe('Правила имени файла', () => {
     const files = [
       ['src', 'pages', 'ContractorCabinetPage.jsx'],
       ['src', 'pages', 'contractor-tender', 'ui', 'ContractorTenderScreen.jsx'],
-      ['src', 'pages', 'contractor-tender', 'ui', 'ContractorFiles.jsx'],
+      ['src', 'pages', 'contractor-tender', 'ui', 'PackageBlocks.jsx'],
+      ['src', 'components', 'contractor', 'cabinet-files', 'Files.jsx'],
+      ['src', 'components', 'contractor', 'cabinet-files', 'Block.jsx'],
     ]
     for (const parts of files) {
       const text = fs.readFileSync(path.join(REPO, ...parts), 'utf8')

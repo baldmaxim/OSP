@@ -1,0 +1,169 @@
+/* Раздел «Договоры» кабинета. Каркас, таблицы, сводка и шаги — общие (tsc-*, vor-*, bid-*, kp-*, ctp-*); здесь — только то, чего
+   в них нет и что нужно нескольким вкладкам (своё у заявок и актов — в Requests.css и Acts.css). Цвета — токены портала.
+   Правило, перебивающее общее, — специфичнее его, а не равно ему: в сборке порядок стилей зависит от того, какой экран открыт первым. */
+.ccn-screen, .ccn-registry { --ccn-bar: #0e7490; }
+[data-theme='dark'] :is(.ccn-screen, .ccn-registry) { --ccn-bar: var(--primary-color); }
+
+/* Номер договора длиннее номера тендера: кнопка сметы и адрес ужимаются, чтобы шапка осталась одной строкой. */
+.ccn-screen .tsc-title .tsc-addr { flex-basis: 8rem; }
+.ccn-screen a.ctp-how { padding-inline: 0.5rem; font-size: var(--ui-th); }
+.tsc.ui-work a.ctp-how:hover { text-decoration: none; }
+/* Сообщения в шапке (ПДЦ неполная, ДС вне сумм, частичная смета) — плотно под сведениями. */
+.ccn-screen .tsc-head .ctp-note { margin: 0.375rem 0 0; }
+
+/* ── Доля со шкалой ── */
+.ccn-meter { display: inline-flex; flex-direction: column; gap: 0.1875rem; width: 100%; min-width: 3.25rem; font-variant-numeric: tabular-nums; }
+.ccn-meter-text { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.ccn-meter-text > b { font-weight: 500; }
+.ccn-meter-text > b:not(:only-child) { margin-right: auto; color: var(--text-secondary); }
+.ccn-meter-bar { display: flex; height: 0.25rem; overflow: hidden; border-radius: 2px; background: color-mix(in srgb, var(--text-primary) 14%, transparent); }
+.ccn-meter-bar i { background: var(--ccn-bar); }
+.ccn-meter-bar s { background: repeating-linear-gradient(135deg, var(--ccn-bar) 0 2px, transparent 2px 5px); }
+.ccn-meter.is-full .ccn-meter-bar i { background: var(--success-color); }
+
+/* ── Реестр ── */
+.ui-work.ui-work.tp-dense.ccn-registry .tp-grid.rg-grid.ccn-grid { min-width: 62rem; }
+.ccn-grid .ccn-c-num { width: 10.5rem; }
+.ccn-grid .ccn-c-term { width: 6.75rem; }
+.ccn-grid .ccn-c-price { width: 8.5rem; }
+.ccn-grid .ccn-c-done { width: 11rem; }
+.ccn-grid .ccn-c-status { width: 8rem; }
+.ccn-grid .ccn-c-open { width: 9.75rem; }
+.ui-work.ui-work.tp-dense .ccn-grid :is(th, td).ccn-num { text-align: right; font-variant-numeric: tabular-nums; }
+.ui-work.ui-work.tp-dense.ccn-registry .ccn-grid > tbody > tr.ccn-object > td { background: var(--bg-tertiary); font-weight: var(--ui-semibold); vertical-align: middle; }
+.ccn-object-btn { display: flex; align-items: center; gap: 0.5rem; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ccn-object-btn svg { flex: none; color: var(--text-secondary); transition: transform 0.12s; }
+.ccn-object-btn[aria-expanded='true'] svg { transform: rotate(90deg); }
+.ccn-object-btn b { display: block; font-size: 0.8125rem; line-height: 1.125rem; }
+.ccn-object-btn small { color: var(--text-secondary); font-size: 0.75rem; font-weight: var(--ui-regular); }
+.ccn-object-btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; border-radius: 4px; }
+/* Специфичнее серой подписи реестра тендеров (.ui-work.ui-work .tp-grid .tp-sub-line). */
+.ui-work.ui-work .tp-grid.ccn-grid .ccn-gap-line { color: #b45309; font-weight: var(--ui-regular); }
+[data-theme='dark'] .ui-work.ui-work .tp-grid.ccn-grid .ccn-gap-line { color: #fcd34d; }
+
+/* Нет данных: загрузка не удалась, договор не найден. */
+.ccn-load-error, .ccn-unavailable { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 2rem 1rem; text-align: center; color: var(--text-secondary); }
+.ccn-load-error p, .ccn-unavailable p { margin: 0; }
+.ccn-load-error p { color: var(--danger-color); }
+
+/* ── Списки актов и заявок ── */
+.ccn-screen .ccn-list { min-width: 58rem; table-layout: fixed; }
+.ccn-list .ccn-w-n { width: 3rem; }
+.ccn-list .ccn-w-period { width: 8.5rem; }
+.ccn-list .ccn-w-date { width: 6rem; }
+.ccn-list .ccn-w-sum { width: 8.5rem; }
+.ccn-list .ccn-w-pct { width: 5rem; }
+.ccn-list .ccn-w-status { width: 7rem; }
+.ccn-list .ccn-w-supply { width: 13rem; }
+.ccn-list .ccn-w-open { width: 8rem; }
+.ccn-screen .ccn-list td { vertical-align: middle; }
+.ccn-screen .sh-registry-scroll { border: 1px solid var(--table-divider); border-radius: 8px; }
+.ccn-screen .ccn-list tr > * + * { border-left: 1px solid var(--table-divider); }
+.ccn-screen .ccn-list tbody > tr:last-child > td { border-bottom: 0; }
+.ccn-list .ccn-open { font-weight: var(--ui-medium); }
+.ccn-screen .ccn-list a.rg-open-btn { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: 1.875rem; padding: 0.25rem 0.5rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius);
+  color: var(--ui-link); font-weight: var(--ui-medium); white-space: nowrap; }
+.ccn-screen .ccn-list a.rg-open-btn:hover { border-color: var(--ui-link); background: var(--hover-bg); text-decoration: none; }
+
+/* ── Сводка: действия справа ── */
+.ccn-screen .doc-tree-action > * { flex: 1 1 auto; justify-content: center; }
+.ccn-screen .kp-confirm > .sh-action-button.sh-action-button { padding-inline: 0.5rem; }
+.ccn-part-note { color: var(--text-secondary); font-size: var(--ui-th); }
+
+/* ── Заголовок документа ── */
+.ccn-dochead { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: 2rem; }
+.ccn-dochead h2 { margin: 0; font-size: var(--ui-block); line-height: var(--ui-block-lh); font-weight: var(--ui-semibold); }
+.tsc.ui-work .ccn-back { display: inline-flex; align-items: center; gap: 0.125rem; padding-right: 0.75rem; border-right: 1px solid var(--border-color-dark); font-weight: var(--ui-medium); }
+.ccn-back svg { transform: rotate(180deg); }
+.ccn-note { color: var(--text-secondary); font-size: var(--ui-th); }
+.ccn-dochead-acts { display: inline-flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+.ccn-dochead .bid-save { display: inline-flex; align-items: center; gap: 0.25rem; font-size: var(--ui-hint); color: var(--text-secondary); }
+.ccn-dochead .bid-save svg { color: var(--success-color); }
+
+/* ── Инструменты ── */
+.ccn-tools-end { display: inline-flex; flex-wrap: wrap; gap: 0.375rem; margin-left: auto; }
+.bid-tools .ccn-tool { gap: 0.375rem; width: auto; height: 2rem; padding: 0 0.75rem; font-size: var(--ui-th); font-weight: var(--ui-medium); }
+.ccn-tool:disabled { opacity: 0.55; cursor: default; }
+
+/* ── Таблицы ── */
+/* Уровень разделов у ПДЦ один — заливка третьего уровня книги ВОР: тёмная стена из свёрнутых разделов мешала бы читать суммы. */
+.ccn-table .vor-g-l0 { --kp-s1: var(--kp-s3); }
+.ccn-table.bid-vor.vor-grid tbody tr.vor-item > td { vertical-align: middle; }
+.ccn-dm { margin-left: 0.125rem; vertical-align: 0.0625rem; }
+.ccn-changed { padding: 0 0.3125rem; border: 1px solid color-mix(in srgb, var(--ui-link) 40%, var(--border-color)); border-radius: 4px; color: var(--ui-link); font-size: 0.6875rem; font-weight: 500; white-space: nowrap; background: var(--bg-secondary); }
+.ccn-over { color: var(--danger-color); }
+.ccn-at { display: block; font-variant-numeric: tabular-nums; }
+.ccn-table.vor-grid :is(tbody, tfoot) :is(.is-num, .bid-col-sum) { text-align: right; }
+.ccn-table.vor-grid thead .vor-c-num { padding-inline: 0.25rem; }
+.ccn-table.vor-grid tbody .vor-work > .vor-c-num { padding-right: 0.25rem; }
+.ccn-table.vor-grid tbody tr.vor-work > td:not(.vor-c-name, .bid-col-sum) { font-weight: 500; }
+.ccn-table.vor-grid td.bid-col-own .ccn-qty { height: 1.75rem; }
+.ccn-table .ccn-qty[aria-invalid] { border-color: var(--danger-color); }
+.ccn-card.is-empty .ccn-qty { border-color: var(--danger-color); background: var(--danger-light); }
+
+/* ── Длинные числа ── */
+/* Число не переносится: разорванное посреди цифр читается другим числом. Колонку под длинное значение расширяет экран (fit в
+   parts.jsx); подпись под числом и названия переносятся по пробелам. */
+.ccn-table.vor-grid :is(tbody, tfoot) :is(td.is-num, td.bid-col-sum, td.bid-col-own),
+.ccn-screen .ccn-list td.ui-num, .ccn-screen .ccn-ks3 td, .ccn-grid td.ccn-num { white-space: nowrap; }
+.ccn-table.vor-grid td .vor-sub, .ccn-grid td.ccn-num .tp-sub-line { overflow-wrap: normal; white-space: normal; }
+.ccn-table.vor-grid td.vor-c-unit { overflow-wrap: normal; }
+/* Карточка акта и заявки на телефоне: правый столбец вмещает число в поле и сумму. */
+.ccn-card.bid-card { grid-template-columns: minmax(0, 1fr) max(clamp(6.5rem, 34%, 8.5rem), var(--ccn-money)); }
+.ccn-card .bid-card-sum { white-space: nowrap; }
+/* Столбец сводки растёт, только когда сумма шире него: иначе соседние суммы накладываются. */
+.ccn-screen .bid-sum { min-width: max-content; }
+/* Номер договора без пробелов не выходит за карточку телефона. */
+.ccn-screen .tsc-title .tsc-crumb-tail { flex-wrap: wrap; min-width: 0; max-width: 100%; white-space: normal; }
+.ccn-screen .tsc-title .tsc-crumb-cur { min-width: 0; overflow-wrap: anywhere; }
+.ccn-grid .rg-object-name, .ccn-screen .ctp-note { overflow-wrap: anywhere; }
+
+/* ── Окна ── */
+.sh-dialog.kp-dialog .ccn-danger { border-color: var(--danger-color); background: var(--danger-color); color: #fff; }
+.sh-dialog.kp-dialog .ccn-danger:hover { color: #fff; filter: brightness(1.05); }
+[data-theme='dark'] .sh-dialog.kp-dialog .ccn-danger { color: #1f2937; }
+
+@media (max-width: 768px) {
+  .ccn-screen .bid-ws:has(.kp-bar) { padding-bottom: 4rem; }
+  .ccn-tools-end { width: 100%; margin-left: 0; }
+  .ccn-tools-end .ccn-tool { flex: 1 1 auto; height: 2.5rem; padding: 0 0.5rem; }
+  .ccn-dochead-acts { flex: 1 1 100%; margin-left: 0; }
+  .ccn-dochead-acts > .sh-action-button.sh-action-button { flex: 1; min-height: 2.5rem; }
+  .ccn-dochead-acts > .sh-icon-action { margin-left: auto; }
+  .ccn-screen .doc-tree-action .sh-action-button { min-height: 2.5rem; }
+  /* Действие шага — в нижней панели; в сводке оно не повторяется. */
+  .ccn-screen .bid-ws:has(.kp-bar) .doc-tree-action { display: none; }
+  /* В списках актов и заявок панели шагов нет, а подсказку наведением с телефона не увидеть: причина — текстом под кнопкой. */
+  /* Доля 40 %, а не длина причины: иначе она выталкивает соседнюю кнопку на отдельную строку. */
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action { align-items: flex-start; }
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-confirm { flex: 1 1 40%; flex-direction: column; }
+  .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-left { position: static; width: auto; height: auto; margin-top: 0.25rem; clip-path: none; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
+  .ccn-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
+  .ccn-screen .tsc-head .tsc-title h1 { flex: 1 1 100%; }
+  /* Пять вкладок со сводками в телефон не входят: остаются названия, сводка есть внутри вкладки. */
+  .ccn-screen .tsc-tabs.is-many .tsc-tab { flex: 1 0 auto; }
+  .ccn-screen .tsc-tabs.is-many .tsc-tab small { display: none; }
+  .ccn-screen .tsc-tabs.is-many .tsc-tab b { font-size: var(--ui-th); }
+  /* Нижняя полоса: слева шаг, справа действие по своей ширине. */
+  .ccn-screen .kp-bar > .kp-confirm { flex: 0 1 auto; max-width: 58%; }
+  .ccn-screen .kp-bar .kp-confirm > .sh-action-button { white-space: normal; line-height: 1.125rem; }
+  .ccn-screen .kp-bar .kp-left { display: none; }
+  .ccn-screen .tsc-tools .ctp-how { flex: 1; justify-content: center; min-height: 2.5rem; }
+}
+@media (max-width: 640px) {
+  .ccn-screen .sh-registry-scroll { border: 0; }
+  .ccn-screen .ccn-list tr > * + * { border-left: 0; }
+  .ui-work.ui-work.tp-dense.cab-registry .tp-grid.rg-grid.ccn-grid { min-width: 0; }
+  .ui-work.ui-work.tp-dense .ccn-grid td.ccn-num { text-align: left; }
+  .ccn-grid .ccn-meter-text { justify-content: flex-start; }
+  .ccn-grid .ccn-meter-text > b:not(:only-child) { margin-right: 0; }
+  /* Карточка списка — в два столбца: пара «подпись — значение» рядом, кнопка внизу на всю ширину. */
+  .ccn-list.ccn-list.ccn-list.ccn-list.ccn-list.ccn-list > tbody > tr,
+  .ui-work.ui-work.tp-dense.cab-registry .ccn-grid > tbody > tr { display: grid; grid-template-columns: 1fr 1fr; }
+  .ccn-list.ccn-list.ccn-list.ccn-list.ccn-list.ccn-list > tbody > tr > td,
+  .ui-work.ui-work.tp-dense.ccn-registry.cab-registry .ccn-grid > tbody > tr > td { padding: 0.375rem 0.75rem; border-bottom: 0; }
+  .ccn-list.ccn-list.ccn-list.ccn-list.ccn-list.ccn-list > tbody > tr > td:is(:last-child, .is-wide),
+  .ui-work.ui-work.tp-dense.cab-registry .ccn-grid > tbody > tr > td:is(:last-child, [colspan], .tender-desc-cell) { grid-column: 1 / -1; }
+  .ui-work.ui-work.tp-dense.ccn-registry.cab-registry .ccn-grid > tbody > tr > td:is(.is-none, .ccn-count, :empty) { display: none; }
+  .ccn-screen .ccn-list a.rg-open-btn { min-height: 2.5rem; }
+}

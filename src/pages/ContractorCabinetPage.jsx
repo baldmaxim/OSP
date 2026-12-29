@@ -16,6 +16,7 @@ import { splitCabinetTenders, resultRank, resultScope } from '../utils/cabinetTe
 // Подпись итога завершённого тендера — та же, что у плашки в шапке экрана тендера (модель среза, без экрана).
 import { resultChip, canEditOffer } from './contractor-tender/model/contractorTenderModel'
 import { TENDER_MAILBOX } from '../utils/siteContacts'
+import { contractsVisible } from '../utils/contractorContractsAccess'
 import { copyToClipboard } from '../utils/clipboard'
 import '../components/Tenders.css'
 import '../components/TendersRegistryPolish.css'
@@ -28,10 +29,15 @@ import './ContractorCabinetPage.css'
 const loadTenderScreen = () => import('./contractor-tender')
 const ContractorTenderScreen = lazy(loadTenderScreen)
 const ContractorCompanyTab = lazy(() => import('../components/contractor/ContractorCompanyTab'))
+// Раздел «Договоры» (бета) — отдельным куском: подрядчику его код не загружается.
+const ContractorContracts = lazy(() => import('./contractor-contracts'))
 
 // Кабинет подрядчика: тендеры (вкладки «Открытые» и «Завершённые») и своя компания.
 //
-// Решения пользователя 03.11.2026: раздела договоров нет; список — как реестр «Тендеры — Основное строительство» (те же стили
+// Раздел «Договоры» (?tab=contracts, pages/contractor-contracts) — бета: только в просмотре администратора
+// (utils/contractorContractsAccess.js); у подрядчика его нет, и такой адрес открывает тендеры.
+//
+// Решения пользователя 03.11.2026: у подрядчика раздела договоров нет; список — как реестр «Тендеры — Основное строительство» (те же стили
 // .tenders-page.ui-work.tp-dense), без того, что подрядчику видеть нельзя: участников и КП, ВОРов и РД, плана затрат, тендера на
 // материалы, сводной КП, примечаний. Тендер открывается кнопкой «Перейти к тендеру» (адрес ?tender=<id>, назад — кнопкой
 // браузера или «Тендеры» в пути экрана). Решение «истории участия нет — только тендеры, по которым идёт приём» отменено 18.12.2026:
@@ -190,13 +196,6 @@ function ContractorCabinetPage() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const selfRegistered = contractorInfo?.selfRegistered === true
-  // Раздел — в адресе: его переключает боковая панель (?tab=company — «Моя компания»), по умолчанию — тендеры.
-  const tab = searchParams.get('tab') === 'company' ? 'company' : 'tenders'
-  // Открытый тендер — в адресе: кнопка «назад» браузера возвращает к реестру, ссылку можно открыть в новой вкладке.
-  const activeTenderId = tab === 'tenders' ? searchParams.get('tender') : null
-  // Из какого тендера пришли в «Мою компанию». Отдельный параметр: ?tender= в этом разделе ничего не значит.
-  const fromTenderId = tab === 'company' ? searchParams.get('from') : null
-
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
@@ -220,6 +219,15 @@ function ContractorCabinetPage() {
   const [previewAccountError, setPreviewAccountError] = useState('')
   // Учётка с регистрации на сайте: без файлов тендера, «Отказаться» и завершённых тендеров. В просмотре — как у выбранной учётки.
   const selfView = selfRegistered || (previewActive && previewAccount?.selfRegistered === true)
+  // Раздел — в адресе: его переключает боковая панель (?tab=company — «Моя компания», ?tab=contracts — «Договоры», если раздел
+  // виден), по умолчанию — тендеры. Пока учётка просмотра читается, она ещё не «с регистрации» — раздел ждёт её (ниже).
+  const requestedTab = searchParams.get('tab')
+  const tab = requestedTab === 'company' ? 'company'
+    : requestedTab === 'contracts' && contractsVisible({ previewActive, selfRegistered: selfView }) ? 'contracts' : 'tenders'
+  // Открытый тендер — в адресе: кнопка «назад» браузера возвращает к реестру, ссылку можно открыть в новой вкладке.
+  const activeTenderId = tab === 'tenders' ? searchParams.get('tender') : null
+  // Из какого тендера пришли в «Мою компанию». Отдельный параметр: ?tender= в этом разделе ничего не значит.
+  const fromTenderId = tab === 'company' ? searchParams.get('from') : null
   // Учётка, от имени которой читается итог: только выбранная администратором. Просмотр по организации (учётка не выбрана — у организации их
   // нет или администратор её не выбирал) итога не спрашивает: «первая учётка» — не та, от чьего имени смотрят. У подрядчика — пусто, итог
   // читается по его сессии.
@@ -431,7 +439,16 @@ function ContractorCabinetPage() {
 
   return (
     <div className="cab-page">
-      {loading ? (
+      {/* Договоры — раньше списка тендеров: раздел его не ждёт и не падает вместе с ним. */}
+      {tab === 'contracts' && !previewAccountError ? (
+        previewAccount === undefined ? (
+          <LoadingState label="Загружаем записи…" />
+        ) : (
+          <Suspense fallback={<div className="cab-state">Загрузка…</div>}>
+            <ContractorContracts key={cpId} cpId={cpId} organization={contractorInfo?.name || ''} />
+          </Suspense>
+        )
+      ) : loading ? (
         <LoadingState label="Загружаем записи…" />
       ) : previewAccountError ? (
         <div className="cab-state cab-state-error">{previewAccountError}</div>

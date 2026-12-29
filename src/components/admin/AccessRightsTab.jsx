@@ -251,10 +251,12 @@ export default function AccessRightsTab({ objects, counterparties, onNeedCounter
     setPreviewBusy(true)
     try {
       const cp = counterparties.find(c => c.id === previewCounterparty)
+      const account = previewAccounts.rows.find(a => a.id === previewAccount)
       await startRolePreview(selected, {
         objectIds: isContractor ? [] : previewObjects,
         counterparty: isContractor && cp ? { id: cp.id, name: cp.name } : null,
         ...(isContractor && previewAccount ? { accountId: previewAccount } : {}),
+        ...(isContractor && account?.selfRegistered ? { selfRegistered: true } : {}),
       })
       navigate(isContractor ? '/contractor' : '/general')
     } catch (err) {
