@@ -10,7 +10,7 @@ import { totalsOf } from '../model/contracts'
 import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { savePdc } from '../model/xlsx'
-import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, footTotals, mainOf, moneyTitle, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, footTotals, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
 import { groupLabel, searchRows, treeRows } from './rows'
 
 const LEVELS = [{ key: 'sections', label: 'Разделы' }, { key: 'works', label: 'Позиции' }, { key: 'materials', label: 'С материалами' }]
@@ -147,7 +147,7 @@ export default function PdcTab({ contract, derived }) {
               id: line.id, label: line.label,
               cells: { total: <span title={totalsHint(total)}>{money(line.value)}</span>, done: line.id === 'main' ? pct(total.done, mainOf(total)) : '' },
             }))}
-            phoneFooter={<div className="bid-card-foot"><span>{foot[0].label}</span><span>{money(foot[0].value)}</span></div>}
+            phoneFooter={phoneTotal(foot[0], currency)}
           />
         )}
       </div>

@@ -1,10 +1,11 @@
 /* Раздел «Договоры» кабинета. Каркас, таблицы, сводка и шаги — общие (tsc-*, vor-*, bid-*, kp-*, ctp-*); здесь — только то, чего
-   в них нет и что нужно нескольким вкладкам (своё у заявок и актов — в Requests.css и Acts.css). Цвета — токены портала. */
+   в них нет и что нужно нескольким вкладкам (своё у заявок и актов — в Requests.css и Acts.css). Цвета — токены портала.
+   Правило, перебивающее общее, — специфичнее его, а не равно ему: в сборке порядок стилей зависит от того, какой экран открыт первым. */
 .ccn-screen, .ccn-registry { --ccn-bar: #0e7490; }
 [data-theme='dark'] :is(.ccn-screen, .ccn-registry) { --ccn-bar: var(--primary-color); }
 
 /* Номер договора длиннее номера тендера: кнопка сметы и адрес ужимаются, чтобы шапка осталась одной строкой. */
-.ccn-screen .tsc-addr { flex-basis: 8rem; }
+.ccn-screen .tsc-title .tsc-addr { flex-basis: 8rem; }
 .ccn-screen a.ctp-how { padding-inline: 0.5rem; font-size: var(--ui-th); }
 .tsc.ui-work a.ctp-how:hover { text-decoration: none; }
 /* Сообщения в шапке (ПДЦ неполная, ДС вне сумм, частичная смета) — плотно под сведениями. */
@@ -21,10 +22,10 @@
 .ccn-meter.is-full .ccn-meter-bar i { background: var(--success-color); }
 
 /* ── Реестр ── */
-.ui-work.ui-work.tp-dense.ccn-registry .ccn-grid { min-width: 62rem; }
+.ui-work.ui-work.tp-dense.ccn-registry .tp-grid.rg-grid.ccn-grid { min-width: 62rem; }
 .ccn-grid .ccn-c-num { width: 10.5rem; }
 .ccn-grid .ccn-c-term { width: 6.75rem; }
-.ccn-grid .ccn-c-price { width: 9.5rem; }
+.ccn-grid .ccn-c-price { width: 8.5rem; }
 .ccn-grid .ccn-c-done { width: 11rem; }
 .ccn-grid .ccn-c-status { width: 8rem; }
 .ccn-grid .ccn-c-open { width: 9.75rem; }
@@ -58,14 +59,14 @@
 .ccn-screen .sh-registry-scroll { border: 1px solid var(--table-divider); border-radius: 8px; }
 .ccn-screen .ccn-list tr > * + * { border-left: 1px solid var(--table-divider); }
 .ccn-screen .ccn-list tbody > tr:last-child > td { border-bottom: 0; }
-.ccn-open { font-weight: var(--ui-medium); }
+.ccn-list .ccn-open { font-weight: var(--ui-medium); }
 .ccn-screen .ccn-list a.rg-open-btn { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 100%; min-height: 1.875rem; padding: 0.25rem 0.5rem; border: 1px solid var(--border-color-dark); border-radius: var(--ui-radius);
   color: var(--ui-link); font-weight: var(--ui-medium); white-space: nowrap; }
 .ccn-screen .ccn-list a.rg-open-btn:hover { border-color: var(--ui-link); background: var(--hover-bg); text-decoration: none; }
 
 /* ── Сводка: действия справа ── */
 .ccn-screen .doc-tree-action > * { flex: 1 1 auto; justify-content: center; }
-.ccn-screen .kp-confirm > .sh-action-button { padding-inline: 0.5rem; }
+.ccn-screen .kp-confirm > .sh-action-button.sh-action-button { padding-inline: 0.5rem; }
 .ccn-part-note { color: var(--text-secondary); font-size: var(--ui-th); }
 
 /* ── Заголовок документа ── */
@@ -86,7 +87,7 @@
 /* ── Таблицы ── */
 /* Уровень разделов у ПДЦ один — заливка третьего уровня книги ВОР: тёмная стена из свёрнутых разделов мешала бы читать суммы. */
 .ccn-table .vor-g-l0 { --kp-s1: var(--kp-s3); }
-.ccn-table.vor-grid tbody tr.vor-item > td { vertical-align: middle; }
+.ccn-table.bid-vor.vor-grid tbody tr.vor-item > td { vertical-align: middle; }
 .ccn-dm { margin-left: 0.125rem; vertical-align: 0.0625rem; }
 .ccn-changed { padding: 0 0.3125rem; border: 1px solid color-mix(in srgb, var(--ui-link) 40%, var(--border-color)); border-radius: 4px; color: var(--ui-link); font-size: 0.6875rem; font-weight: 500; white-space: nowrap; background: var(--bg-secondary); }
 .ccn-over { color: var(--danger-color); }
@@ -100,16 +101,16 @@
 .ccn-card.is-empty .ccn-qty { border-color: var(--danger-color); background: var(--danger-light); }
 
 /* ── Окна ── */
-.kp-dialog .ccn-danger { border-color: var(--danger-color); background: var(--danger-color); color: #fff; }
-.kp-dialog .ccn-danger:hover { color: #fff; filter: brightness(1.05); }
-[data-theme='dark'] .kp-dialog .ccn-danger { color: #1f2937; }
+.sh-dialog.kp-dialog .ccn-danger { border-color: var(--danger-color); background: var(--danger-color); color: #fff; }
+.sh-dialog.kp-dialog .ccn-danger:hover { color: #fff; filter: brightness(1.05); }
+[data-theme='dark'] .sh-dialog.kp-dialog .ccn-danger { color: #1f2937; }
 
 @media (max-width: 768px) {
   .ccn-screen .bid-ws:has(.kp-bar) { padding-bottom: 4rem; }
   .ccn-tools-end { width: 100%; margin-left: 0; }
   .ccn-tools-end .ccn-tool { flex: 1 1 auto; height: 2.5rem; padding: 0 0.5rem; }
   .ccn-dochead-acts { flex: 1 1 100%; margin-left: 0; }
-  .ccn-dochead-acts > .sh-action-button { flex: 1; min-height: 2.5rem; }
+  .ccn-dochead-acts > .sh-action-button.sh-action-button { flex: 1; min-height: 2.5rem; }
   .ccn-dochead-acts > .sh-icon-action { margin-left: auto; }
   .ccn-screen .doc-tree-action .sh-action-button { min-height: 2.5rem; }
   /* Действие шага — в нижней панели; в сводке оно не повторяется. */
@@ -120,7 +121,7 @@
   .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-confirm { flex: 1 1 40%; flex-direction: column; }
   .ccn-screen .bid-ws:not(:has(.kp-bar)) .doc-tree-action .kp-left { position: static; width: auto; height: auto; margin-top: 0.25rem; clip-path: none; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
   .ccn-screen .tsc-title .tsc-crumbs { flex: 0 1 auto; }
-  .ccn-screen .tsc-title h1 { flex: 1 1 100%; }
+  .ccn-screen .tsc-head .tsc-title h1 { flex: 1 1 100%; }
   /* Пять вкладок со сводками в телефон не входят: остаются названия, сводка есть внутри вкладки. */
   .ccn-screen .tsc-tabs.is-many .tsc-tab { flex: 1 0 auto; }
   .ccn-screen .tsc-tabs.is-many .tsc-tab small { display: none; }
@@ -134,7 +135,7 @@
 @media (max-width: 640px) {
   .ccn-screen .sh-registry-scroll { border: 0; }
   .ccn-screen .ccn-list tr > * + * { border-left: 0; }
-  .ui-work.ui-work.tp-dense.cab-registry .ccn-grid { min-width: 0; }
+  .ui-work.ui-work.tp-dense.cab-registry .tp-grid.rg-grid.ccn-grid { min-width: 0; }
   .ui-work.ui-work.tp-dense .ccn-grid td.ccn-num { text-align: left; }
   .ccn-grid .ccn-meter-text { justify-content: flex-start; }
   .ccn-grid .ccn-meter-text > b:not(:only-child) { margin-right: 0; }

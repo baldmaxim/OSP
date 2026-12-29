@@ -66,6 +66,12 @@ export function totalSums(totals) {
   ]
 }
 
+// Строка итога под карточками на телефоне: заголовков с валютой там нет, поэтому символ стоит у суммы. line — строка footTotals;
+// currency пустая (договоры в разных валютах) — без символа.
+export const phoneTotal = (line, currency) => (
+  <div className="bid-card-foot"><span>{line.label}</span><span>{money(line.value)}{line.value != null && currency ? ` ${currencySymbol(currency)}` : ''}</span></div>
+)
+
 // Строки подвала таблицы: итог в режиме цен и вторая сумма с НДС (при ставке 0 её нет).
 // → [{ id: 'main' | 'vat', label, value }], value — копейки или null.
 export function footTotals(totals, label = 'ИТОГО') {

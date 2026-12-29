@@ -522,6 +522,9 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     const card = page.locator('.ccn-card', { hasText: 'Монтаж перегородок' })
     await card.locator('input.ccn-qty').fill('3')
     await has(card, 'По ПДЦ: 30 м2 · остаток 27')
+    // Заголовков с валютой на телефоне нет: символ стоит у суммы в строке итога — в черновике и в предъявленном акте.
+    const total = async () => assert.match(await text(page.locator('.bid-card-foot')), /\d,\d\d ₽$/)
+    await total()
     await has(page.locator('.kp-bar'), 'Шаг 2 из 4')
     assert.equal(await sideways(page), 0)
     await openImport(page, upload('Объёмы.xlsx', workbook([['Наименование', 'Ед. изм.', 'Количество'], ['Штукатурка стен', 'м2', 7]])))
@@ -544,6 +547,7 @@ describe('Раздел «Договоры»: акты КС', { skip: !launch && 
     // В предъявленном акте на краю карточки количество и сумма — отдельными строками.
     const side = page.locator('.vor-phone li[data-vor-row="t-4"] .vor-row-side')
     assert.deepEqual((await side.innerText()).trim().split('\n').map(plain), ['7 м2', '3 500,00'])
+    await total()
     await toList(page)
     await listRows(page).first().waitFor()
     assert.equal(await sideways(page), 0)

@@ -548,6 +548,9 @@ describe('Раздел «Договоры»: материалы и заявки'
     const card = page.locator('.vor-phone li[data-vor-row="a-glue"] .ccn-card')
     await card.locator('.ccn-qty').fill('101')
     await has(card, 'остаток −1')
+    // Заголовков с валютой на телефоне нет: символ стоит у суммы в строке итога — в черновике и в отправленной заявке.
+    const total = async () => assert.match(await text(page.locator('.bid-card-foot')), /\d,\d\d ₽$/)
+    await total()
     assert.match(await card.getAttribute('class'), /is-empty/)
     await page.locator('input[type=file]').setInputFiles({ name: 'Очень длинное имя файла счёта поставщика от пятого февраля.pdf', mimeType: 'application/pdf', buffer: Buffer.from('x') })
     assert.ok(await sideways(page) <= 0, `черновик: вбок ${await sideways(page)} px`)
@@ -566,6 +569,7 @@ describe('Раздел «Договоры»: материалы и заявки'
     await page.getByRole('dialog').getByRole('button', { name: 'Отправить', exact: true }).click()
     await page.locator('[data-block="request"]').waitFor()
     assert.deepEqual(await sideLines(page.locator('.vor-phone li[data-vor-row="a-glue"]')), ['5 кг', '500,00'])
+    await total()
     assert.ok(await sideways(page) <= 0, `отправленная: вбок ${await sideways(page)} px`)
     assert.deepEqual(await clipped(page), [])
     await toList(page)

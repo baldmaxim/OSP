@@ -6,7 +6,7 @@ import VorTable, { VOR_PHONE_QUERY } from '../../../components/vor-table/VorTabl
 import { useMediaQuery } from '../../../hooks/useMediaQuery'
 import { money, parseQty, qty } from '../model/format'
 import { fromQtyUnits, toQtyUnits } from '../model/money'
-import { DmMark, footTotals, mainOf, moneyTitle, totalsHint } from './parts'
+import { DmMark, footTotals, mainOf, moneyTitle, phoneTotal, totalsHint } from './parts'
 import { groupLabel } from './rows'
 
 const KINDS = {
@@ -142,6 +142,6 @@ export default function QtyTable({ derived, doc, kind, rows, onToggle, onChange 
     <VorTable apiRef={table} className="bid-vor bid-kp-table ccn-table" label={spec.label} columns={columns} rows={rows} cell={cell} cellClass={cellClass}
       group={groupLabel} groupAside={() => null} groupCells={groupCells} onToggle={onToggle} phoneRow={phoneRow}
       footerRows={foot.map((line) => ({ id: line.id, label: line.label, cells: { total: <span title={totalsHint(total)}>{money(line.value)}</span> } }))}
-      phoneFooter={<div className="bid-card-foot"><span>{foot[0].label}</span><span>{money(foot[0].value)}</span></div>} />
+      phoneFooter={phoneTotal(foot[0], currency)} />
   )
 }

@@ -16,8 +16,8 @@
 .ccn-ks3 tbody tr:last-child > * { font-weight: var(--ui-semibold); }
 
 /* ── Загрузка КС-2 ── */
-.sh-dialog.ccn-import { width: 44rem; max-width: calc(100vw - 2rem); }
-.sh-dialog.sh-dialog--wide.ccn-import { width: 62rem; }
+.sh-dialog.kp-dialog.ccn-import { width: 44rem; max-width: calc(100vw - 2rem); }
+.sh-dialog.sh-dialog--wide.kp-dialog.ccn-import { width: 62rem; }
 .ccn-error { padding: 0.5rem 0.75rem; border: 1px solid var(--danger-muted); border-radius: 6px; background: var(--danger-light); color: var(--danger-color); }
 .ccn-drop { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; padding: 1.5rem 1rem; border: 1px dashed var(--border-color-dark); border-radius: 8px; text-align: center; color: var(--text-secondary); }
 .ccn-drop > span { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }

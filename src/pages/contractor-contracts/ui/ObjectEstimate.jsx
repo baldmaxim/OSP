@@ -17,7 +17,7 @@ import { money, pct, qty } from '../model/format'
 import { fromQtyUnits } from '../model/money'
 import { saveEstimate } from '../model/xlsx'
 import { contractLink, registryLink, useGo } from './links'
-import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, contractNo, footTotals, gapText, mainOf, moneyTitle, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
+import { ChangeMark, DmMark, FilterChip, Meter, SummaryBand, Tools, contractNo, footTotals, gapText, mainOf, moneyTitle, phoneTotal, totalSums, totalsHint, useExport, useFolds, vatMode, vatWords } from './parts'
 import { groupLabel, pushSection, searchRows, treeRows } from './rows'
 
 const numbers = (items) => items.map((x) => contractNo(x.contract.number)).join(', ')
@@ -245,7 +245,7 @@ function Estimate({ view, items, ready, incomplete, object, organization }) {
               ? { ...cells(shownTotals), total: <span title={totalsHint(shownTotals)}>{money(line.value)}</span> }
               : { materials: '', works: '', total: <span title={totalsHint(shownTotals)}>{money(line.value)}</span>, done: '' },
           }))}
-          phoneFooter={foot.length > 0 && <div className="bid-card-foot"><span>{foot[0].label}</span><span>{money(foot[0].value)}</span></div>} />
+          phoneFooter={foot.length > 0 && phoneTotal(foot[0], shownTotals.currency)} />
       ) : <div className="vor-void">Нет позиций по запросу</div>}
     </div>
   )

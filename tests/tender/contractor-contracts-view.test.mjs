@@ -484,6 +484,8 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
       assert.ok(await sideways(page) <= 0, `${place || 'реестр'}: вбок ${await sideways(page)} px`)
       assert.deepEqual(await clipped(page, place ? '.ccn-screen *' : '.ccn-registry *'), [], place || 'реестр')
       assert.equal(await page.locator('.vor-grid').count(), 0, place)
+      // Заголовков с валютой на телефоне нет: символ стоит у суммы в строке итога.
+      if (ready === '.vor-phone') assert.match(plain(await page.locator('.bid-card-foot').innerText()), /\d,\d\d ₽$/, place)
       if (!place) assert.equal(await page.locator('.ccn-grid thead').isVisible(), false, 'заголовки таблицы на телефоне')
       await done()
     }
