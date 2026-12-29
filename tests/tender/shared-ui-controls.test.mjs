@@ -44,8 +44,9 @@ describe('Меню действий, переключатель и вкладк�
     await stand?.server.close()
   })
 
-  async function open({ theme = 'light', viewport = DESKTOP, touch = false } = {}) {
+  async function open({ theme = 'light', viewport = DESKTOP, touch = false, init = null } = {}) {
     const context = await browser.newContext({ locale: 'ru-RU', viewport, hasTouch: touch })
+    if (init) await context.addInitScript(init)
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
@@ -79,6 +80,40 @@ describe('Меню действий, переключатель и вкладк�
         return el === document.body ? 'body' : el.textContent
       }),
     }
+  }
+
+  // Записывает каждый вызов focus() из кода: [роль, имя кнопки меню или тег; был ли preventScroll].
+  const spyFocus = (page) => page.evaluate(() => {
+    window.__focusCalls = []
+    const original = HTMLElement.prototype.focus
+    HTMLElement.prototype.focus = function focus(options) {
+      window.__focusCalls.push([this.getAttribute('role') || this.dataset.menuOpen || this.tagName, options?.preventScroll === true])
+      return original.call(this, options)
+    }
+  })
+  const focusCalls = (page) => page.evaluate(() => window.__focusCalls.splice(0))
+
+  // Счёт подписок на window и document (до загрузки страницы): живые — по функции и фазе, и журнал самих вызовов.
+  const countListeners = () => {
+    const live = new Map()
+    window.__listenerCalls = []
+    for (const [owner, target] of [['window', window], ['document', document]]) {
+      for (const method of ['addEventListener', 'removeEventListener']) {
+        const original = target[method].bind(target)
+        target[method] = (type, fn, options) => {
+          if (['keydown', 'mousedown', 'scroll', 'resize', 'focusin'].includes(type)) {
+            const capture = typeof options === 'boolean' ? options : !!options?.capture
+            const key = `${owner}:${type}${capture ? ':capture' : ''}`
+            if (!live.has(key)) live.set(key, new Set())
+            if (method === 'addEventListener') live.get(key).add(fn)
+            else live.get(key).delete(fn)
+            window.__listenerCalls.push(`${method === 'addEventListener' ? '+' : '-'}${key}`)
+          }
+          return original(type, fn, options)
+        }
+      }
+    }
+    window.__listeners = () => Object.fromEntries([...live].map(([key, set]) => [key, set.size]))
   }
 
   const css = (locator, names, pseudo = null) => locator.evaluate((el, [list, p]) => {
@@ -119,20 +154,31 @@ describe('Меню действий, переключатель и вкладк�
       } finally { await close() }
     })
 
-    it('клавиатура: фокус на первом доступном без прокрутки страницы, стрелки по кругу мимо недоступных, Home и End', async () => {
+    it('клавиатура: фокус на первом доступном (с preventScroll), стрелки по кругу мимо недоступных, Home и End вместо прокрутки страницы', async () => {
       const { page, errors, menu, openMenu, focused, close } = await open()
       try {
         await page.locator('[data-menu-open="middle"]').scrollIntoViewIfNeeded()
         const before = await page.evaluate(() => window.scrollY)
+        // Слушатель старше меню видит те же события и потом показывает, отменено ли действие клавиши по умолчанию.
+        await page.evaluate(() => {
+          window.__keys = []
+          window.addEventListener('keydown', (event) => window.__keys.push(event), true)
+        })
+        await spyFocus(page)
         await openMenu('middle')
         assert.equal(await focused(), 'Открыть запись')
+        const opened = await focusCalls(page)
+        assert.ok(opened.length > 0)
+        assert.deepEqual(opened, opened.map(() => ['menuitem', true]))
         const walk = []
         for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'Home', 'End']) {
           await page.keyboard.press(key)
           walk.push(await focused())
         }
         assert.deepEqual(walk, ['Новые', 'Готово', 'Изменить', 'Удалить', 'Открыть запись', 'Удалить', 'Открыть запись', 'Удалить'])
-        assert.equal(await page.evaluate(() => window.scrollY), before, 'клавиши меню страницу не крутят')
+        assert.deepEqual(await page.evaluate(() => window.__keys.map((event) => `${event.key}:${event.defaultPrevented}`)),
+          ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'Home', 'End'].map((key) => `${key}:true`))
+        assert.equal(await page.evaluate(() => window.scrollY), before)
         assert.equal(await menu.count(), 1)
         assert.deepEqual(errors, [])
       } finally { await close() }
@@ -141,8 +187,12 @@ describe('Меню действий, переключатель и вкладк�
     it('все пункты недоступны — фокус на самом меню; Escape, Tab и Shift+Tab закрывают и возвращают фокус на кнопку', async () => {
       const { page, errors, menu, openMenu, gone, focused, close } = await open()
       try {
+        await spyFocus(page)
         await openMenu('off')
         assert.equal(await focused(), 'menu')
+        const opened = await focusCalls(page)
+        assert.ok(opened.length > 0)
+        assert.deepEqual(opened, opened.map(() => ['menu', true]))
         await page.keyboard.press('ArrowDown')
         await page.keyboard.press('End')
         assert.equal(await focused(), 'menu')
@@ -150,6 +200,7 @@ describe('Меню действий, переключатель и вкладк�
         await page.keyboard.press('Escape')
         await gone()
         assert.equal(await focused(), 'trigger:off')
+        assert.deepEqual(await focusCalls(page), [['off', true]], 'возврат на кнопку — без прокрутки к ней')
         for (const key of ['Escape', 'Tab', 'Shift+Tab']) {
           await openMenu('middle')
           await page.keyboard.press(key)
@@ -222,7 +273,7 @@ describe('Меню действий, переключатель и вкладк�
       } finally { await close() }
     })
 
-    it('перерисовки хозяина с новым onClose: фокус на месте, слушатели не теряются и не двоятся', async () => {
+    it('перерисовки хозяина с новым onClose: фокус на месте, шаг один, onClose — новый и один раз', async () => {
       const { page, errors, menu, openMenu, gone, focused, press, log, clearLog, close } = await open()
       try {
         await openMenu('middle')
@@ -243,6 +294,210 @@ describe('Меню действий, переключатель и вкладк�
         await page.keyboard.press('Escape')
         await gone()
         assert.deepEqual(await log(), ['close'])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('подписки: при перерисовках не переставляются, после закрытия любым способом не остаются', async () => {
+      const { page, errors, menu, trigger, openMenu, gone, press, close } = await open({ init: countListeners })
+      try {
+        await page.locator('[data-menu-open="middle"]').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+        const live = () => page.evaluate(() => window.__listeners())
+        const calls = () => page.evaluate(() => window.__listenerCalls.splice(0))
+        const base = await live()
+        const extra = async () => {
+          const now = await live()
+          return Object.fromEntries(Object.keys(now).map((key) => [key, now[key] - (base[key] || 0)]).filter(([, count]) => count))
+        }
+        const own = { 'document:mousedown': 1, 'document:focusin': 1, 'window:keydown:capture': 1, 'window:scroll:capture': 1, 'window:resize': 1 }
+        const ways = {
+          Escape: () => page.keyboard.press('Escape'),
+          Tab: () => page.keyboard.press('Tab'),
+          'щелчок мимо': () => page.mouse.click(1300, 5),
+          выбор: () => menu.getByRole('menuitem', { name: 'Новые' }).click(),
+          кнопка: () => trigger('middle').click(),
+          'изменение размера': () => page.setViewportSize({ width: 1300, height: 800 }),
+          прокрутка: async () => { await page.waitForTimeout(300); await page.evaluate(() => window.scrollBy(0, 30)) },
+        }
+        for (const [way, leave] of Object.entries(ways)) {
+          await openMenu('middle')
+          assert.deepEqual(await extra(), own, `${way}: открыто`)
+          await calls()
+          for (let i = 0; i < 3; i++) await press('[data-menu-tick]')
+          await frames(page)
+          assert.deepEqual(await calls(), [], `${way}: перерисовки`)
+          await leave()
+          await gone()
+          assert.deepEqual(await extra(), {}, `${way}: закрыто`)
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('окно, открывшееся поверх меню: меню закрывается, фокус не забирает, клавиши достаются окну', async () => {
+      const { page, errors, menu, openMenu, gone, focused, press, log, clearLog, close } = await open()
+      try {
+        await openMenu('middle')
+        await clearLog()
+        await press('[data-menu-alert]')
+        await gone()
+        assert.deepEqual(await log(), ['close'])
+        const field = page.getByRole('textbox', { name: 'Поле окна' })
+        const caret = () => field.evaluate((el) => el.selectionStart)
+        assert.equal(await field.evaluate((el) => el === document.activeElement), true)
+        assert.equal(await caret(), 10)
+        await page.keyboard.press('Home')
+        assert.equal(await caret(), 0)
+        await page.keyboard.press('Tab')
+        assert.equal(await focused(), 'Понятно')
+        await page.keyboard.press('Escape')
+        assert.deepEqual(await log(), ['close', 'escape:alert'])
+        assert.equal(await menu.count(), 0)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('фокус уже в чужом месте, а меню ещё открыто: клавиши идут дальше нетронутыми', async () => {
+      const { page, errors, menu, openMenu, focused, press, log, clearLog, close } = await open()
+      try {
+        // focusin до меню не доходит — остаётся только проверка в самом обработчике клавиш.
+        await page.evaluate(() => window.addEventListener('focusin', (event) => event.stopPropagation(), true))
+        await openMenu('middle')
+        await clearLog()
+        await press('[data-menu-alert]')
+        const field = page.getByRole('textbox', { name: 'Поле окна' })
+        await field.waitFor()
+        assert.equal(await menu.count(), 1)
+        const caret = () => field.evaluate((el) => el.selectionStart)
+        await page.keyboard.press('Home')
+        assert.equal(await caret(), 0)
+        await page.keyboard.press('End')
+        assert.equal(await caret(), 10)
+        await page.keyboard.press('Tab')
+        assert.equal(await focused(), 'Понятно')
+        for (const key of ['ArrowDown', 'ArrowUp']) await page.keyboard.press(key)
+        assert.equal(await focused(), 'Понятно')
+        await page.keyboard.press('Escape')
+        assert.deepEqual(await log(), ['escape:alert'])
+        assert.equal(await menu.count(), 1)
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('фокус на кнопке меню или на странице — клавиши всё ещё у меню', async () => {
+      const { page, errors, menu, trigger, openMenu, gone, focused, close } = await open()
+      try {
+        await openMenu('middle')
+        await trigger('middle').evaluate((el) => el.focus())
+        await frames(page)
+        assert.equal(await menu.count(), 1, 'фокус на кнопке меню не закрывает')
+        await page.keyboard.press('ArrowDown')
+        assert.equal(await focused(), 'Открыть запись')
+        await page.evaluate(() => document.activeElement.blur())
+        assert.equal(await focused(), 'body')
+        await page.keyboard.press('ArrowDown')
+        assert.equal(await focused(), 'Открыть запись')
+        await page.evaluate(() => document.activeElement.blur())
+        await page.keyboard.press('Escape')
+        await gone()
+        assert.equal(await focused(), 'trigger:middle')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('щелчок мимо фокус не переставляет: ни на кнопку меню, ни со щёлкнутого поля', async () => {
+      const { page, errors, openMenu, gone, focused, log, clearLog, close } = await open()
+      try {
+        await spyFocus(page)
+        await openMenu('middle')
+        await focusCalls(page)
+        await clearLog()
+        await page.mouse.click(1300, 5)
+        await gone()
+        assert.equal(await focused(), 'body')
+        assert.deepEqual(await focusCalls(page), [])
+        await openMenu('middle')
+        await focusCalls(page)
+        await clearLog()
+        const field = page.getByRole('textbox', { name: 'Поле рядом с меню' })
+        await field.click()
+        await gone()
+        assert.equal(await field.evaluate((el) => el === document.activeElement), true)
+        assert.deepEqual(await focusCalls(page), [])
+        assert.deepEqual(await log(), ['close'])
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('действие само переводит фокус — onClose зовётся один раз, фокус остаётся у действия', async () => {
+      const { page, errors, menu, openMenu, gone, log, clearLog, close } = await open()
+      try {
+        for (const [item, key, name] of [['В готовое поле', 'field', 'Поле рядом с меню'], ['С новым полем', 'fresh', 'Новое поле']]) {
+          await openMenu('focus')
+          await clearLog()
+          await menu.getByRole('menuitem', { name: item }).click()
+          await gone()
+          await frames(page)
+          assert.deepEqual(await log(), ['close', `select:${key}`], item)
+          assert.equal(await page.getByRole('textbox', { name }).evaluate((el) => el === document.activeElement), true, item)
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('прокрутка и изменение размера закрывают: фокус из меню — на кнопку без прокрутки к ней, чужой фокус не трогается', async () => {
+      const { page, errors, trigger, openMenu, gone, focused, close } = await open()
+      try {
+        const center = () => trigger('middle').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+        const scrollAway = async () => {
+          await page.waitForTimeout(300)
+          return page.evaluate(() => { window.scrollBy(0, 600); return window.scrollY })
+        }
+        await center()
+        await openMenu('middle')
+        const away = await scrollAway()
+        await gone()
+        await frames(page)
+        assert.equal(await focused(), 'trigger:middle')
+        assert.equal(await page.evaluate(() => window.scrollY), away, 'страница не прыгнула обратно к кнопке')
+        assert.ok((await rect(trigger('middle'))).bottom < 0, 'кнопка за краем окна')
+
+        await center()
+        await openMenu('middle')
+        await page.setViewportSize({ width: 1300, height: 800 })
+        await gone()
+        assert.equal(await focused(), 'trigger:middle')
+
+        for (const [way, leave] of [['прокрутка', scrollAway], ['размер', () => page.setViewportSize({ width: 1366, height: 800 })]]) {
+          await center()
+          await openMenu('middle')
+          await page.evaluate(() => document.activeElement.blur())
+          await leave()
+          await gone()
+          assert.equal(await focused(), 'body', way)
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
+    it('длинное меню: колесо у его края не прокручивает страницу и не закрывает меню', async () => {
+      const { page, errors, menu, trigger, openMenu, close } = await open({ viewport: { width: 1366, height: 400 } })
+      try {
+        await trigger('long').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+        await openMenu('long')
+        assert.deepEqual(await css(menu, ['overscrollBehaviorY', 'maxHeight']), { overscrollBehaviorY: 'contain', maxHeight: '384px' })
+        await page.waitForTimeout(300)
+        const before = await page.evaluate(() => window.scrollY)
+        const box = await rect(menu)
+        await page.mouse.move(box.left + box.width / 2, box.top + box.height / 2)
+        for (const [edge, delta] of [['низ', 400], ['верх', -400]]) {
+          await menu.evaluate((el, down) => { el.scrollTop = down ? el.scrollHeight : 0 }, delta > 0)
+          await frames(page)
+          await page.mouse.wheel(0, delta)
+          await page.waitForTimeout(400)
+          assert.equal(await page.evaluate(() => window.scrollY), before, edge)
+          assert.equal(await menu.count(), 1, edge)
+        }
         assert.deepEqual(errors, [])
       } finally { await close() }
     })

@@ -37,6 +37,8 @@ export default function ActionMenu({ anchor, label, groups, onClose, width = 'md
   // onClose может быть новой функцией на каждой отрисовке — слушатели из-за этого не переставляются.
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  // Идёт onSelect: фокус, который переставит само действие, — не повод звать onClose ещё раз.
+  const choosing = useRef(false)
 
   // Место — после каждой отрисовки: высота меняется вместе с пунктами. Убранную кнопку мерить нечем.
   useLayoutEffect(() => { if (anchor.isConnected) place(ref.current, anchor) })
@@ -51,11 +53,25 @@ export default function ActionMenu({ anchor, label, groups, onClose, width = 'md
     const menu = ref.current
     const openedAt = performance.now()
     const close = () => closeRef.current()
-    const onDown = (event) => { if (!menu.contains(event.target) && !anchor.contains(event.target)) close() }
-    const onScroll = (event) => { if (performance.now() - openedAt > CLICK_SCROLL_MS && !menu.contains(event.target)) close() }
+    const outside = (node) => !menu.contains(node) && !anchor.contains(node)
+    // Прокрутка и изменение размера убирают меню вместе с фокусом в нём — он возвращается на кнопку.
+    const closeAndReturn = () => {
+      const held = menu.contains(document.activeElement)
+      close()
+      if (held) anchor.focus({ preventScroll: true })
+    }
+    const onDown = (event) => { if (outside(event.target)) close() }
+    // Фокус ушёл в другое место (например, поверх открылось окно): меню закрывается, а фокус не забирает.
+    const onFocus = (event) => { if (!choosing.current && menu.isConnected && outside(event.target)) close() }
+    const onScroll = (event) => {
+      if (performance.now() - openedAt > CLICK_SCROLL_MS && !menu.contains(event.target)) closeAndReturn()
+    }
     const onKey = (event) => {
       const { key } = event
       if (!KEYS.includes(key) || (key !== 'Escape' && (event.altKey || event.ctrlKey || event.metaKey))) return
+      // Фокус не в меню, не на его кнопке и не на странице — клавиша чужая.
+      const active = document.activeElement
+      if (active && active !== document.body && outside(active)) return
       // Клавиша меню дальше не идёт: окно под ним её не видит, в какой бы фазе ни слушало.
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -73,21 +89,24 @@ export default function ActionMenu({ anchor, label, groups, onClose, width = 'md
     }
     // mousedown — на всплытии: обработчики окна под меню успевают увидеть его ещё открытым.
     document.addEventListener('mousedown', onDown)
+    document.addEventListener('focusin', onFocus)
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', close)
+    window.addEventListener('resize', closeAndReturn)
     return () => {
       document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('focusin', onFocus)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', close)
+      window.removeEventListener('resize', closeAndReturn)
     }
   }, [anchor])
 
   const choose = (item) => {
     closeRef.current()
     anchor.focus({ preventScroll: true })
-    item.onSelect()
+    choosing.current = true
+    try { item.onSelect() } finally { choosing.current = false }
   }
 
   const shown = groups.filter(Boolean)

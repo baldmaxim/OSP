@@ -2,7 +2,7 @@
 // Всё внутри StrictMode. Что произошло, пишется в window.__controlsLog. Кнопки data-menu-tick и data-menu-drop тест нажимает
 // программно: щелчок мышью мимо меню его бы закрыл. Класс рабочего слоя экранов (ui-work) блокам переключателя и вкладок добавляет
 // сам тест: в разметке стенда его нет — это проверяет shared-ui.test.mjs.
-import { StrictMode, useEffect, useState } from 'react'
+import { StrictMode, useEffect, useRef, useState } from 'react'
 import { IconPencil, IconRestore, IconTrash } from '../../../src/components/icons/ActionIcons'
 import { ActionMenu } from '../../../src/shared/ui/action-menu'
 import { Dialog } from '../../../src/shared/ui/dialog'
@@ -17,7 +17,7 @@ const focused = () => document.activeElement?.dataset.menuOpen ?? document.activ
 const WIDE = { width: 'calc(100vw - 3rem)', maxWidth: '60rem', minWidth: 0, contain: 'inline-size' }
 const ROW = { display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }
 
-function menuSets({ tick, dropTrigger }) {
+function menuSets({ tick, dropTrigger, addField }) {
   const item = (key, label, extra) => ({ key, label, onSelect: () => log(`select:${key}:focus=${focused()}`), ...extra })
   return {
     card: {
@@ -60,6 +60,17 @@ function menuSets({ tick, dropTrigger }) {
       label: 'Всё недоступно',
       groups: [{ key: 'off', note: 'Нет прав', items: [item('a', 'Первое', { disabled: true }), item('b', 'Второе', { disabled: true })] }],
     },
+    focus: {
+      label: 'Переводит фокус',
+      groups: [{
+        key: 'focus',
+        items: [
+          // Фокус уходит прямо из onSelect или сразу после отрисовки (autoFocus нового поля).
+          { key: 'field', label: 'В готовое поле', onSelect: () => { log('select:field'); document.querySelector('[data-outside-field]').focus() } },
+          { key: 'fresh', label: 'С новым полем', onSelect: () => { log('select:fresh'); addField() } },
+        ],
+      }],
+    },
     drop: {
       label: 'Убирает кнопку',
       groups: [{ key: 'drop', items: [{ key: 'drop', label: 'Убрать кнопку', onSelect: () => { dropTrigger('drop'); log(`select:drop:focus=${focused()}`) } }] }],
@@ -84,6 +95,27 @@ function PlainWindow({ children }) {
   )
 }
 
+// Окно, открывшееся поверх меню само (как оповещение или вход после истёкшей сессии): фокус — в его поле, Escape — ему.
+function AlertWindow({ onClose }) {
+  const input = useRef(null)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    input.current.focus()
+    input.current.setSelectionRange(input.current.value.length, input.current.value.length)
+    const onKey = (event) => { if (event.key === 'Escape') { log('escape:alert'); closeRef.current() } }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Окно поверх меню"
+      style={{ position: 'fixed', inset: 0, zIndex: 3000, display: 'grid', placeContent: 'center', gap: '0.5rem', background: 'rgba(15, 23, 42, 0.5)' }}>
+      <input ref={input} type="text" aria-label="Поле окна" defaultValue="Текст поля" />
+      <button type="button" onClick={onClose}>Понятно</button>
+    </div>
+  )
+}
+
 function MenuDemo() {
   const [open, setOpen] = useState(null) // { id, set, anchor }
   const [tick, setTick] = useState(0)
@@ -91,8 +123,10 @@ function MenuDemo() {
   const [dialog, setDialog] = useState(false)
   const [plain, setPlain] = useState(false)
   const [fixed, setFixed] = useState(false)
+  const [alert, setAlert] = useState(false)
+  const [field, setField] = useState(false)
   const dropTrigger = (id) => setDropped((list) => [...list, id])
-  const sets = menuSets({ tick, dropTrigger })
+  const sets = menuSets({ tick, dropTrigger, addField: () => setField(true) })
 
   const trigger = (id, set, style) => !dropped.includes(id) && (
     <button
@@ -121,6 +155,10 @@ function MenuDemo() {
         {trigger('long', 'long')}
         {trigger('off', 'off')}
         {trigger('drop', 'drop')}
+        {trigger('focus', 'focus')}
+        <input type="text" data-outside-field aria-label="Поле рядом с меню" style={{ width: '8rem' }} />
+        {field && <input type="text" data-fresh-field aria-label="Новое поле" autoFocus onBlur={() => setField(false)} style={{ width: '8rem' }} />}
+        <button type="button" data-menu-alert onClick={() => setAlert(true)}>Окно поверх меню</button>
         <button type="button" data-menu-tick onClick={() => setTick((n) => n + 1)}>Перерисовать</button>
         <button type="button" data-menu-drop onClick={() => open && dropTrigger(open.id)}>Убрать кнопку меню</button>
         <button type="button" data-menu-reset onClick={() => { setDropped([]); setTick(0) }}>Вернуть кнопки</button>
@@ -138,6 +176,7 @@ function MenuDemo() {
           {trigger('fixed-corner', 'move', { position: 'fixed', right: 0, bottom: 0, zIndex: 10 })}
         </>
       )}
+      {alert && <AlertWindow onClose={() => setAlert(false)} />}
       {plain && <PlainWindow>{trigger('in-plain', 'card')}</PlainWindow>}
       {dialog && (
         <Dialog title="Окно под меню" onClose={() => setDialog(false)}>
