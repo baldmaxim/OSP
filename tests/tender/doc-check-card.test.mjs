@@ -122,8 +122,11 @@ describe('Окно заявки: правила без браузера', () => 
         ['.dc-general-talk', '.dc-chip--mail', '.dc-files', '.dc-assign']],
       ['components/discussion/discussion.css', ['components/discussion/Discussion.jsx'], './discussion.css',
         ['.dc-talk-list', '.dc-talk-msg', '.dc-inline-add']],
-      ['components/requests/requestWindow.css', ['components/doccheck/DocCheckDetailModal.jsx', 'components/doccheck/DocCheckFormModal.jsx'],
+      ['components/requests/requestWindow.css',
+        ['components/doccheck/DocCheckDetailModal.jsx', 'components/doccheck/DocCheckFormModal.jsx', 'components/discussion/Discussion.jsx'],
         '../requests/requestWindow.css', ['.doc-check-page .modal-overlay', '.doc-check-page .modal-close', '.dc-icon-btn']],
+      ['components/requests/requestWindow.css', ['pages/dc-requests-board/ui/DcRequestWindow.jsx'],
+        '../../../components/requests/requestWindow.css', ['.dc-file-icon', '.dc-file-btn', '.dc-muted', '.dc-retry']],
       ['components/doccheck/DocCheckFormModal.css', ['components/doccheck/DocCheckFormModal.jsx'], './DocCheckFormModal.css',
         ['.dc-form-row', '.dc-drop', '.dc-type-opt']],
     ]

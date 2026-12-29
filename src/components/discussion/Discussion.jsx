@@ -10,6 +10,7 @@ import { MAX_CHAT_FILES, MAX_COMMENT_LENGTH, isGenericPasteName, isUnreadMessage
 import { formatBytes } from '../../utils/docCheckHelpers'
 import { previewKind } from '../../utils/filePreview'
 import { formatDateTimeRu } from '../../utils/taskHelpers'
+import '../requests/requestWindow.css'
 import './discussion.css'
 
 // Общий компонент досок «Заявки на проверку ДП/ДС» (doccheck/DocCheckDiscussion.jsx) и «Заявки на ДС» (pages/dc-requests-board). Раздел

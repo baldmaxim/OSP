@@ -147,7 +147,7 @@
 .fdrop-option.is-current .dc-cp-option-meta { color: inherit; opacity: 0.75; }
 
 @media (max-width: 768px) {
-  /* Два класса формы: в сборке этот файл идёт раньше requestWindow.css, где у окна своё скругление. */
+  /* Два класса формы: у окна в requestWindow.css своё скругление, а порядок этих двух файлов в сборке зависит от страницы. */
   .doc-check-page .modal.dc-form-modal { border-radius: 0; }
   .doc-check-page .dc-form { padding: 1.5rem; }
 }
