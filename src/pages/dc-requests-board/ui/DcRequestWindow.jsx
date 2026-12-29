@@ -39,8 +39,9 @@ function keepTab(e, node) {
 // окна: закрытое, оно возвращает фокус на карточку.
 // talk — обсуждение на «Общей» справа: { currentUserId, readMark, refreshKey, onCounts, onSeen, onOpenFile, onFilesSent }; null — его
 // нет в базе, и окно прежней ширины. left({ chatFiles, talkReady }) получает файлы, отправленные в обсуждении, и прочитано ли оно.
-// Обсуждение на других вкладках спрятано, но не снято: набранное и выбранные файлы остаются. Пока в нём есть неотправленное (текст, выбранные файлы, идёт отправка), щелчок мимо и
-// Escape окно не закрывают, «×» переспрашивает.
+// Обсуждение на других вкладках спрятано, но не снято: набранное и выбранные файлы остаются. Пока в нём есть неотправленное (текст,
+// выбранные файлы, идёт отправка), «×» переспрашивает; щелчок мимо и Escape на «Общей» окно не закрывают (набранное на виду), на других
+// вкладках спрашивают так же, как «×».
 export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onClose, left, right, oks = null, history, initialTab = 'general', talk = null }) {
   const ref = useRef(null)
   const titleId = useId()
@@ -56,21 +57,29 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
     readMark: talk?.readMark ?? null, onCounts: talk?.onCounts, onSeen: talk?.onSeen,
   })
   const chatFiles = useMemo(() => postedChatFiles(comments), [comments])
-  // Сообщения, пришедшие, пока «Общая» была спрятана: переписка не прокручивается без показа — при возвращении показываем её конец.
-  const awayCount = useRef(null)
+  // Сообщения, пришедшие, пока «Общая» была спрятана: переписка не прокручивается без показа. При возвращении показываем её конец,
+  // а когда первое из пришедших там не видно — его у верха списка, как Discussion черту новых. Ушли до загрузки — целью черта новых.
+  const awayCount = useRef(null) // сколько сообщений было при уходе с «Общей»
   useLayoutEffect(() => {
-    if (!onGeneral || awayCount.current === null) return
-    const list = ref.current?.querySelector('.dc-talk-list')
-    if (list && comments.length !== awayCount.current) list.scrollTop = list.scrollHeight
+    const was = awayCount.current
+    if (!onGeneral || was === null) return
     awayCount.current = null
+    const list = ref.current?.querySelector('.dc-talk-list')
+    if (!list || comments.length === was) return
+    list.scrollTop = list.scrollHeight
+    const target = was ? list.querySelectorAll('.dc-talk-msg')[was] : list.querySelector('.dc-talk-new-mark')
+    if (!target) return
+    const above = target.getBoundingClientRect().top - list.getBoundingClientRect().top
+    if (above < 0) list.scrollTop += above - 8
   }, [onGeneral, comments.length])
   const hasDraft = useRef(false)
   const onDraftChange = useCallback((value) => { hasDraft.current = value }, [])
-  const closeQuietly = () => { if (!hasDraft.current) onClose() }
-  const closeByButton = () => {
+  const closeAsking = () => {
     if (hasDraft.current && !window.confirm('Сообщение в обсуждении не отправлено. Закрыть окно без него?')) return
     onClose()
   }
+  // Щелчок мимо и Escape. На «Общей» неотправленное на виду — окно молча остаётся; на других вкладках его не видно — спрашиваем.
+  const closeQuietly = () => { if (!hasDraft.current || !onGeneral) closeAsking() }
   const latest = useRef(null)
   latest.current = { layer, onClose: closeQuietly }
   // Где был фокус в этом окне — туда он вернётся, когда закроется окно поверх.
@@ -149,7 +158,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
             <div className="dc-detail-heading"><h3 id={titleId}>{title}</h3><p className="dc-detail-sub">{sub}</p></div>
             <div className="dcb-win-actions">
               {onEdit && <button type="button" className="dc-mode-toggle" onClick={onEdit}><IconPencil size={14} /><span>Изменить</span></button>}
-              <button type="button" className="modal-close" aria-label="Закрыть" onClick={closeByButton}>×</button>
+              <button type="button" className="modal-close" aria-label="Закрыть" onClick={closeAsking}>×</button>
             </div>
           </div>
           <div className="dc-detail-tabs" role="tablist" aria-label="Разделы заявки" onKeyDown={onTabKey}>
@@ -175,8 +184,9 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
               </aside>
             )}
           </div>
-          {tab === 'oks' && <div {...panel('oks')} className="dc-detail-body">{oks}</div>}
-          {tab === 'history' && <div {...panel('history')} className="dc-detail-body">{history}</div>}
+          {/* На этих вкладках может не быть ни одного элемента под Tab — фокус берёт сама вкладка: тогда её листают клавишами. */}
+          {tab === 'oks' && <div {...panel('oks')} className="dc-detail-body" tabIndex={0}>{oks}</div>}
+          {tab === 'history' && <div {...panel('history')} className="dc-detail-body" tabIndex={0}>{history}</div>}
         </div>
       </div>
     </div>

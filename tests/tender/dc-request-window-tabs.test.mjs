@@ -112,7 +112,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     })
   })
 
-  it('набранное и выбранный файл переживают переход между вкладками; закрытие предупреждает на любой', async () => {
+  it('набранное и выбранный файл переживают переход между вкладками; где его не видно, любое закрытие переспрашивает', async () => {
     await run(TALK, {}, async (view) => {
       const { page, dialogs } = view
       const modal = await open(page, 'd3')
@@ -120,17 +120,33 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await field(modal).fill('Не дописано')
       await modal.getByLabel('Файлы к сообщению', { exact: true }).setInputFiles([PDF('Черновик.pdf')])
       view.answer = false
+      const ways = [['щелчок мимо', () => page.mouse.click(5, 5)], ['Escape', () => page.keyboard.press('Escape')], ['«×»', () => modal.locator('.modal-close').click()]]
+      // Сколько раз спросили после каждого способа закрыть; окно после «нет» остаётся.
+      const asks = async (name) => {
+        const counts = []
+        for (const [how, act] of ways) {
+          const before = dialogs.length
+          await act()
+          await page.waitForTimeout(100)
+          counts.push(dialogs.length - before)
+          assert.equal(await win(page).count(), 1, `${name}: ${how}`)
+        }
+        return counts
+      }
       for (const name of ['ОКС', 'История']) {
         await tab(page, name).click()
-        await page.mouse.click(5, 5)
-        await page.keyboard.press('Escape')
-        await modal.locator('.modal-close').click()
-        assert.equal(await win(page).count(), 1, name)
+        assert.deepEqual(await asks(name), [1, 1, 1], name)
       }
-      assert.deepEqual(dialogs, Array(2).fill('Сообщение в обсуждении не отправлено. Закрыть окно без него?'))
       await tab(page, 'Общая').click()
+      assert.deepEqual(await asks('Общая'), [0, 0, 1], 'набранное на виду — щелчок мимо и Escape молчат')
+      assert.deepEqual([...new Set(dialogs)], ['Сообщение в обсуждении не отправлено. Закрыть окно без него?'])
       assert.equal(await field(modal).inputValue(), 'Не дописано')
       assert.equal(await modal.locator('.dc-talk-pending-item').getByText('Черновик.pdf').count(), 1)
+      // «Да» — окно закрывается и по Escape.
+      view.answer = true
+      await tab(page, 'ОКС').click()
+      await page.keyboard.press('Escape')
+      await win(page).waitFor({ state: 'detached' })
     })
   })
 
@@ -209,8 +225,53 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     })
   })
 
+  // Где относительно верха списка переписки начинается элемент; меньше нуля или ниже списка — не виден.
+  const talkAt = (page, selector, index = 0) => win(page).locator('.dc-talk-list').evaluate((list, [css, at]) => {
+    const top = Math.round(list.querySelectorAll(css)[at].getBoundingClientRect().top - list.getBoundingClientRect().top)
+    return { top, height: list.clientHeight }
+  }, [selector, index])
+
+  it('ушли с «Общей» до загрузки переписки: по возвращении она открывается на черте новых', async () => {
+    await run(`${TALK}&dcTalkMany=40`, { height: 700 }, async ({ page }) => {
+      await page.evaluate(() => {
+        const gate = new Promise((resolve) => { window.__release = resolve })
+        window.__fakeHold = ({ table }) => (table === 'dc_request_comments' ? { wait: gate } : {})
+      })
+      const modal = await open(page, 'd1')
+      await modal.locator('.dc-talk').getByText('Загрузка…').waitFor()
+      await tab(page, 'ОКС').click()
+      await page.evaluate(() => { window.__fakeHold = null; window.__release() })
+      await modal.locator('.dc-talk-msg').nth(39).waitFor({ state: 'attached' })
+      await tab(page, 'Общая').click()
+      assert.ok(Math.abs((await talkAt(page, '.dc-talk-new-mark')).top - 8) <= 1, 'черта новых — у верха списка')
+    })
+  })
+
+  it('пока смотрели другую вкладку, пришло больше экрана: по возвращении — первое из пришедших', async () => {
+    await run(`${TALK}&dcTalkMany=20`, { clock: true, height: 700 }, async ({ page }) => {
+      const modal = await open(page, 'd1')
+      await modal.locator('.dc-talk-msg').nth(19).waitFor()
+      await tab(page, 'ОКС').click()
+      await page.clock.fastForward(31000)
+      await page.evaluate(() => {
+        for (let i = 1; i <= 15; i++) {
+          window.__fakeDb.dc_request_comments.push({ id: `late-${i}`, request_id: 'd1', author_user_id: 'user-3', author_name: 'Юристова Мария Андреевна',
+            body: `Пришло позже ${i}`, attachments: [], created_at: new Date(Date.now() + i).toISOString() })
+        }
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await modal.locator('.dc-talk-msg').nth(34).waitFor({ state: 'attached' })
+      await tab(page, 'Общая').click()
+      assert.match(await modal.locator('.dc-talk-msg').nth(20).innerText(), /Пришло позже 1$/)
+      assert.ok(Math.abs((await talkAt(page, '.dc-talk-msg', 20)).top - 8) <= 1, 'первое из пришедших — у верха списка')
+      const last = await talkAt(page, '.dc-talk-msg', 34)
+      assert.ok(last.top > last.height, 'пришедшее не помещается в один экран')
+    })
+  })
+
   it('«История»: правка из окна видна на вкладке, и записанная уже после перехода на неё — тоже', async () => {
-    await run(TALK, {}, async ({ page }) => {
+    await run(TALK, {}, async (view) => {
+      const { page } = view
       const modal = await open(page, 'd1')
       await tab(page, 'История').click()
       await modal.getByText('Записей нет.').waitFor()
@@ -236,10 +297,30 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await page.evaluate(() => { window.__fakeHold = null; window.__release() })
       await events(page).filter({ hasText: '175 000,00' }).waitFor()
       assert.equal(await events(page).count(), 2)
+
+      // Повторное чтение после новой записи не удалось — прежний список остаётся на экране.
+      await tab(page, 'Общая').click()
+      await page.evaluate(() => {
+        const gate = new Promise((resolve) => { window.__release = resolve })
+        window.__fakeHold = ({ table, op }) => (table === 'dc_requests' && op === 'update' ? { wait: gate } : {})
+      })
+      await type('190000')
+      await tab(page, 'История').click()
+      await events(page).nth(1).waitFor()
+      view.expected = /Ошибка загрузки истории заявки/
+      const failed = page.waitForEvent('console', m => view.expected.test(m.text()))
+      await page.evaluate(() => {
+        window.__fakeHold = ({ table }) => (table === 'dc_request_audit_log' ? { error: { message: 'нет связи' } } : {})
+        window.__release()
+      })
+      await failed
+      await page.waitForTimeout(100)
+      assert.equal(await events(page).count(), 2)
+      assert.equal(await modal.getByText('Не удалось загрузить.').count(), 0)
     })
   })
 
-  it('«История»: «Загрузка…», сбой — как пустая; отдельное окно реестра показывает тот же список', async () => {
+  it('«История»: «Загрузка…», сбой первого чтения с «Повторить» — в окне заявки и в отдельном окне реестра', async () => {
     await run(FULL, {}, async (view) => {
       const { page } = view
       view.expected = /Ошибка загрузки истории заявки/
@@ -255,16 +336,31 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await close(page)
 
       await page.evaluate(() => { window.__fakeHold = ({ table }) => (table === 'dc_request_audit_log' ? { error: { message: 'нет связи' } } : {}) })
+      // Сбой первого чтения — не «Записей нет»; «Повторить» читает заново.
+      const retried = async (scope) => {
+        await scope.getByText('Не удалось загрузить.').waitFor()
+        assert.equal(await scope.getByText('Записей нет.').count(), 0)
+        assert.equal(await scope.locator('.loading').count(), 0)
+        // Кнопка — ссылкой, как в обсуждении, а не голой кнопкой браузера.
+        const look = await scope.getByRole('button', { name: 'Повторить' }).evaluate((el) => {
+          const s = getComputedStyle(el)
+          return [s.borderTopStyle, s.textDecorationLine]
+        })
+        assert.deepEqual(look, ['none', 'underline'])
+        await page.evaluate(() => { window.__fakeHold = null })
+        await scope.getByRole('button', { name: 'Повторить' }).click()
+        await scope.locator('.audit-item').first().waitFor()
+        assert.deepEqual(await scope.locator('.audit-item').allInnerTexts(), inWindow)
+      }
       await openHistoryFromMenu(page, 'd4')
-      await modal.getByText('Записей нет.').waitFor()
+      await retried(modal)
       await close(page)
-      await page.evaluate(() => { window.__fakeHold = null })
 
       await page.locator('.dc-view-switch[aria-label="Вид"]').getByRole('button', { name: 'Реестр', exact: true }).click()
+      await page.evaluate(() => { window.__fakeHold = ({ table }) => (table === 'dc_request_audit_log' ? { error: { message: 'нет связи' } } : {}) })
       await page.locator('.dcr-table tbody tr').filter({ hasText: 'ДС-d4' }).first().locator('.btn-history').click()
       const separate = page.locator('.dcr-history-modal')
-      await separate.locator('.audit-item').first().waitFor()
-      assert.deepEqual(await separate.locator('.audit-item').allInnerTexts(), inWindow)
+      await retried(separate)
       assert.equal(await win(page).count(), 0, 'окна заявки в реестре нет')
     })
   })
@@ -463,6 +559,42 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await page.keyboard.press('Escape')
       await win(page).waitFor({ state: 'detached' })
       assert.equal(await page.evaluate(() => document.activeElement.closest('.dc-card')?.dataset.id), 'd2')
+    })
+    // «ОКС» и «История»: Tab доходит до самой вкладки, длинную листают клавишами; рамка — внутрь и только у клавиатуры.
+    await run(TALK, { height: 700 }, async ({ page }) => {
+      await page.evaluate(() => {
+        for (let i = 0; i < 60; i++) {
+          window.__fakeDb.dc_request_audit_log.push({ id: `kb-${i}`, dc_request_id: 'd2', event_type: 'field_updated', description: `Правка ${i}`,
+            changed_at: new Date(Date.now() - i * 1000).toISOString() })
+        }
+      })
+      const modal = await open(page, 'd2')
+      const body = modal.locator('.dc-detail-body:not([hidden])')
+      const state = () => body.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return { focused: document.activeElement === el, visible: el.matches(':focus-visible'), ring: s.outlineStyle, inset: parseFloat(s.outlineOffset) < 0 }
+      })
+      for (const name of ['ОКС', 'История']) {
+        await tab(page, name).click()
+        await body.click({ position: { x: 4, y: 4 } })
+        assert.deepEqual(await state(), { focused: true, visible: false, ring: 'none', inset: false }, `${name}: щелчок мышью рамку не рисует`)
+        // Панель — следующая под Tab за последней кнопкой вкладок.
+        await tab(page, 'История').focus()
+        await page.keyboard.press('Tab')
+        assert.deepEqual(await state(), { focused: true, visible: true, ring: 'solid', inset: true }, name)
+      }
+      await events(page).nth(59).waitFor({ state: 'attached' })
+      const top = () => body.evaluate(el => el.scrollTop)
+      assert.equal(await top(), 0)
+      await page.keyboard.press('PageDown')
+      await page.waitForFunction(() => document.querySelector('.dcb-window .dc-detail-body:not([hidden])').scrollTop > 100)
+      await page.keyboard.press('End')
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.dcb-window .dc-detail-body:not([hidden])')
+        return el.scrollHeight - el.clientHeight - el.scrollTop <= 1
+      })
+      await page.keyboard.press('Escape')
+      await win(page).waitFor({ state: 'detached' })
     })
   })
 

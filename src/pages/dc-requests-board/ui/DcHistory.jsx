@@ -15,9 +15,12 @@ const EVENT_LABEL = {
 }
 
 // История изменений заявки (dc_request_audit_log), только чтение: вкладка «История» окна заявки и отдельное окно реестра. Читает сама
-// при показе; revision растёт после каждой новой записи страницы — список перечитывается, прежний остаётся на экране.
+// при показе; revision растёт после каждой новой записи страницы — список перечитывается, прежний остаётся на экране и при сбое.
+// Показать нечего, а чтение не удалось — это сбой, а не «Записей нет»: кнопка «Повторить».
 export default function DcHistory({ requestId, revision = 0 }) {
-  const [rows, setRows] = useState(null) // null — ещё читается
+  const [rows, setRows] = useState(null) // null — ещё читается или не прочитано
+  const [failed, setFailed] = useState(false) // последнее чтение не удалось
+  const [attempt, setAttempt] = useState(0)
   const seq = useRef(0)
   useEffect(() => {
     const now = ++seq.current
@@ -29,15 +32,23 @@ export default function DcHistory({ requestId, revision = 0 }) {
           .eq('dc_request_id', requestId)
           .order('changed_at', { ascending: false })
         if (error) throw error
-        if (now === seq.current) setRows(data || [])
+        if (now === seq.current) { setRows(data || []); setFailed(false) }
       } catch (err) {
         console.error('Ошибка загрузки истории заявки:', err.message)
-        if (now === seq.current) setRows(prev => prev || [])
+        if (now === seq.current) setFailed(true)
       }
     }
     read()
-  }, [requestId, revision])
+  }, [requestId, revision, attempt])
+  const retry = () => { setRows(null); setFailed(false); setAttempt(n => n + 1) }
 
+  if (failed && !rows?.length) {
+    return (
+      <div className="dcr-history-empty">
+        <p>Не удалось загрузить.{' '}<button type="button" className="dc-retry" onClick={retry}>Повторить</button></p>
+      </div>
+    )
+  }
   if (!rows) return <div className="loading">Загрузка...</div>
   if (!rows.length) {
     return (
