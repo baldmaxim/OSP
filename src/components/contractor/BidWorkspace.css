@@ -309,6 +309,12 @@
   .bid-modal { max-height: 100dvh; border-radius: 0; }
 }
 
+/* Полоса меню телефона (.mobile-topbar, z-index 1250, до 768px) закрывала шапку окна с «×». Как у «Документов тендера»
+   (TenderDocsModal.css): выше полосы, ниже диалогов и выпадающих списков (1300) и меню (1350+). */
+@media (max-width: 768px) {
+  .bid-modal-overlay { z-index: 1260; }
+}
+
 .bid-note.is-ok { background: color-mix(in srgb, #16a34a 12%, transparent); color: #15803d; }
 [data-theme='dark'] .bid-note.is-ok { color: #6ee7b7; }
 

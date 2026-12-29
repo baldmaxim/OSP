@@ -1747,6 +1747,28 @@ describe('Кабинет подрядчика: расценка на сайте'
     }
   })
 
+  // Окно со своим z-index 1000 оставалось под полосой меню (1250): крестик было не нажать.
+  it('телефон: окно «Цены из файла» — поверх полосы меню, крестик нажимается', async () => {
+    const { page, errors, close } = await open('', { width: 390, height: 844 }, { touch: true })
+    try {
+      await joinAndRead(page)
+      await page.getByRole('button', { name: 'Загрузить файл с ценами' }).click()
+      const dialog = page.getByRole('dialog', { name: 'Цены из файла' })
+      const cross = dialog.getByRole('button', { name: 'Закрыть' })
+      await cross.waitFor()
+      assert.equal(await cross.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+        return top === el ? 'крестик' : top?.className
+      }), 'крестик')
+      await cross.click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally {
+      await close()
+    }
+  })
+
   it('«Цены из файла» (просьба пользователя 25.11.2026): несколько файлов сразу; своя цена остаётся, пока не выбрали «Заменить все мои цены»; потом — вернуть все прежние, заменить всё, отменить загрузку', async () => {
     const { page, errors, close } = await open()
     try {
