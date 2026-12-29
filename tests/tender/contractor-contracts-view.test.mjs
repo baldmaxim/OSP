@@ -322,6 +322,22 @@ describe('Раздел «Договоры»: экраны', { skip: !launch && '
     await done()
   })
 
+  it('смета по объекту: при одном режиме НДС и разных валютах у договоров названы и режим, и валюта', async () => {
+    const part = (id) => ({ vat: '22', included: true, rows: [{ kind: 'work', id, number: '1', name: 'Монтаж', unit: 'шт', volume: '1', matPrice: 0, workPrice: 100 }] })
+    const { page, done } = await open('&object=co-7', { extra: {
+      objects: [{ id: 'co-7', name: 'Две валюты', address: 'Москва, ул. Пробная, 7' }],
+      contracts: [['c-rub', 'ДП-171', 'RUB'], ['c-eur', 'ДП-172', 'EUR']].map(([id, contract_number, currency]) => (
+        contract(id, { object_id: 'co-7', contract_number, currency, work_name: 'Поставка', psdc_applied_id: `p-${id}` }))),
+      psdc: { 'p-c-rub': part('r-1'), 'p-c-eur': part('e-1') },
+    } })
+    const docs = page.locator('.vor-grid tbody tr.bid-kp-doc')
+    await docs.first().waitFor({ timeout: WAIT })
+    await has(docs.filter({ hasText: 'ДП-171' }), '· цены с НДС, ₽')
+    await has(docs.filter({ hasText: 'ДП-172' }), '· цены с НДС, €')
+    await has(page.locator('.bid-vs-wrap'), '№ ДП-172 · с НДС, €. Поставка')
+    await done()
+  })
+
   // ── Адрес ─────────────────────────────────────────────────────────────────
 
   it('прямая ссылка и обновление страницы открывают тот же экран; переходы между договором, сметой и реестром', async () => {
