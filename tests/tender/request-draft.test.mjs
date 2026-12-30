@@ -125,6 +125,9 @@ const sessionEnds = (v, on) => v.page.evaluate((ended) => { window.__fakeSession
 const sessionFails = (v, on) => v.page.evaluate((fails) => {
   window.__fakeSessionError = fails ? { name: 'AuthRetryableFetchError', message: 'Failed to fetch' } : null
 }, on)
+// Проверка вошедшего не отвечает, пока не позовут sessionAnswers().
+const sessionHangs = (v) => v.page.evaluate(() => { window.__fakeSessionGate = new Promise((resolve) => { window.__answerSession = resolve }) })
+const sessionAnswers = (v) => v.page.evaluate(() => { window.__fakeSessionGate = null; window.__answerSession() })
 const NOT_SENT = (kept) => `Сообщение не отправлено: пропала связь или закончился вход. ${kept} — проверьте вход и отправьте ещё раз.`
 // Дождаться, пока всё начатое после release() отработает.
 const settled = async (v) => {
@@ -727,6 +730,45 @@ for (const strict of [false, true]) {
         })
       }
     }
+
+    it('отправка не прошла, а проверка вошедшего не отвечает: идёт «Отправка…», вторую не начать; ответила — текст и сообщение разом', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await attach(v, 'Акт.pdf')
+        await sendHeld(v, 'Первое', { error: DENIED })
+        await sessionHangs(v)
+        await release(v)
+        await settled(v)
+        assert.equal(await sendButton(v).innerText(), 'Отправка…')
+        assert.equal(await sendButton(v).isDisabled(), true)
+        await assertDraft(v, '', [])
+        assert.deepEqual(v.dialogs, [])
+        await field(v).fill('Второе')
+        await field(v).press('Enter')
+        assert.equal(await field(v).inputValue(), 'Второе', 'вторая отправка не началась')
+        await sessionAnswers(v)
+        await assertIdle(v)
+        await settled(v)
+        assert.deepEqual(v.dialogs, [FAILED])
+        await assertDraft(v, 'Первое\nВторое', ['Акт.pdf'])
+        assert.deepEqual(await stored(v, 'dcr-4'), [])
+      })
+    })
+
+    it('отправку остановила проверка вошедшего — сессию спрашивают один раз', async () => {
+      await sending(DP, async (v) => {
+        await open(v, 'dcr-4')
+        await field(v).fill('Первое')
+        await sessionFails(v, true)
+        await v.page.evaluate(() => { window.__fakeSessionAsked = 0 })
+        await field(v).press('Enter')
+        await assertIdle(v)
+        await settled(v)
+        assert.deepEqual(v.dialogs, [NOT_SENT('Текст сохранён')])
+        assert.equal(await v.page.evaluate(() => window.__fakeSessionAsked), 1)
+        await assertDraft(v, 'Первое', [])
+      })
+    })
 
     for (const where of ['окно открыто', 'окно закрыто']) {
       it(`вход закончился, пока сообщение шло на сервер (${where}): одно сообщение без имени файла, после входа уходит один раз`, async () => {

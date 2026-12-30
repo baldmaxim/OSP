@@ -519,7 +519,11 @@ export const supabase = {
     getUser: async () => ({ data: { user: { id: 'user-1' } } }),
     // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его. __fakeSessionEnded — вход закончился:
     // сессии нет, ошибки тоже, а роль на странице прежняя. __fakeSessionError — сессию прочитать не удалось: как auth-js без связи.
+    // __fakeSessionGate — обещание теста: ответ ждёт его (auth-js без связи повторяет запрос десятки секунд). __fakeSessionAsked —
+    // сколько раз спрашивали.
     getSession: async () => {
+      window.__fakeSessionAsked = (window.__fakeSessionAsked || 0) + 1
+      await window.__fakeSessionGate
       if (window.__fakeSessionError) return { data: { session: null }, error: window.__fakeSessionError }
       const user = !window.__fakeSessionEnded && window.__testRole?.user
       return { data: { session: user ? { user } : null }, error: null }

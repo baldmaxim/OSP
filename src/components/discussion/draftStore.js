@@ -70,10 +70,11 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
   write(key, { text: '', pending: [], outgoing: { text, pending, progress: '' } })
   const uploaded = []
   let row
-  let stopped = false // остановила проверка перед шагом: отказа сервера, который стоило бы показать, нет
+  let stopped = null // { who } — ответ проверки, остановившей отправку перед шагом: второй раз не спрашиваем
   const checkUser = async () => {
-    if (await whoIsIn(userId) === 'author') return
-    stopped = true
+    const who = await whoIsIn(userId)
+    if (who === 'author') return
+    stopped = { who }
     throw new Error('отправка остановлена')
   }
   try {
@@ -90,14 +91,16 @@ export async function sendDraft(key, { service, requestId, userId, origin, onFil
     await checkUser()
     row = await service.send(requestId, body, uploaded.map(d => d.id))
   } catch (err) {
-    // Сообщение не ушло: черновики вложений — убрать (их автор может), текст и файлы — обратно в поле, перед набранным позже.
+    // Сообщение не ушло: черновики вложений — убрать (их автор может).
     for (const doc of uploaded) service.removeDraft(doc).catch(() => {})
+    // Сначала — кто вошёл, потом разом текст и файлы в поле (перед набранным позже) и сообщение об ошибке. Без связи проверка идёт
+    // десятки секунд: всё это время — «Отправка…», вторую не начать, и запоздавшее сообщение не говорит о неудаче после удачной.
+    const who = stopped ? stopped.who : await whoIsIn(userId)
     const later = readDraft(key)
     write(key, { text: [text, later.text].filter(part => part.trim()).join('\n'), pending: [...pending, ...later.pending], outgoing: null })
-    const who = await whoIsIn(userId)
     // Вошёл другой — молча: сообщение об ошибке показало бы ему имя чужого файла.
     if (who === 'other') return
-    if (who === 'author' && !stopped) {
+    if (who === 'author') {
       alert('Не удалось отправить сообщение: ' + (err.message || err))
       return
     }
