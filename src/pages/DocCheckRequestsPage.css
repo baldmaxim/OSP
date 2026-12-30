@@ -730,8 +730,13 @@
 .dc-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; }
 .dc-form-error { margin: 0 0 0.5rem; color: var(--danger-color); font-size: var(--ui-th); }
 
-.dc-type-switch { display: flex; gap: 0.375rem; flex-wrap: wrap; }
+/* Две группы рядом, в каждой три типа столбиком; на телефоне группы одна под другой. */
+.dc-type-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.dc-type-group { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
+.dc-type-group-name { font-size: var(--ui-hint); color: var(--text-secondary); }
+.dc-type-archived { margin: 0.5rem 0 0; font-size: var(--ui-hint); color: var(--text-secondary); }
 .dc-type-opt {
+  text-align: left;
   padding: 0.375rem 0.625rem;
   border: 1px solid var(--border-color);
   border-radius: var(--ui-radius);
@@ -746,12 +751,13 @@
   color: var(--text-primary);
   font-weight: var(--ui-semibold);
 }
-/* «Заключение ДП» выбрано — тем же фиолетовым, что карточка на доске. */
-.dc-type-opt--dpc.is-active {
+.dc-type-opt small { font-size: var(--ui-hint); font-weight: 400; color: var(--text-secondary); }
+/* Выбрано заключение договора — тем же фиолетовым, что карточка на доске. */
+.dc-type-group.is-conclude .dc-type-opt.is-active {
   border-color: #8b5cf6;
   background: color-mix(in srgb, #8b5cf6 14%, transparent);
 }
-/* Обязательная часть без файла (понятийное соглашение «Заключения ДП»). */
+/* Обязательная часть без файла (понятийное соглашение договора подряда). */
 .dc-drop.is-required { border-color: color-mix(in srgb, var(--danger-color) 45%, var(--border-color)); }
 
 .dc-labels-input {
@@ -1431,7 +1437,9 @@ span.dc-file-md { cursor: progress; }
   .dc-board { padding: 0.75rem; scroll-snap-type: x mandatory; }
   .dc-column { flex-basis: 85vw; max-height: none; scroll-snap-align: start; }
   .dc-table-wrap, .dc-empty, .dc-error, .dc-note, .dc-mode-banner { margin-left: 0.75rem; margin-right: 0.75rem; }
-  .dc-form-grid { grid-template-columns: 1fr; }
+  .dc-form-grid,
+  .dc-type-groups { grid-template-columns: 1fr; }
+  .dc-type-opt { min-height: 2.5rem; }
   .dc-form-row input[type='text'],
   .dc-form-row input[type='date'],
   .dc-form-row input[type='datetime-local'],

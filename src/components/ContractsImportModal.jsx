@@ -6,18 +6,19 @@ import { db, signal } from '../api'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import {
   IMPORT_COLUMNS,
-  TEMPLATE_HEADERS,
+  importColumns,
   mapHeaderRow,
   validateRow,
   normInn,
   normMatchName,
   importCreatedEvent,
+  contractNumberOwners,
   pairInserted,
 } from '../utils/contractsImport'
 import { useRole } from '../contexts/RoleContext'
 import { DOC_TYPES, buildDocIndex } from '../utils/contractAmendments'
 import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from '../utils/contractLarix'
-import { isSchemeNumberTaken, parseContractNumber } from '../utils/contractNumbering'
+import { CONTRACT_KINDS, fullNumberKey, isNumberRepeat, isSchemeNumberTaken, parseContractNumber } from '../utils/contractNumbering'
 import { summarizeMatch, summaryLine, summaryTitle } from '../utils/signalReview'
 import './ContractsImportModal.css'
 
@@ -110,9 +111,13 @@ function skipReasons(row) {
 }
 
 // employees — справочник учёток (Map user_id → сотрудник): «Ответственный юрист» — только действующий юрист ОСП (utils/contractLawyer.js).
+// numberAuto — номер договора не повторяется, следит база (миграция 20270431): повтор — ошибка строки, а не предупреждение.
+// kinds — в базе есть вид договора (та же миграция): в шаблоне и отчёте — колонка «Вид договора», у договора пишется вид.
+// numbersBlock — причина, по которой numberAuto и kinds пока неизвестны: файл не выбирают и шаблон не скачивают; onRetryNumbers —
+// проверить ещё раз.
 // signalReview — на сервере включена сверка с Signal и у человека есть право её вести (решает страница): после загрузки сервер
 // сверяет созданные документы по снимку, итог — строкой в окне результата. Без него импорт как раньше.
-function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, signalReview = false, onClose, onImported }) {
+function ContractsImportModal({ counterparties = [], objects = [], employees = null, refsReady = true, numberAuto = false, kinds = false, numbersBlock = '', onRetryNumbers = null, signalReview = false, onClose, onImported }) {
   const { userProfile } = useRole()
   const [step, setStep] = useState('select')     // select | preview | result
   const [fileName, setFileName] = useState('')
@@ -120,6 +125,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
   const [parsed, setParsed] = useState([])        // [{ excelRow, raw, disp, result }]
   const [checked, setChecked] = useState(() => new Set())
   const [existingNumbers, setExistingNumbers] = useState(null) // Set | null (загружается)
+  const [numberOwners, setNumberOwners] = useState(null) // Map: ключ номера → чей он (contractNumberOwners)
   // Дерево уже заведённых документов: { index, amendmentNumbers }.
   const [docs, setDocs] = useState(null)
   const [isProcessing, setIsProcessing] = useState(false)
@@ -176,6 +182,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
         })
         setDocs({ index: buildDocIndex(live), amendmentNumbers })
         setExistingNumbers(numbers)
+        setNumberOwners(contractNumberOwners(rows))
       })
       .catch((err) => {
         if (cancelled) return
@@ -233,6 +240,9 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
       const ctx = {
         ...ctxRefs,
         existingNumbers,
+        // Номер договора не повторяется — только когда за этим следит база (миграция 20270431). Копия: номера файла добавляются ниже.
+        ...(numberAuto ? { numberOwners: new Map(numberOwners) } : {}),
+        kinds,
         docIndex: docs.index,
         // Копия: по мере успешной загрузки строк файла пополняем её, чтобы
         // дубль номера ДС внутри одного файла тоже отлавливался.
@@ -263,6 +273,8 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
           const rootId = parent?.root_contract_id || parent?.id
           if (rootId) ctx.amendmentNumbers.add(`${rootId}|${String(p.contract_number).trim()}`)
         }
+        const numberK = p && p.record_type === 'dp' && ctx.numberOwners ? fullNumberKey(p.contract_number) : null
+        if (numberK) ctx.numberOwners.set(numberK, `в строке ${r + 1} этого файла`)
         rows.push({ excelRow: r + 1, raw, disp, result })
       }
 
@@ -286,9 +298,13 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
     setChecked(on ? new Set(warnRows.map((r) => r.excelRow)) : new Set())
   }
 
+  // Файл выбирают, когда есть всё, по чему он разбирается.
+  const waiting = existingNumbers == null || !refsReady || !!numbersBlock
+
   function downloadTemplate() {
-    const ws = XLSX.utils.aoa_to_sheet([TEMPLATE_HEADERS])
-    ws['!cols'] = TEMPLATE_HEADERS.map((h) => ({ wch: Math.max(14, h.length + 2) }))
+    const headers = importColumns(kinds).map((c) => c.header)
+    const ws = XLSX.utils.aoa_to_sheet([headers])
+    ws['!cols'] = headers.map((h) => ({ wch: Math.max(14, h.length + 2) }))
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, 'Договоры')
     const buf = XLSX.write(wb, { type: 'array', bookType: 'xlsx' })
@@ -296,6 +312,7 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
       addListValidations(buf, [
         { colIndex: KEY_TO_CANONICAL.record_type, values: DOC_TYPES.map((t) => t.label), title: 'Тип документа' },
         { colIndex: KEY_TO_CANONICAL.handled_by_us, values: ['Да', 'Нет'], title: 'Ведёт наш отдел' },
+        ...(kinds ? [{ colIndex: KEY_TO_CANONICAL.contract_kind, values: CONTRACT_KINDS.map((k) => k.label), title: 'Вид договора' }] : []),
       ]),
       'Шаблон_импорта_договоров.xlsx',
     )
@@ -350,7 +367,8 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
             const { data: d, error: e } = await db.from('contracts').insert(x.result.payload).select(INSERTED).single()
             if (e) {
               // Номер по схеме КОД-ДП-ГГ-NNN не повторяется (миграция 20270110) — понятная причина вместо имени индекса.
-              x.saveError = x.result.payload.record_type === 'dp' && parseContractNumber(x.result.payload.contract_number) && isSchemeNumberTaken(e)
+              // Полный номер не повторяется (20270431) — у какого договора он есть, говорит база.
+              x.saveError = isNumberRepeat(e) ? e.message : x.result.payload.record_type === 'dp' && parseContractNumber(x.result.payload.contract_number) && isSchemeNumberTaken(e)
                 ? `Номер ${x.result.payload.contract_number} уже есть у другого договора: номера по схеме не повторяются`
                 : e.message
               failed.push(x)
@@ -404,10 +422,11 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
     // Ровно тот же шаблон: те же колонки, тот же порядок, те же заголовки.
     // Никаких служебных колонок, комментариев и листов — причины ошибок человек
     // читает на странице, а файл должен открываться и грузиться обратно как есть.
-    const header = TEMPLATE_HEADERS
+    const columns = importColumns(kinds)
+    const header = columns.map((c) => c.header)
     const aoa = [header]
     rows.forEach((row) => {
-      aoa.push(IMPORT_COLUMNS.map((c) => cellDisplay(row.disp[c.key])))
+      aoa.push(columns.map((c) => cellDisplay(row.disp[c.key])))
     })
     const ws = XLSXStyle.utils.aoa_to_sheet(aoa)
     ws['!cols'] = header.map((h) => ({ wch: Math.max(14, h.length + 2) }))
@@ -458,15 +477,27 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
                 «Да» / «Нет». Внесён ли договор в Larix, определяется по колонке «{LARIX_LINK_LABEL}»:
                 ссылка указана — внесён.
               </p>
+              {kinds && (
+                <p className="cim-hint">
+                  «Вид договора» — необязательная колонка: «Подряд», «Реализация», «Аренда» или «Услуги»; пусто — вид не указан.
+                  У ДС своего вида нет.
+                </p>
+              )}
               <div className="cim-select-actions">
-                <button type="button" className="btn-secondary" onClick={downloadTemplate}>Скачать шаблон</button>
-                <label className={`btn-primary cim-file-label${existingNumbers == null || !refsReady ? ' is-disabled' : ''}`}>
+                <button type="button" className="btn-secondary" onClick={downloadTemplate} disabled={!!numbersBlock}>Скачать шаблон</button>
+                <label className={`btn-primary cim-file-label${waiting ? ' is-disabled' : ''}`}>
                   Выбрать файл .xlsx
-                  <input type="file" accept=".xlsx" onChange={handleFile} disabled={existingNumbers == null || !refsReady} hidden />
+                  <input type="file" accept=".xlsx" onChange={handleFile} disabled={waiting} hidden />
                 </label>
               </div>
               {loadError && <p className="cim-error">{loadError}</p>}
-              {(existingNumbers == null || !refsReady) && !loadError && <p className="cim-loading">Загрузка справочников…</p>}
+              {onRetryNumbers && (
+                <p className="cim-error" role="alert">
+                  {numbersBlock}{' '}
+                  <button type="button" className="qfilter" onClick={onRetryNumbers}>Повторить</button>
+                </p>
+              )}
+              {waiting && !loadError && !onRetryNumbers && <p className="cim-loading">Загрузка справочников…</p>}
               {parseError && <p className="cim-error">{parseError}</p>}
             </div>
           )}
@@ -491,7 +522,9 @@ function ContractsImportModal({ counterparties = [], objects = [], employees = n
                       <button type="button" className="qfilter" onClick={() => checkAllWarns(false)}>Снять все</button>
                     </div>
                   </div>
-                  <p className="cim-hint">Отметьте строки, которые всё равно нужно создать. Повторный номер создаёт новый самостоятельный договор — существующий не меняется.</p>
+                  <p className="cim-hint">Отметьте строки, которые всё равно нужно создать. {numberAuto
+                    ? 'Пустой номер останется пустым — его можно присвоить потом в форме договора, а у завершённого — только после возврата из «Завершено».'
+                    : 'Повторный номер создаёт новый самостоятельный договор — существующий не меняется.'}</p>
                   <div className="cim-warn-table-wrap">
                     <table className="cim-warn-table">
                       <thead>

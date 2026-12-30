@@ -11,7 +11,7 @@ import {
   dueShort,
   dueState,
   fmtDocDate,
-  isDpConclusion,
+  isConclusion,
   requestIdLabel,
   shownAssigneeIds,
 } from '../../utils/docCheckHelpers'
@@ -28,7 +28,7 @@ const DUE_TITLE = {
 // кружок «завершить», заголовок двумя строками — контрагент и документ «ДС № 1 от …» (29.12.2026; примечание — только в окне
 // заявки), внизу номер заявки (ID, с 20270123), объект, дата добавления и метки, срок, файлы, сообщения, письмо и кружки
 // исполнителей. Цвета и приоритета нет (18.11.2026, решение пользователя). Остальное — в карточке заявки по щелчку.
-// «Заключение ДП» — светло-фиолетовая карточка, тип — в строке документа (19.11.2026, решение пользователя).
+// Заявка на заключение договора (любого) — светло-фиолетовая карточка, тип — в строке документа (19.11.2026, решение пользователя).
 function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMenu }) {
   const done = CLOSED_DOC_CHECK_STATUSES.has(request.status)
   const due = dueState(request)
@@ -37,7 +37,7 @@ function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMen
   const doc = docTitle(request)
   const classes = [
     'dc-card',
-    isDpConclusion(request) ? 'is-dp-conclusion' : '',
+    isConclusion(request) ? 'is-dp-conclusion' : '',
     canEdit ? 'is-movable' : '',
     done ? 'is-done' : '',
     due === 'overdue' ? 'is-overdue' : '',

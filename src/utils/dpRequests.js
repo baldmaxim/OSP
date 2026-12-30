@@ -206,7 +206,7 @@ export function requestsLabel(n) {
 export const ASSIGN_REASON_TEXT = {
   assignee: 'Вас назначили исполнителем',
   psdc: 'Вас назначили ответственным за согласование ПСДЦ',
-  tender_engineer: 'Заявка на заключение ДП по вашему тендеру',
+  tender_engineer: 'Заявка на заключение договора подряда по вашему тендеру',
 }
 const ASSIGN_REASONS = Object.keys(ASSIGN_REASON_TEXT)
 
@@ -243,7 +243,7 @@ export function assignTitle(cards) {
   const n = cards.length
   if (!reason) return n === 1 ? 'Заявка для вас' : `Для вас ${requestsLabel(n)}`
   if (n === 1) return ASSIGN_REASON_TEXT[reason]
-  const many = reason === 'tender_engineer' ? 'Заявки на заключение ДП по вашим тендерам' : ASSIGN_REASON_TEXT[reason]
+  const many = reason === 'tender_engineer' ? 'Заявки на заключение договора подряда по вашим тендерам' : ASSIGN_REASON_TEXT[reason]
   return `${many}: ${requestsLabel(n)}`
 }
 

@@ -67,7 +67,12 @@ export const SKELETON_DIRS = [SECTIONS.concept[0], SECTIONS.uploads[0], DISCUSSI
 export const CATEGORY_CONCEPT = 'doc_check_concept_agreement'
 export const CATEGORY_CHAT = 'doc_check_chat'
 
-const TYPE_LABELS = { dp: 'ДП', ds: 'ДС', dp_conclusion: 'Заключение ДП' }
+// Тип заявки сервер отдаёт одним из трёх прежних значений; коды новых типов портала встречаются только в истории («Тип документа»).
+const TYPE_LABELS = {
+  dp: 'ДП', ds: 'ДС', dp_conclusion: 'Заключение ДП',
+  check_contract: 'Проверка: договоры', check_sale: 'Проверка: договор реализации', check_ds: 'Проверка: доп. соглашение',
+  conclude_dp: 'Заключение: договор подряда', conclude_sale: 'Заключение: договор реализации', conclude_other: 'Заключение: прочие договоры',
+}
 export const requestTypeLabel = (type) => TYPE_LABELS[type] ?? String(type ?? 'заявка')
 
 // Раздел файла заявки по категории (ТЗ, п. 5.5, таблица).

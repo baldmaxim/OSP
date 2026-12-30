@@ -1,7 +1,9 @@
 // Данные крупного тендера для стенда (выполняется до импорта страницы).
 import { normName } from '../../../src/utils/supplyRateHelpers.js'
 import { normUnit } from '../../../src/utils/supplySimilarity.js'
-import { codeKey, numberKey, parseContractNumber } from '../../../src/utils/contractNumbering.js'
+import {
+  DEFAULT_KIND, codeKey, counterKey, fullNumberKey, nextContractNumber, numberKey, parseSchemeNumber,
+} from '../../../src/utils/contractNumbering.js'
 // Сервер сверки с SIGNAL (/api/signal/*): подменяет fetch только при ?signal=… (см. signal-fake.js).
 import './signal-fake.js'
 // Загрузка файла заявки в Signal (/api/signal/requests/:id/upload*): при ?signal=…&signalUpload=1 (см. signal-upload-fake.js).
@@ -1516,13 +1518,21 @@ if (CONTRACTS > 0) {
 // ── Нумерация договоров по объектам (миграция 20270110; вместе с ?contracts=N) ───────────────────────────
 // &contractNumbering=1 — коды объектов и счётчик есть: у obj-1 код СЕВ (выдано 004 в этом году по Москве), у obj-2 кода нет;
 // база не даёт повторить номер по схеме (как индекс contracts_scheme_number_uniq) и поднимает счётчик (как триггер).
+// &contractNumbering=auto — номер присваивает база (миграция 20270431): number_source и contract_kind у договоров, выдача по
+// счётчику своего вида (ДП, ДР «СЕВ/ДР», ДА, ДУ), «Присвоить» без вида — отказ, вставка без вида не из импорта (прежняя страница) —
+// подряд; свой номер — администратору, полный номер не повторяется (то же, что триггер contracts_number_assign). Прочие договоры
+// стенда внесены до неё: вид у них пуст.
 // &contractNumbering=legacy — миграции нет: колонки кода и таблицы счётчика нет.
 const NUMBERING = params.get('contractNumbering')
+// Колонок номера и вида (20270431) нет во всех стендах, кроме auto: страница спрашивает их отдельным запросом, а не по строкам.
+if (NUMBERING !== 'auto') {
+  window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), contracts: [...(window.__fakeMissingColumns?.contracts || []), 'number_source', 'contract_kind'] }
+}
 if (NUMBERING === 'legacy') {
   window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), objects: ['contract_code'] }
   window.__fakeErrors = { ...(window.__fakeErrors || {}),
     contract_number_counters: { code: 'PGRST205', message: "Could not find the table 'public.contract_number_counters' in the schema cache" } }
-} else if (NUMBERING === '1') {
+} else if (NUMBERING === '1' || NUMBERING === 'auto') {
   const fdb = window.__fakeDb
   const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Moscow', year: 'numeric' }).format(new Date()))
   fdb.objects.find((o) => o.id === 'obj-1').contract_code = 'СЕВ'
@@ -1532,8 +1542,77 @@ if (NUMBERING === 'legacy') {
     { code_key: 'СЕВ', year: year - 1, last_number: 37 },
   ]
   const prevHold = window.__fakeHold
+  const auto = NUMBERING === 'auto'
+  // contracts=0 — пустой реестр.
+  if (auto && CONTRACTS > 0) {
+    const yy = String(year % 100).padStart(2, '0')
+    for (const c of fdb.contracts) Object.assign(c, { number_source: null, contract_kind: null })
+    // ctr-5 — без номера; ctr-7 — номер присвоен базой; ctr-4 (объект без кода) — номер по схеме другого объекта.
+    fdb.contracts.find((c) => c.id === 'ctr-5').contract_number = null
+    Object.assign(fdb.contracts.find((c) => c.id === 'ctr-7'), { contract_number: `СЕВ-ДП-${yy}-004`, number_source: 'scheme', contract_kind: 'podryad' })
+    Object.assign(fdb.contracts.find((c) => c.id === 'ctr-4'), { contract_number: `ЮГ-ДП-${yy}-002`, number_source: 'scheme', contract_kind: 'podryad' })
+  }
+  // Сокращённый contracts_number_assign: правит строку до записи или возвращает отказ.
+  const assignNumber = (row, old) => {
+    const refuse = (code, message) => ({ error: { code, message } })
+    if ((row.record_type || old?.record_type || 'dp') !== 'dp') { row.number_source = null; row.contract_kind = null; return null }
+    // Вид: новый договор без вида не из импорта — с прежней страницы, это подряд.
+    if (!old) row.contract_kind = row.contract_kind || (row.number_source === 'import' ? null : DEFAULT_KIND)
+    const kind = 'contract_kind' in row ? row.contract_kind : old?.contract_kind
+    if (old && !('contract_number' in row) && !('number_source' in row) && row.deleted_at !== null) return null
+    const admin = (params.get('asRole') || 'admin') === 'admin'
+    const object = fdb.objects.find((o) => o.id === (row.object_id ?? old?.object_id))
+    const number = 'contract_number' in row ? row.contract_number : old?.contract_number
+    const key = fullNumberKey(number)
+    const oldKey = fullNumberKey(old?.contract_number)
+    const own = (n) => {
+      const p = parseSchemeNumber(n)
+      return !!p && p.codeKey === codeKey(object?.contract_code) && p.kind === kind
+    }
+    const locked = ['scheme', 'manual', 'request'].includes(old?.number_source)
+    const issue = () => {
+      if (!kind) return refuse('23514', 'Выберите вид договора')
+      const next = nextContractNumber(object, fdb.contract_number_counters, undefined, kind)
+      row.contract_number = next?.number ?? null
+      row.number_source = 'scheme'
+      return null
+    }
+    if (!old) {
+      if (row.number_source !== 'import') {
+        // Как в базе: у не администратора номер по схеме — просьба присвоить, только если его год — текущий по Москве.
+        if (!key || (!admin && own(number) && parseSchemeNumber(number).year === year)) return issue()
+        if (!admin) return refuse('42501', 'Свой номер договора вписывает администратор. Оставьте номер пустым — он присвоится по схеме объекта')
+        row.number_source = 'manual'
+      }
+    } else if (row.number_source === 'assign') {
+      // Порядок отказов — как в базе: вид, свой номер остаётся, номер уже изменили, нет кода, закрытый номер.
+      if (!kind) return refuse('23514', 'Выберите вид договора')
+      if (own(old.contract_number)) { row.contract_number = old.contract_number; row.number_source = old.number_source; return null }
+      // Прежний номер формы должен быть тем же, что в базе.
+      if (String(row.contract_number ?? '').trim() !== String(old.contract_number ?? '').trim()) {
+        return refuse('23514', 'Номер договора уже изменили — откройте договор заново')
+      }
+      if (!codeKey(object?.contract_code)) return refuse('23514', 'Номер не присвоен: у объекта нет кода для номеров договоров. Код задаёт администратор')
+      if (locked && !admin && oldKey && !/^[^|]+\|20\d{2}\|[1-9]\d{0,5}$/.test(oldKey)) return refuse('42501', 'Номер этого договора меняет администратор')
+      return issue()
+    } else if ((number || '') !== (old.contract_number || '')) {
+      if (locked && !admin) return refuse('42501', 'Номер этого договора меняет администратор')
+      row.number_source = locked ? 'manual' : old.number_source
+    } else row.number_source = old.number_source
+    const twin = key && (key !== oldKey || (old?.deleted_at && row.deleted_at === null))
+      && fdb.contracts.find((c) => c.id !== old?.id && c.record_type === 'dp' && fullNumberKey(c.contract_number) === key && (!c.deleted_at || parseSchemeNumber(number)))
+    return twin ? refuse('23505', `Номер «${number.trim()}» уже есть у договора ID ${twin.display_id}${twin.deleted_at ? ' (в «Удалённых»)' : ''}. Номера договоров не повторяются`) : null
+  }
   window.__fakeHold = (q) => {
-    if (q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
+    if (auto && q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
+      const self = q.op === 'update' ? fdb.contracts.find((c) => c.id === q.filters.find((f) => f.col === 'id')?.val) : null
+      // Строка вставки — копия: страница не должна видеть присвоенный номер в своём объекте, только в ответе.
+      if (q.op === 'insert') q.payload.forEach((r, i) => { q.payload[i] = { ...r } })
+      for (const r of q.op === 'insert' ? q.payload : [q.patch]) {
+        const refusal = assignNumber(r, self)
+        if (refusal) return refusal
+      }
+    } else if (q.table === 'contracts' && (q.op === 'insert' || q.op === 'update')) {
       const rows = q.op === 'insert' ? q.payload : [q.patch]
       const self = q.op === 'update' ? q.filters.find((f) => f.col === 'id')?.val : null
       for (const r of rows) {
@@ -1556,10 +1635,12 @@ if (NUMBERING === 'legacy') {
   const prevAfter = window.__fakeAfter?.contracts
   window.__fakeAfter = { ...(window.__fakeAfter || {}), contracts: (op, row, old) => {
     prevAfter?.(op, row, old)
-    const p = row.record_type === 'dp' || row.record_type == null ? parseContractNumber(row.contract_number) : null
-    if (!p) return
-    const c = fdb.contract_number_counters.find((x) => x.code_key === p.codeKey && x.year === p.year)
-    if (!c) fdb.contract_number_counters.push({ code_key: p.codeKey, year: p.year, last_number: p.seq })
+    const p = row.record_type === 'dp' || row.record_type == null ? parseSchemeNumber(row.contract_number) : null
+    // Без миграции 20270431 счётчик есть только у подряда (20270110).
+    if (!p || (!auto && p.kind !== DEFAULT_KIND)) return
+    const key = counterKey(p.codeKey, p.kind)
+    const c = fdb.contract_number_counters.find((x) => x.code_key === key && x.year === p.year)
+    if (!c) fdb.contract_number_counters.push({ code_key: key, year: p.year, last_number: p.seq })
     else if (c.last_number < p.seq) c.last_number = p.seq
   } }
 }
@@ -1831,10 +1912,18 @@ if (params.get('docCheck') === '1') {
       window.__fakeMissingColumns = { ...(window.__fakeMissingColumns || {}), counterparties: ['counterparty_number'] }
     }
   }
+  const ARCHIVED_TYPES = ['dp', 'ds', 'dp_conclusion']
+  const CONCLUSION_TYPES = ['conclude_dp', 'conclude_sale', 'conclude_other']
   // Встраивание objects(...) / counterparties(...) после записи — как PostgREST (стенд встраивания не разбирает).
   // Дату добавления ставит база (значение колонки по умолчанию).
   window.__fakeTriggers = { ...(window.__fakeTriggers || {}),
     doc_check_requests: (row, old) => {
+      // Архивный тип (ДП, ДС, «Заключение ДП») не присвоить никому и никак (doc_check_type_archived, 20270430); прежний тип,
+      // присланный без изменений, — можно.
+      if (ARCHIVED_TYPES.includes(row.doc_type) && row.doc_type !== old?.doc_type) {
+        throw Object.assign(new Error('Этот тип документа — архивный, назначить его нельзя. Обновите страницу и выберите тип из нового списка'),
+          { code: '23514', hint: 'doc_check_type_archived' })
+      }
       row.created_at ??= new Date().toISOString()
       // Автора ставит база (doc_check_requests_write_guard, 20270102): при создании — вошедший (страница его не шлёт).
       if (!old) row.created_by = params.get('asUser') || 'user-1'
@@ -1934,8 +2023,8 @@ if (params.get('docCheck') === '1') {
   }
   // dcDpc=1 — «Заключение ДП» (19.11.2026: заявки на заключение ДП — карточки этой доски, doc_type 'dp_conclusion', миграция
   // 20270219): две в «Новых заявках» (перенесённые из прежнего раздела, с понятийным соглашением), получатель большого окна —
-  // вошедший (dpRecipient=0 — нет), dpAlerts=N — у него N непрочитанных уведомлений. Уведомление о новой заявке «Заключение ДП»
-  // заводит «база» (как триггер doc_check_dp_conclusion_alert). Стенд кнопки реестра и окна — tests/tender/ui/dp-stand.jsx.
+  // вошедший (dpRecipient=0 — нет), dpAlerts=N — у него N непрочитанных уведомлений. Уведомление о новой заявке на заключение
+  // договора (три типа, 20270430) заводит «база» (как триггер doc_check_dp_conclusion_alert). Стенд кнопки реестра и окна — tests/tender/ui/dp-stand.jsx.
   if (params.get('dcDpc') === '1') {
     const top = Math.max(0, ...fdb.doc_check_requests.map((r) => r.request_number || 0))
     const dpc = [
@@ -1956,7 +2045,7 @@ if (params.get('docCheck') === '1') {
     const addAlert = (r) => alerts.set(r.id, {
       request_id: r.id, request_number: r.request_number ?? null, object_name: r.objects?.name ?? obj(r.object_id)?.name ?? null,
       contract_title: null, amount: null, responsible_name: null, responsible_role: null, reason: r.notes ?? null,
-      created_by_name: r.created_by_name ?? null, alerted_at: new Date().toISOString(),
+      created_by_name: r.created_by_name ?? null, alerted_at: new Date().toISOString(), doc_type: r.doc_type,
     })
     for (const r of dpc.slice(0, Number(params.get('dpAlerts') || 0))) addAlert(r)
     window.__dpAlerts = alerts
@@ -1972,7 +2061,7 @@ if (params.get('docCheck') === '1') {
     const before = window.__fakeTriggers.doc_check_requests
     window.__fakeTriggers.doc_check_requests = (row, old) => {
       before(row, old)
-      if (!old && row.doc_type === 'dp_conclusion' && !row.deleted_at && fdb.dp_request_alert_recipients.some((x) => x.user_id === me)) addAlert(row)
+      if (!old && CONCLUSION_TYPES.includes(row.doc_type) && !row.deleted_at && fdb.dp_request_alert_recipients.some((x) => x.user_id === me)) addAlert(row)
     }
     if (params.get('dpFailUpload') === '1') {
       window.__fakeHold = ({ table, op }) => (table === 's3_documents' && op === 'insert' ? { error: { message: 'Хранилище не ответило' } } : {})
@@ -1983,7 +2072,7 @@ if (params.get('docCheck') === '1') {
     // dpOldRows=1 — прежние функции (база раньше 20270426): повода и вида заявки в ответе нет. dpAssignMissing=1 — функций окна
     // ещё нет (база раньше 20270225). window.__addAssigned(заявка, повод, поля) — «база» завела уведомление, пока вкладка открыта.
     // dpAssignFail=1 — первый запрос уведомлений обрывается по сети; dpAckFail=1 — первое «прочитано» не записывается.
-    // Вход «Заключения ДП» в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
+    // Вход заявки на заключение договора в «В работе» «база» отвечает договором реестра и записью в истории заявки (как триггер
     // doc_check_dp_conclusion_contract).
     const assignAlerts = new Map()
     const cpName = (r) => r.counterparties?.name ?? fdb.counterparties?.find((c) => c.id === r.counterparty_id)?.name ?? null
@@ -2029,7 +2118,7 @@ if (params.get('docCheck') === '1') {
     const afterDpc = window.__fakeAfter.doc_check_requests
     window.__fakeAfter.doc_check_requests = (op, row, old) => {
       afterDpc(op, row, old)
-      if (op === 'delete' || row.doc_type !== 'dp_conclusion' || row.deleted_at || row.status !== 'in_progress') return
+      if (op === 'delete' || ![...CONCLUSION_TYPES, 'dp_conclusion'].includes(row.doc_type) || row.deleted_at || row.status !== 'in_progress') return
       if (op === 'update' && old.status === 'in_progress') return
       if (withContract.has(row.id)) return
       withContract.add(row.id)

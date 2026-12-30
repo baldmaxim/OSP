@@ -14,6 +14,32 @@ export function isMissingNumbering(err) {
     || (/contract_number_counters|contract_code/.test(msg) && /does not exist|schema cache/.test(msg))
 }
 
+// Что показать о сбое: «message» базы или шлюза, у службы osp-api — «error». Пустой ответ и разметку прокси — обычными словами.
+function failureText(error) {
+  const text = [error?.message, error?.error].find((t) => typeof t === 'string' && t.trim())?.trim() || ''
+  return !text || /<\/?[a-z!]/i.test(text) ? 'нет ответа сервера' : text.replace(/\.+$/, '')
+}
+
+// Колонки номера и вида договора (миграция 20270431) спрашиваются у базы отдельным запросом, а не угадываются по строкам реестра:
+// реестр бывает пуст, не загрузился или без строк в охвате человека. «Колонки нет» — миграции нет. При любом другом ответе
+// неизвестно: { failed, text } — признак сбоя отдельно от текста, у ответа сообщения может не быть. → { numberAuto, kinds }.
+export async function loadContractNumberColumns() {
+  const has = async (column) => {
+    const { data, error } = await db.from('contracts').select(column).limit(1)
+    // Удачный ответ — всегда список, хоть и пустой: на пустой ответ прокси клиент не даёт ни ошибки, ни данных.
+    if (!error && Array.isArray(data)) return true
+    if (error?.code === '42703' || error?.code === 'PGRST204') return false
+    throw error
+  }
+  try {
+    const [numberAuto, kinds] = await Promise.all([has('number_source'), has('contract_kind')])
+    return { numberAuto, kinds }
+  } catch (error) {
+    console.error('Не удалось проверить колонки номера и вида договора:', error)
+    return { failed: true, text: failureText(error) }
+  }
+}
+
 // Все счётчики разом: строка — код объекта и год, их десятки. → { counters, supported }.
 export async function loadNumberCounters() {
   try {

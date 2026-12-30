@@ -11,9 +11,25 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const UI = path.join(HERE, '..', 'ui')
 export const REPO = path.resolve(HERE, '..', '..', '..')
 
+// Уже скачанная сборка Chromium другой ревизии рядом с той, что ждёт пакет (Playwright обновили, а браузер — нет): берётся
+// самая новая. `expected` — путь вида …/ms-playwright/chromium-<ревизия>/…; ничего не скачивается.
+function downloadedChromium(expected) {
+  const at = expected.search(/[\\/]chromium-\d+[\\/]/)
+  if (at < 0) return null
+  const root = expected.slice(0, at)
+  if (!fs.existsSync(root)) return null
+  const builds = fs.readdirSync(root).filter((n) => /^chromium-\d+$/.test(n)).sort((a, b) => b.split('-')[1] - a.split('-')[1])
+  const bins = ['chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-win/chrome.exe', 'chrome-win64/chrome.exe', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium']
+  return builds.flatMap((build) => bins.map((bin) => path.join(root, build, bin))).find((p) => fs.existsSync(p)) || null
+}
+
+// Браузер для тестов: сборка Playwright; иначе PSDC_BROWSER, установленные Chrome, Edge или Chromium, а в последнюю
+// очередь — другая скачанная сборка Playwright. null — браузера на машине нет, тесты пропускаются.
 export function browserLaunchOptions() {
+  let expected = ''
   try {
-    if (fs.existsSync(chromium.executablePath())) return {}
+    expected = chromium.executablePath()
+    if (fs.existsSync(expected)) return {}
   } catch { /* сборка Playwright не скачана */ }
   const found = [
     process.env.PSDC_BROWSER,
@@ -21,7 +37,7 @@ export function browserLaunchOptions() {
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     '/usr/bin/google-chrome',
     '/usr/bin/chromium',
-  ].filter(Boolean).find((p) => fs.existsSync(p))
+  ].filter(Boolean).find((p) => fs.existsSync(p)) || downloadedChromium(expected)
   return found ? { executablePath: found } : null
 }
 

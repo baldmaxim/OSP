@@ -41,7 +41,11 @@
 //   (&kpSkipped=1 — при подтверждении не вошла ведомость «ВОР кровли»;
 //   у всех позиций № 857 цены по 1000, с &unpriced=1 — без цен).
 //   Подтверждение приходит как из приложения: файлы ВОР (p_docs, p_priced, p_skipped) и отпечатки ключей (p_hashes).
-//   ?cardFail=1 — карточка компании (contractor_org_card) не читается.
+//   ?cardFail=1 — карточка компании (contractor_org_card) не читается (=denied — отказ в доступе к функции, =missing — функции нет); настоящая
+//   функция — window.__cardRpc (вернуть её — «связь восстановилась»). ?answersFail=1 — не читаются ответы о компании (bid_company_answers); убрать
+//   window.__fakeErrors.bid_company_answers — читаются снова.
+//   ?companyStale=1 (с &formLinks=1) — анкета № 857 заполнена по карточке, а в «Моей компании» остались свои ответы на поля карточки;
+//   «Ссылка на сайт» (в карточке её нет) в анкету тендера ещё не записана.
 //   ?formDone=1 — анкета № 857 уже заполнена; ?vor2=missing|empty — вторая ведомость № 857, которая не скачивается или без позиций.
 //   Раздел «Договоры» (бета): договоры, ПСДЦ и их файлы — cabinet-contracts-seed.js (там же window.__contractsExtra). Просмотр от
 //   имени учётки с регистрации (&account=acc-alpha-site) несёт признак previewSelfRegistered, как окно «Права доступа»;
@@ -721,6 +725,13 @@ if (params.get('formDone') === '1') {
     answers: Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { label: db.bid_form_fields.find((f) => f.id === id).label, value }])) })
   if (FORM_LINKS) db.bid_company_answers.push({ counterparty_id: CP.id, answers: { 'f-sro': { label: 'Наличие СРО', value: 'да' }, 'f-site': { label: 'Ссылка на сайт компании', value: 'alpha.ru' } } })
 }
+// Ответы на поля карточки в «Моей компании» дали, пока отдел её не заполнил; потом карточка взяла своё («ООО Альфа», «22 %»).
+if (params.get('companyStale') === '1') {
+  const rows = (values) => Object.fromEntries(Object.entries(values).map(([id, value]) => [id, { label: db.bid_form_fields.find((f) => f.id === id).label, value }]))
+  db.tender_bid_forms.push({ id: 'form-stale', tender_id: 't-open', counterparty_id: CP.id, updated_at: '2026-10-27T10:00:00Z',
+    answers: rows({ 'f-name': 'ООО Альфа', 'f-vat': '22 %', 'f-sro': 'да', 'f-visit': 'были' }) })
+  db.bid_company_answers.push({ counterparty_id: CP.id, answers: rows({ 'f-name': 'Альфа из анкеты', 'f-vat': '7 %', 'f-sro': 'да, 500 000 ₽', 'f-site': 'alpha.ru' }) })
+}
 const VOR2 = params.get('vor2')
 if (VOR2) {
   const key = `tenders/t-open/vor2-${VOR2}.xlsx`
@@ -733,8 +744,18 @@ if (VOR2) {
     s3_key: key, mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size_bytes: 8000, created_at: '2026-10-22T10:00:00Z' })
 }
 
-if (params.get('cardFail') === '1') {
-  window.__fakeRpc.contractor_org_card = () => ({ data: null, error: { code: 'XX000', message: 'Сбой чтения карточки' } })
+const CARD_ERRORS = {
+  1: { code: 'XX000', message: 'Сбой чтения карточки' },
+  denied: { code: '42501', message: 'permission denied for function contractor_org_card' },
+  missing: { code: 'PGRST202', message: 'Could not find the function public.contractor_org_card in the schema cache' },
+}
+const cardError = CARD_ERRORS[params.get('cardFail')]
+if (cardError) {
+  window.__cardRpc = window.__fakeRpc.contractor_org_card
+  window.__fakeRpc.contractor_org_card = () => ({ data: null, error: cardError })
+}
+if (params.get('answersFail') === '1') {
+  window.__fakeErrors = { ...(window.__fakeErrors || {}), bid_company_answers: { code: 'XX000', message: 'Сбой чтения ответов о компании' } }
 }
 
 // ── Миграция 20270413: подтверждение КП ─────────────────────────────────────────────────────────────

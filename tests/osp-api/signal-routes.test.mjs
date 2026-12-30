@@ -965,20 +965,28 @@ describe('Маршруты /api/signal/* на настоящей базе', { sk
     })
 
     it('во время обращения к Signal открытых транзакций базы нет: ни при проверке корня, ни во время обхода', async () => {
-      const idle = () => Number(one(db, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state like 'idle in transaction%'`))
+      // Считаются только удержанные транзакции — начатые раньше чем за 300 мс до замера: короткая запись между двумя своими командами тоже
+      // на миг «idle in transaction», а поддельный Signal отвечает 700 мс. Время замера берётся до запуска psql: пока он работает, цикл
+      // событий теста, а с ним и служба, стоит, и начатая только что запись «старела» бы.
+      const held = () => Number(one(db, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and state like 'idle in transaction%' and xact_start < to_timestamp(${Date.now()} / 1000.0) - interval '300 milliseconds'`))
       const E = db.seed.object({ name: 'Тест: ЖК Эпсилон', code: 'ЭПС' })
       const projectE = fake.addProject({ name: 'Тест: проект Эпсилон' })
       const built = fake.build(projectE, { name: 'Объект Эпсилон', items: 2, children: [{ name: 'Договоры', items: 1 }] }).ids
       fake.delayMs = 700
       try {
         const pending = h.post(U.admin, '/api/signal/sources', { ...root(projectE, built['Объект Эпсилон']), objectIds: [E] })
-        await sleep(250)
-        assert.equal(idle(), 0, 'пока идёт запрос к Signal при добавлении корня')
+        let answered = false
+        const done = () => { answered = true }
+        pending.then(done, done)
+        const atRoot = []
+        while (!answered) { await sleep(100); atRoot.push(held()) }
+        assert.deepEqual(atRoot.filter(Boolean), [], 'пока идёт запрос к Signal при добавлении корня')
         assert.equal((await pending).statusCode, 200)
         const run = await h.post(U.admin, '/api/signal/sync', {})
         assert.equal(run.statusCode, 202, run.body)
         const seen = []
-        for (let i = 0; i < 8; i++) { await sleep(250); seen.push(idle()) }
+        // Шаг 100 мс: удержанная на время ответа (700 мс) транзакция «старше 300 мс» остаётся лишь около 400 мс — в замеры она обязана попасть.
+        for (let i = 0; i < 20; i++) { await sleep(100); seen.push(held()) }
         assert.deepEqual(seen.filter(Boolean), [], 'пока идёт обход (ожидание ответов Signal)')
         assert.equal((await waitRun(run.json().runId, 60000)).status, 'ok')
       } finally {

@@ -20,9 +20,8 @@ import {
   DOC_CHECK_PRIORITY_LABEL,
   DOC_CHECK_STATUS_CLASS,
   DOC_CHECK_STATUS_LABEL,
-  DOC_TYPE_LABEL,
+  DOC_TYPE_OPTION,
   DOC_TYPE_TITLE,
-  DP_CONCLUSION,
   FIELD_LABEL,
   assigneeStaffOptions,
   availableStatuses,
@@ -34,6 +33,7 @@ import {
   fileCategoryLabel,
   formatBytes,
   initials,
+  isDpConclusion,
   postedChatFileIds,
   psdcStaffOptions,
   requestIdLabel,
@@ -111,7 +111,7 @@ function historyValue(field, value, ctx) {
   if (field === 'labels' || field === 'manual_assignees') return value.join(', ')
   if (field === 'priority') return DOC_CHECK_PRIORITY_LABEL[value] || value
   if (field === 'color') return DOC_CHECK_COLOR_LABEL[value] || value
-  if (field === 'doc_type') return DOC_TYPE_LABEL[value] || value
+  if (field === 'doc_type') return DOC_TYPE_OPTION[value] || value
   if (field === 'due_date' || field === 'doc_date') return fmtDocDate(value) || value
   if (field === 'created_at') return fmtDateTime(value) || value
   if (field === 'object_id') return ctx.objects.get(value) || 'объект удалён'
@@ -328,8 +328,8 @@ export default function DocCheckDetailModal({
                     <dl className="dc-kv">
                       <Row label="Объект">{request.objects?.name || '—'}</Row>
                       <Row label="Контрагент">{counterpartyName}</Row>
-                      {/* Тендер «Заключения ДП» (20270221, необязательно): ссылка на карточку — у кого есть раздел «Тендеры». */}
-                      {hasTenderField && request.doc_type === DP_CONCLUSION && (
+                      {/* Тендер заключения договора подряда (20270221, необязательно): ссылка на карточку — у кого есть раздел «Тендеры». */}
+                      {hasTenderField && isDpConclusion(request) && (
                         <Row label="Тендер">
                           {!request.tender_id ? '—'
                             : canView('tenders') && tendersById?.has(request.tender_id)
@@ -346,6 +346,7 @@ export default function DocCheckDetailModal({
                           </Link>
                           <span className="dc-detail-registry-id">
                             {registryDoc.record_type === 'dp' ? 'договор' : 'ДС'} · ID {docIdText(registryDoc, registryDoc.root_display_id)}
+                            {registryDoc.record_type === 'dp' ? ` · ${registryDoc.contract_number ? `№ ${registryDoc.contract_number}` : 'без номера'}` : ''}
                             {registryDoc.deleted_at ? ' · в «Удалённых»' : ''}
                           </span>
                         </Row>

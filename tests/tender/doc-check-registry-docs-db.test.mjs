@@ -336,10 +336,10 @@ describe('«Проверки ДП/ДС» в реестр — база Яндек
   })
 
   it('под учёткой-владельцем (FORCE RLS): подача «Проверки ДП» — договор; «Проверки ДС» к нему — ДС', () => {
-    const dp = as(U.author, createSql({ object: O.a, cp: CP.a, type: 'dp', number: 'ЯН-ТЕСТ-1' })).split('\n')[0]
+    const dp = as(U.author, createSql({ object: O.a, cp: CP.a, type: 'check_contract', number: 'ЯН-ТЕСТ-1' })).split('\n')[0]
     assert.match(dp, /^[0-9a-f-]{36}$/, dp)
     assert.equal(internal(docOf(dp, `concat_ws(' ', record_type, status, contract_number)`)), 'dp new_request ЯН-ТЕСТ-1')
-    const ds = as(U.author, createSql({ object: O.a, cp: CP.a, type: 'ds', number: 'ДС №1 ЯН-ТЕСТ-1' })).split('\n')[0]
+    const ds = as(U.author, createSql({ object: O.a, cp: CP.a, type: 'check_ds', number: 'ДС №1 ЯН-ТЕСТ-1' })).split('\n')[0]
     assert.equal(internal(docOf(ds, `concat_ws(' ', record_type, contract_number)`)), 'ds_extra 1')
   })
 })

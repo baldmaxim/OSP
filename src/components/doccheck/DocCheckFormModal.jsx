@@ -12,12 +12,17 @@ import { tenderChoices, tenderOptionLabel } from '../../utils/contractTender'
 import {
   DOC_CHECK_CONCEPT_CATEGORY,
   DOC_CHECK_STATUS_LABEL,
-  DOC_TYPES,
-  DP_CONCLUSION,
+  CONCLUDE_DP,
+  DEFAULT_DOC_TYPE,
+  DOC_TYPE_GROUPS,
+  DOC_TYPE_LABEL,
   MAX_CREATOR_NAME,
   assigneeIdsToSave,
   assigneeStaffOptions,
   createdFieldsPatch,
+  isArchivedDocType,
+  isConclusion,
+  isDpConclusion,
   normalizeLabels,
   shownAssigneeIds,
   toDateTimeInput,
@@ -47,17 +52,21 @@ import {
 // исполнителей, срок и метки ставит отдел (база их у автора снимает), а подающему сразу — файлы, двумя
 // частями, как «Документы» в окне заявки: понятийное соглашение и документы на проверку. После создания автор их не меняет.
 //
-// «Заключение ДП» (третий тип, 19.11.2026): у подающего понятийное соглашение обязательно — как было в разделе «Заявка на заключение
-// ДП» (там его держала база при подаче; здесь строка рождается раньше файлов, поэтому держит форма), контрагент и примечание —
-// нет. fixedType — тип задан заранее и не меняется (кнопка «+ Заявка на заключение ДП» в «Реестре по договорам»).
+// Тип — шесть кнопок в двух группах (29.12.2026, решение владельца). Архивных (ДП, ДС, «Заключение ДП») среди кнопок нет: у прежней
+// заявки такой тип назван строкой под группами, его можно оставить или заменить новым; назначить его не даст и база.
 //
-// Тендер «Заключения ДП» (19.11.2026, решение пользователя: привязка к тендеру есть, но необязательна; колонка 20270221 —
+// «Заключение: договор подряда»: у подающего понятийное соглашение обязательно — как было в разделе «Заявка на заключение
+// ДП» (там его держала база при подаче; здесь строка рождается раньше файлов, поэтому держит форма), контрагент и примечание —
+// нет. У заключения договора реализации и прочих понятийное — по желанию (29.12.2026), зато нужен контрагент или примечание.
+// fixedType — тип задан заранее и не меняется (кнопка «+ Заявка на заключение ДП» в «Реестре по договорам»).
+//
+// Тендер заключения договора подряда (19.11.2026, решение пользователя: привязка к тендеру есть, но необязательна; колонка 20270221 —
 // hasTenderField): и у подающего при создании, и у отдела в правке. Выбор — как в форме договора (tenderChoices): тендеры объекта
 // заявки без тендеров на материалы. Выбранный тендер подставляет объект и победителя, если они ещё не указаны. tenders — список
 // для выбора (null — загружается; tendersFailed — не загрузился: поле видно, выбрать нельзя). У других типов заявки тендера нет.
 
 const EMPTY = {
-  object_id: '', counterparty_id: '', doc_type: 'ds', doc_number: '', doc_date: '', notes: '',
+  object_id: '', counterparty_id: '', doc_type: DEFAULT_DOC_TYPE, doc_number: '', doc_date: '', notes: '',
   assignee_ids: [], due_date: '', labels: [], email_link: '', tender_id: '',
 }
 
@@ -120,7 +129,7 @@ export default function DocCheckFormModal({
     ? {
       object_id: request.object_id || '',
       counterparty_id: request.counterparty_id || '',
-      doc_type: request.doc_type || 'ds',
+      doc_type: request.doc_type || DEFAULT_DOC_TYPE,
       doc_number: request.doc_number || '',
       doc_date: request.doc_date || '',
       notes: request.notes || '',
@@ -146,13 +155,16 @@ export default function DocCheckFormModal({
     ? ownObjectChoice({ ownObjects, failed: ownObjectsFailed, objectId: form.object_id })
     : null
   const ownPick = ownChoice && !(ownObjects && ownObjects.length === 0)
-  const dpConclusion = form.doc_type === DP_CONCLUSION
-  // Файлы при создании — у подающего (право только создавать); понятийное соглашение «Заключения ДП» — обязательно.
+  const conclusion = isConclusion(form)
+  const dpConclusion = isDpConclusion(form)
+  // Архивный тип, с которым открыли заявку: пока его не заменили, запись его не меняет.
+  const archivedType = request && isArchivedDocType(request.doc_type) ? request.doc_type : null
+  // Файлы при создании — у подающего (право только создавать); понятийное соглашение договора подряда — обязательно.
   const stagedFiles = creatorOnly && !request
   const conceptRequired = stagedFiles && dpConclusion
-  // Подающий заявку на заключение ДП номера и даты договора ещё не знает (договора нет) — их вносит отдел в правке заявки,
+  // Подающий заявку на заключение номера и даты договора ещё не знает (договора нет) — их вносит отдел в правке заявки,
   // как в прежней короткой форме «Заявки на заключение ДП» (понятийка, документы, примечание).
-  const showDocFields = !(stagedFiles && dpConclusion)
+  const showDocFields = !(stagedFiles && conclusion)
 
   const showTender = hasTenderField && dpConclusion
   const tenderObjectId = (ownChoice ? ownChoice.objectId : form.object_id) || ''
@@ -182,7 +194,7 @@ export default function DocCheckFormModal({
       return
     }
     if (conceptRequired && !conceptFiles.length) {
-      setError('Приложите понятийное соглашение — без него заявку на заключение ДП не подать')
+      setError('Приложите понятийное соглашение — без него заявку на заключение договора подряда не подать')
       return
     }
     if (!dpConclusion && !form.counterparty_id && !form.notes.trim()) {
@@ -219,7 +231,7 @@ export default function DocCheckFormModal({
       if (showEmailLink) {
         payload.email_link = emailLink || null
       }
-      // Тендер — только у «Заключения ДП»; сменили тип — привязка снимается. Без колонки (до 20270221) не пишется вовсе.
+      // Тендер — только у заключения договора подряда; сменили тип — привязка снимается. Без колонки (до 20270221) не пишется вовсе.
       if (hasTenderField) {
         payload.tender_id = dpConclusion ? (form.tender_id || null) : null
       }
@@ -242,7 +254,7 @@ export default function DocCheckFormModal({
       <div className="modal dc-form-modal" role="dialog" aria-modal="true" aria-label={request ? 'Изменить заявку' : 'Новая заявка'} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div>
-            <h3>{request ? 'Изменить заявку' : fixedType === DP_CONCLUSION ? 'Заявка на заключение ДП' : 'Новая заявка на проверку'}</h3>
+            <h3>{request ? 'Изменить заявку' : fixedType === CONCLUDE_DP ? 'Заявка на заключение ДП' : 'Новая заявка на проверку'}</h3>
             {!request && status && (
               <p className="dc-detail-sub">Колонка: {DOC_CHECK_STATUS_LABEL[status] || status}</p>
             )}
@@ -254,18 +266,32 @@ export default function DocCheckFormModal({
           {!fixedType && (
             <div className="dc-form-row">
               <span className="dc-form-label">Тип документа</span>
-              <div className="dc-type-switch">
-                {DOC_TYPES.map(t => (
-                  <button
-                    key={t.value}
-                    type="button"
-                    className={`dc-type-opt${t.value === DP_CONCLUSION ? ' dc-type-opt--dpc' : ''}${form.doc_type === t.value ? ' is-active' : ''}`}
-                    aria-pressed={form.doc_type === t.value}
-                    onClick={() => set({ doc_type: t.value })}
-                    title={t.title}
-                  >{t.option}</button>
+              <div className="dc-type-groups">
+                {DOC_TYPE_GROUPS.map(g => (
+                  <div key={g.key} className={`dc-type-group is-${g.key}`} role="group" aria-labelledby={`dc-type-${g.key}`}>
+                    <span className="dc-type-group-name" id={`dc-type-${g.key}`}>{g.label}</span>
+                    {g.types.map(t => (
+                      <button
+                        key={t.value}
+                        type="button"
+                        className={`dc-type-opt${form.doc_type === t.value ? ' is-active' : ''}`}
+                        aria-pressed={form.doc_type === t.value}
+                        onClick={() => set({ doc_type: t.value })}
+                        title={t.title}
+                      >
+                        {t.name}{t.hint && <small> ({t.hint})</small>}
+                      </button>
+                    ))}
+                  </div>
                 ))}
               </div>
+              {archivedType && (
+                <p className="dc-type-archived" role="note">
+                  {form.doc_type === archivedType
+                    ? <>Сейчас стоит архивный тип «{DOC_TYPE_LABEL[archivedType]}». Его можно оставить или заменить новым.</>
+                    : <>Архивный тип «{DOC_TYPE_LABEL[archivedType]}» будет заменён. После сохранения вернуть его нельзя.</>}
+                </p>
+              )}
             </div>
           )}
 
@@ -369,7 +395,7 @@ export default function DocCheckFormModal({
               onChange={(e) => set({ notes: e.target.value })}
               placeholder={dpConclusion
                 ? 'Причина: какой подрядчик, на какие работы'
-                : 'Что проверить, что запросили и у кого'}
+                : conclusion ? 'С кем договор и на что' : 'Что проверить, что запросили и у кого'}
             />
           </div>
 
@@ -400,10 +426,10 @@ export default function DocCheckFormModal({
               />
               <StagedFiles
                 id="dc-files"
-                label={dpConclusion ? 'Документы' : 'Документы на проверку'}
-                hint={dpConclusion
+                label={conclusion ? 'Документы' : 'Документы на проверку'}
+                hint={conclusion
                   ? 'Если есть: проект договора, приложения. Можно перетащить сюда. Пока заявка в «Новых», файлы можно добавить и удалить в её окне.'
-                  : 'ДП или ДС, приложения. Можно перетащить сюда. Пока заявка в «Новых», файлы можно добавить и удалить в её окне.'}
+                  : 'Договор или доп. соглашение, приложения. Можно перетащить сюда. Пока заявка в «Новых», файлы можно добавить и удалить в её окне.'}
                 testId="dc-files"
                 files={files}
                 onFiles={setFiles}

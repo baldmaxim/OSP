@@ -584,7 +584,7 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
   const checkFile = guard.check('file_put')
   const uploadsPerKey = createConcurrency(FILE_UPLOADS_PER_KEY)
   const uploadsTotal = createConcurrency(FILE_UPLOADS_TOTAL)
-  // До чтения тела: заявленный размер и место в очереди загрузок (общей у вложений и .md). false — отказ уже отправлен.
+  // До чтения тела: заявленный размер и место в очереди загрузок (общей у вложений и .md). false — отказ уже отправлен или клиент ушёл.
   const admitUpload = (request, reply, maxBytes, tooLarge) => {
     const declared = Number(request.headers['content-length'])
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -601,7 +601,14 @@ export function registerDocReview(app, { config, db, limiters, apiKeys, getS3 = 
       return false
     }
     // Место освобождается с концом ответа (дошёл, оборван или отказ).
-    reply.raw.once('close', () => { all(); mine() })
+    const release = () => { all(); mine() }
+    reply.raw.once('close', release)
+    // Клиент мог уйти, пока проверялся ключ (await выше): «close» уже был, второго не будет. Подписка и эта проверка — без await между ними.
+    if (reply.raw.destroyed) {
+      release()
+      reply.hijack() // отвечать некому: разбор запроса на этом кончается, тело не читается и обработчик не вызывается
+      return false
+    }
     return true
   }
   // ── «.md» к файлу: PUT /files/:id/md ────────────────────────────────────────────────────────────────────

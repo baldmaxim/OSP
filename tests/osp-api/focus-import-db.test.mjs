@@ -126,6 +126,16 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await sleep(50)
     }
   }
+  // То же для замка постановки (advisory): постановка уже стоит в очереди за держателем.
+  async function waitForEnqueueWait(timeoutMs = 10000) {
+    const until = Date.now() + timeoutMs
+    for (;;) {
+      const r = await one(`select count(*)::int as n from pg_locks where not granted and locktype = 'advisory'`)
+      if (r.n > 0) return
+      if (Date.now() > until) throw new Error('постановка не дошла до ожидания замка')
+      await sleep(50)
+    }
+  }
   const expireLease = (id) => q(`update osp_private.counterparty_focus_import_jobs set lease_expires_at = clock_timestamp() - interval '1 second' where id = $1`, [id])
   const dueNow = (id) => q(`update osp_private.counterparty_focus_import_jobs set not_before = clock_timestamp() - interval '1 second' where id = $1`, [id])
 
@@ -327,7 +337,10 @@ describe('очередь и воркер «Контур.Фокус» на нас
       await h.query('begin')
       await h.query(`select pg_advisory_xact_lock(hashtextextended('osp:counterparty-focus-import:enqueue', 0))`)
       const waiting = put(ctx.focus, { rows })
-      await sleep(300)
+      // Обработчик — сразу: отказ может прийти раньше ответа на commit держателя. Без обработчика node:test засчитал бы провал, а тело
+      // теста доигрывало бы параллельно следующим и включало барьер посреди чужого теста.
+      waiting.catch(() => {})
+      await waitForEnqueueWait()
       barrierOn(true)
       await h.query('commit')
       await assert.rejects(waiting, (e) => e.code === 'barrier')

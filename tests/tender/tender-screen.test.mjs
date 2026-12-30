@@ -1543,6 +1543,13 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
   const tenderRow = (page, id = 'tender-1') => page.evaluate((i) => window.__fakeDb.tenders.find((t) => t.id === i), id)
   const writes = async (page, table, op) => (await requests(page, table)).filter((r) => r.op === op)
   const activeLabel = (page) => page.evaluate(() => (document.activeElement?.getAttribute('aria-label') || document.activeElement?.innerText || '').replace(/\s+/g, ' ').trim())
+  // Кадр анимации наступает раньше, чем React отрисует ответ записи (так бывает на медленной машине): фокус, поставленный «в следующем
+  // кадре», достался бы прежней кнопке и пропал вместе с ней. Кадры подменяются микрозадачей до вызова window.__realFrames().
+  const framesBeforeRender = (page) => page.evaluate(() => {
+    const real = window.requestAnimationFrame
+    window.requestAnimationFrame = (cb) => { queueMicrotask(() => cb(performance.now())); return 0 }
+    window.__realFrames = () => { window.requestAnimationFrame = real }
+  })
   // Число на кнопке «Итоговый документ»: n = 0 — без числа.
   const waitFinalCount = (page, n) => page.waitForFunction((k) => {
     const b = document.querySelector('[aria-controls="tsc-pop-final"]')
@@ -1573,8 +1580,10 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'INPUT', 'фокус — в поле')
       // Адрес без схемы получает https://.
       await input.fill('disk.example.com/kp-200')
+      await framesBeforeRender(page)
       await pop.getByRole('button', { name: 'Сохранить' }).click()
       await pop.waitFor({ state: 'detached' })
+      await page.evaluate(() => window.__realFrames())
       assert.equal((await tenderRow(page)).summary_proposal_link, 'https://disk.example.com/kp-200')
       const log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.tender_id === 'tender-1' && r.field_name === 'summary_proposal_link')
       assert.equal(log.length, 1, 'одна запись истории')
@@ -1641,8 +1650,10 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       await edit.click()
       assert.equal(await input.inputValue(), 'https://example.invalid/summary-196-v2', 'отмена не оставила набранное')
       await input.fill('   ')
+      await framesBeforeRender(page)
       await pop.getByRole('button', { name: 'Сохранить' }).click()
       await pop.waitFor({ state: 'detached' })
+      await page.evaluate(() => window.__realFrames())
       assert.equal((await tenderRow(page, 'tender-5')).summary_proposal_link, null)
       log = (await fakeRows(page, 'tender_audit_log')).filter((r) => r.field_name === 'summary_proposal_link')
       assert.equal(log.length, 2)
@@ -1965,6 +1976,7 @@ describe('Экран тендера сотрудника', { skip: !launch && '�
       assert.equal((await tenderRow(page)).summary_proposal_link, 'https://example.invalid/slow')
       assert.equal(await finalPop(page).count(), 0, 'окошко итогового документа само не открылось')
       assert.match(await card(page, 'Сводные КП').innerText(), /сводная есть/)
+      assert.equal(await focusIsAnchor(page, 'tsc-pop-final'), true, 'фокус, уведённый за время записи на другую кнопку, не перехвачен')
       // Запись закончилась — окошки снова переключаются.
       await finalBtn(page).click()
       await finalPop(page).waitFor()

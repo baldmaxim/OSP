@@ -28,7 +28,9 @@ checks(n, ok, what) as (
   union all
   select 3, exists (select 1 from pg_trigger where tgrelid = 'public.doc_check_requests'::regclass and not tgisinternal
                       and tgname = 'doc_check_dp_conclusion_contract' and tgenabled = 'O'
-                      and pg_get_triggerdef(oid) like '%doc_number%' and pg_get_triggerdef(oid) like '%''ds''%'),
+                      and pg_get_triggerdef(oid) like '%doc_number%'
+                      -- С 20270430 условия WHEN у триггера нет: документ заводят все типы заявки.
+                      and (pg_get_triggerdef(oid) like '%''ds''%' or pg_get_triggerdef(oid) not like '% WHEN %')),
          'триггер доски: все три вида заявки, правка объекта, контрагента и номера'
   union all
   select 4, not exists (select 1 from waiting w

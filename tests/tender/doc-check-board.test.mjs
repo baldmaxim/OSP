@@ -1032,7 +1032,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
 
       await column(page, 'in_progress').locator('.dc-column-add').click()
       const form = page.locator('.dc-form-modal')
-      await form.getByRole('button', { name: 'ДП — Договор подряда' }).click()
+      await form.getByRole('button', { name: 'Договоры (подряда, услуг, аренды и т.д.)' }).click()
       await form.locator('#dc-notes').fill('Свежая заявка')
       await form.getByRole('button', { name: 'Создать заявку' }).click()
       await form.waitFor({ state: 'detached' })

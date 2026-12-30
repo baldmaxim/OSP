@@ -309,8 +309,8 @@ describe('Заключение ДП на доске ДП/ДС — база Ян�
     assert.equal(as(U.author, `delete from public.s3_documents where id = '${general}' returning id`), general, 'автор меняет файлы своей заявки в «Новых»')
   })
 
-  it('новое «Заключение ДП» от автора — в «Новые», окно получателю; прежний раздел не принимает', () => {
-    const id = as(U.author, boardInsert('dp_conclusion'))
+  it('новое заключение договора подряда от автора — в «Новые», окно получателю; прежний раздел не принимает', () => {
+    const id = as(U.author, boardInsert('conclude_dp'))
     assert.equal(internal(`select count(*) from public.dp_request_alerts where request_id = '${id}' and user_id = '${U.recipient}'`), '1')
     assert.equal(as(U.author, `select count(*) from public.doc_check_requests where id = '${id}'`), '1')
     assert.throws(() => as(U.author, draftSql()), /обновите страницу/)

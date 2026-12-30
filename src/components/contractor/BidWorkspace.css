@@ -28,6 +28,7 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
+.bid-note .bid-link:disabled { color: var(--text-tertiary); text-decoration: none; cursor: default; }
 
 /* Одна строка: вид расценки · поиск · «Без цены» · сохранение · действия. Адаптив — по ширине самой строки (.bid-pricing). */
 .bid-pricing { container-type: inline-size; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
@@ -307,6 +308,12 @@
   .bid-filters-total { margin-left: 0; }
   .bid-modal-overlay { padding: 0; align-items: stretch; }
   .bid-modal { max-height: 100dvh; border-radius: 0; }
+}
+
+/* Полоса меню телефона (.mobile-topbar, z-index 1250, до 768px) закрывала шапку окна с «×». Как у «Документов тендера»
+   (TenderDocsModal.css): выше полосы, ниже диалогов и выпадающих списков (1300) и меню (1350+). */
+@media (max-width: 768px) {
+  .bid-modal-overlay { z-index: 1260; }
 }
 
 .bid-note.is-ok { background: color-mix(in srgb, #16a34a 12%, transparent); color: #15803d; }

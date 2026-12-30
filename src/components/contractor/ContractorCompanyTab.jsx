@@ -23,8 +23,10 @@ import './ContractorCompanyTab.css'
 // «заполнить в „Моей компании“» (?tab=company&from=<тендер>): вверху «← Вернуться к тендеру № N» и блок «Для тендера № N» с полями
 // этого тендера (BidFormPanel). Без from — ни ссылки, ни блока.
 //
-// Карточка не прочиталась — плашка на месте раздела «Компания»; остальное (анкета тендера, ответы о компании, пароль) от неё не
-// зависит: анкета заполняется только здесь.
+// Карточка не прочиталась — плашка с повтором на месте раздела «Компания»; остальное (анкета тендера, ответы о компании, пароль) от неё не
+// зависит: анкета заполняется только здесь. Не прочитались ответы о компании (answersFailed) — на месте «Для анкеты тендеров» такая же
+// плашка без полей: что в них сохранено, неизвестно; в блоке тендера остаются только его собственные поля. Пока идёт повтор
+// (retrying), плашка и поля остаются на месте — вместе с набранным и его ошибкой записи; «Загрузка…» — только первое чтение.
 //
 // preview — просмотр от имени подрядчика: сведения прочитаны из таблиц (сведения учётки — учётки организации), ответы анкеты идут в
 // черновик просмотра (services/contractorBids.js), а не в базу; смена пароля сменила бы пароль администратора — вместо формы пояснение.
@@ -42,6 +44,10 @@ const ACCOUNT = [
   ['contact_phone', 'Телефон'],
   ['contact_email', 'Почта для входа'],
 ]
+
+function RetryButton({ onClick, busy }) {
+  return <button type="button" className="cab-btn-small" onClick={onClick} disabled={busy}>{busy ? 'Читаем…' : 'Повторить'}</button>
+}
 
 function Row({ label, value }) {
   return (
@@ -180,7 +186,8 @@ function TenderAnswers({ tenderId, canEdit, fields, card, previewCounterpartyId 
 }
 
 export default function ContractorCompanyTab({
-  card, error, preview = false, companyAnswers, onCompanyAnswers, fromTender = null, previewCounterpartyId = null,
+  card, error, preview = false, companyAnswers, onCompanyAnswers, answersFailed = false, onRetry, retrying = false, fromTender = null,
+  previewCounterpartyId = null,
 }) {
   const { contractorInfo } = useRole()
   const [passwordOpen, setPasswordOpen] = useState(false)
@@ -205,7 +212,7 @@ export default function ContractorCompanyTab({
   const linkedLabels = fromCard.map((f) => sourceOf(f)?.short || f.label)
   const ownFields = companyFields.filter((f) => !fromCard.includes(f))
   // Поля блока «Для тендера»: свои в каждом тендере; нет таблицы ответов о компании — все (поля о компании тоже по тендерам).
-  const tenderFields = companyAnswers === undefined || !formFields ? []
+  const tenderFields = !formFields || (companyAnswers === undefined && !answersFailed) ? []
     : companyAnswers === null ? formFields : fieldGroups(formFields).tender
   return (
     <div className="cab-org">
@@ -226,7 +233,7 @@ export default function ContractorCompanyTab({
       )}
       <section className="cab-section">
         <h3>Компания</h3>
-        {error ? <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились: {error}</div> : (
+        {error ? <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились: {error} <RetryButton onClick={onRetry} busy={retrying} /></div> : (
         <dl className="cab-org-list">
           {shown.counterparty_number != null && <Row label="Номер на сайте" value={shown.counterparty_number} />}
           <Rows card={shown} rows={ROWS} />
@@ -237,16 +244,22 @@ export default function ContractorCompanyTab({
           <p className="cab-hint cab-org-linked">Сами подставляются в анкету каждого тендера: {linkedLabels.join(', ')}.</p>
         )}
       </section>
-      {ownFields.length > 0 && companyAnswers !== undefined && (
+      {ownFields.length > 0 && (companyAnswers !== undefined || answersFailed) && (
         <section className="cab-section">
           <h3>Для анкеты тендеров</h3>
-          <p className="cab-hint">
-            {companyAnswers === null
-              ? 'Эти поля пока заполняются в анкете каждого тендера.'
-              : 'Заполните один раз — ответы сами встанут в анкету каждого тендера (и тех, где вы уже участвуете). Поменять можно здесь.'}
-          </p>
-          <CompanyFormFields fields={ownFields} card={card} cardFailed={!!error} answers={companyAnswers || {}}
-            canEdit={companyAnswers !== null} onAnswers={onCompanyAnswers} />
+          {answersFailed ? (
+            <div className="cab-note is-warn" role="alert">Сведения о компании не загрузились. <RetryButton onClick={onRetry} busy={retrying} /></div>
+          ) : (
+            <>
+              <p className="cab-hint">
+                {companyAnswers === null
+                  ? 'Эти поля пока заполняются в анкете каждого тендера.'
+                  : 'Заполните один раз — ответы сами встанут в анкету каждого тендера (и тех, где вы уже участвуете). Поменять можно здесь.'}
+              </p>
+              <CompanyFormFields fields={ownFields} card={card} cardFailed={!!error} answers={companyAnswers || {}}
+                canEdit={companyAnswers !== null} onAnswers={onCompanyAnswers} />
+            </>
+          )}
         </section>
       )}
       {contacts.length > 0 && (

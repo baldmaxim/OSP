@@ -106,16 +106,18 @@ describe('osp-api: подключение к базе по TLS на настоя
     ssl(['req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-keyout', 'server.key', '-out', 'server.csr'])
     fs.writeFileSync(path.join(certs, 'ext.cnf'), 'subjectAltName=DNS:localhost\n')
     ssl(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'ext.cnf', '-out', 'server.crt'])
-    spawnSync('chmod', ['-R', 'a+rX', tmp])
-    // Ключ сервера должен принадлежать postgres: копируем внутрь контейнера до запуска.
-    const boot = 'cp /certs/server.crt /certs/server.key /var/lib/postgresql/ && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key'
+    // Сертификат и ключ (одноразовые, тестовые) уходят в контейнер переменными окружения, а не томом: Docker из snap не видит
+    // /tmp. Файлы пишутся до запуска сервера — ключ должен принадлежать postgres.
+    const boot = 'printf %s "$TLS_CRT" > /var/lib/postgresql/server.crt && printf %s "$TLS_KEY" > /var/lib/postgresql/server.key'
+      + ' && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key'
       + ' && chmod 600 /var/lib/postgresql/server.key && exec docker-entrypoint.sh postgres -c fsync=off -c ssl=on'
       + ' -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key'
+    const tlsEnv = { ...process.env, TLS_CRT: fs.readFileSync(file('server.crt'), 'utf8'), TLS_KEY: fs.readFileSync(file('server.key'), 'utf8') }
     // Порт занят — берём другой, до пяти попыток (диапазон ниже портов исходящих соединений).
     for (let attempt = 1; ; attempt++) {
       port = 23000 + Math.floor(Math.random() * 1000)
       const started = spawnSync('docker', ['run', '-d', '--rm', '--name', container, '-p', `127.0.0.1:${port}:5432`,
-        '-v', `${certs}:/certs:ro`, '-e', `POSTGRES_PASSWORD=${PASSWORD}`, '--entrypoint', 'sh', 'postgres:17-alpine', '-c', boot], { encoding: 'utf8' })
+        '-e', 'TLS_CRT', '-e', 'TLS_KEY', '-e', `POSTGRES_PASSWORD=${PASSWORD}`, '--entrypoint', 'sh', 'postgres:17-alpine', '-c', boot], { encoding: 'utf8', env: tlsEnv })
       if (started.status === 0) break
       spawnSync('docker', ['rm', '-fv', container], { stdio: 'ignore' })
       if (attempt >= 5 || !/address already in use|port is already allocated/i.test(started.stderr)) assert.fail(started.stderr)

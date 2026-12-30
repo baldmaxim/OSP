@@ -221,6 +221,10 @@ describe('внешний API «Контрагенты»: чтение на на�
     throw new Error(`в журнале вызовов не появились ожидаемые строки: ${rows.length} из ${n}: ${JSON.stringify(rows.map((r) => [r.status, r.reason]))}`)
   }
 
+  // Строка журнала каждого запроса пишется после ответа, без ожидания и своей транзакцией, поэтому соседние строки могут поменяться местами.
+  // Сверяется весь набор без учёта порядка: каждая ожидаемая строка на месте (столько раз, сколько ждём), лишних нет.
+  const anyOrder = (rows) => rows.map((row) => JSON.stringify(row)).sort()
+
   // Дождаться записей журнала вызовов: psql в тестах работает синхронно и блокирует цикл событий, а запись журнала держит строку ключа.
   const settle = () => Promise.all(apps.map((instance) => instance.apiKeys.idle()))
 
@@ -691,9 +695,9 @@ describe('внешний API «Контрагенты»: чтение на на�
     assertError(await get(BASE, key), 401, 'OSP_API_KEY_REVOKED')
     // Журнал: отказы записаны с причиной, успешные вызовы — без.
     const journal = await calls(key, 8)
-    assert.deepEqual(journal.map((c) => [c.status, c.reason]), [
+    assert.deepEqual(anyOrder(journal.map((c) => [c.status, c.reason])), anyOrder([
       [200, ''], [401, 'expired'], [200, ''], [401, 'revoked'], [401, 'revoked'], [401, 'revoked'], [401, 'revoked'], [401, 'revoked'],
-    ])
+    ]))
   })
 
   it('журнал вызовов: ресурс — код права метода, у проверки ключа — counterparties_me; строки, причина, адрес; ключа в журнале и в журнале службы нет', async () => {
@@ -707,7 +711,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assertError(await get(`${BASE}/${ids.alpha}?x=1`, key), 400, 'OSP_BAD_REQUEST')
     assertError(await get(`${BASE}?limit=0`, key), 400, 'OSP_BAD_REQUEST')
     const seen = await calls(key, 8)
-    assert.deepEqual(seen.map((c) => [c.resource, c.status, c.rows, c.reason]), [
+    assert.deepEqual(anyOrder(seen.map((c) => [c.resource, c.status, c.rows, c.reason])), anyOrder([
       ['counterparties_read', 200, 4, ''],
       ['counterparties_read', 200, 1, ''],
       ['counterparties_focus_read', 200, 1, ''],
@@ -716,7 +720,7 @@ describe('внешний API «Контрагенты»: чтение на на�
       ['counterparties_read', 404, 0, 'not_found'],
       ['counterparties_read', 400, null, 'bad_param'],
       ['counterparties_read', 400, null, 'bad_param'],
-    ])
+    ]))
     assert.ok(seen.every((c) => c.resource.startsWith('counterparties') && c.ip))
     assert.ok(!logs.join('\n').includes(key.secret.slice(12)), 'ключа нет в журнале службы')
     assert.ok(!logs.join('\n').includes(K.all.secret.slice(12)))
@@ -735,7 +739,7 @@ describe('внешний API «Контрагенты»: чтение на на�
     assert.equal(over.headers['retry-after'], '60')
     assert.equal((await get(`${BASE}?limit=1`, b, { target: limited })).statusCode, 200, 'предел — на ключ')
     const journal = await calls(a, 4)
-    assert.deepEqual(journal.slice(-1).map((c) => [c.status, c.reason]), [[429, 'rate_limit']])
+    assert.deepEqual(anyOrder(journal.map((c) => [c.status, c.reason])), anyOrder([[200, ''], [200, ''], [200, ''], [429, 'rate_limit']]))
     // Неверный ключ тратит предел адреса; третья попытка с этого адреса — 429 даже с верным ключом.
     for (let i = 0; i < 2; i++) assertError(await get(BASE, null, { target: limited, headers: { 'x-api-key': 'osp_неверный' }, remoteAddress: '203.0.113.9' }), 401, 'OSP_API_KEY_INVALID')
     const blocked = await get(BASE, b, { target: limited, remoteAddress: '203.0.113.9' })
@@ -864,10 +868,10 @@ describe('внешний API «Контрагенты»: чтение на на�
     assertError(over, 429, 'OSP_RATE_LIMIT')
     assert.equal(over.headers['retry-after'], '60')
     const journal = await calls(key)
-    assert.deepEqual(journal.map((c) => [c.resource, c.status, c.reason]), [
+    assert.deepEqual(anyOrder(journal.map((c) => [c.resource, c.status, c.reason])), anyOrder([
       ['counterparties_focus_read', 403, 'forbidden_resource'], ['counterparties_focus_read', 403, 'forbidden_resource'], ['counterparties_focus_read', 403, 'forbidden_resource'],
       ['counterparties_read', 200, ''], ['counterparties_focus_read', 429, 'rate_limit'],
-    ])
+    ]))
     // Ключ другого семейства по-прежнему тратит предел неверных ключей адреса (он не «подлинный» для этого API).
     const blockedIp = '203.0.113.52'
     for (let i = 0; i < 2; i++) assertError(await get(BASE, K.rates, { target: limited, remoteAddress: blockedIp }), 403, 'OSP_API_KEY_SCOPE')

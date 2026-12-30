@@ -12,28 +12,40 @@ fi
 echo "pre-push: lint…";            npm run --silent lint
 echo "pre-push: check:transport…"; npm run --silent check:transport
 echo "pre-push: check:estimate-versions…"; npm run --silent check:estimate-versions
-echo "pre-push: test:api…";        npm run --silent test:api > /tmp/osp-pre-push.$$.log 2>&1 || {
-  grep -E '^✖|✖|not ok|Error' /tmp/osp-pre-push.$$.log | head -n 30 >&2
-  rm -f /tmp/osp-pre-push.$$.log
-  echo "pre-push: тесты своего API не прошли — отправка остановлена" >&2
+# Журналы прогонов — в своей папке у каждого запуска (параллельные хуки не делят файл, чужой файл в /tmp не мешает).
+# Удаляются только после успеха: при падении весь журнал остаётся на диске, путь печатается.
+logs=$(mktemp -d "${TMPDIR:-/tmp}/osp-pre-push.XXXXXX")
+
+failed() { # журнал, что не прошло
+  grep -E '^✖|✖|not ok|Error' "$1" | head -n 30 >&2 || true
+  echo "pre-push: $2 — отправка остановлена" >&2
+  echo "pre-push: полный журнал: $1" >&2
   exit 1
 }
-rm -f /tmp/osp-pre-push.$$.log
+
+echo "pre-push: test:api…"
+npm run --silent test:api > "$logs/test-api.log" 2>&1 || failed "$logs/test-api.log" "тесты своего API не прошли"
 # Миграция сверки с SIGNAL на слепке схемы прода (замки охвата, права функций, откат) — её проверяет только этот тест.
 # Нужен PostgreSQL (PG_BIN или Docker); без него тест пропускается — это не проверка, о чём сказано явно.
 echo "pre-push: signal-migration…"
-log=/tmp/osp-pre-push-signal.$$.log
-node --test tests/db/signal-migration.test.mjs > "$log" 2>&1 || {
-  grep -E '^✖|✖|not ok|Error' "$log" | head -n 30 >&2
-  rm -f "$log"
-  echo "pre-push: миграция сверки с SIGNAL не прошла — отправка остановлена" >&2
-  exit 1
-}
-skipped=$(grep -Eo '^# skipped [0-9]+|ℹ skipped [0-9]+' "$log" | grep -Eo '[0-9]+$' | tail -n 1)
-rm -f "$log"
-if [ "${skipped:-0}" != "0" ]; then
-  echo "pre-push: signal-migration пропущен ($skipped) — нет PostgreSQL; миграция НЕ проверена" >&2
-  echo "pre-push: остальное зелёное"
+node --test tests/db/signal-migration.test.mjs > "$logs/signal-migration.log" 2>&1 \
+  || failed "$logs/signal-migration.log" "миграция сверки с SIGNAL не прошла"
+
+# Пропуски с причинами — в конце, чтобы их было видно. На код выхода они не влияют.
+if ! api_skips=$(node scripts/test-skips.mjs "$logs/test-api.log") \
+  || ! signal_skips=$(node scripts/test-skips.mjs "$logs/signal-migration.log"); then
+  echo "pre-push: проверки прошли, но пропуски посчитать не удалось; журналы: $logs" >&2
   exit 0
 fi
-echo "pre-push: всё зелёное"
+rm -rf "$logs"
+if [ -z "$api_skips$signal_skips" ]; then
+  echo "pre-push: всё зелёное"
+  exit 0
+fi
+echo "pre-push: пропущенные тесты — это НЕ проверка:" >&2
+[ -z "$api_skips" ] || printf 'pre-push: test:api:\n%s\n' "$api_skips" >&2
+if [ -n "$signal_skips" ]; then
+  printf 'pre-push: signal-migration:\n%s\n' "$signal_skips" >&2
+  echo "pre-push: signal-migration пропущен — миграция НЕ проверена" >&2
+fi
+echo "pre-push: остальное зелёное"

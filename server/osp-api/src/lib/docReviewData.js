@@ -319,6 +319,12 @@ function requestCorpusHash(contractId, requestFiles, registry) {
 
 // Значения old/new записи истории: у поля created_by_name это имя человека — без почты; у manual_assignees — массив имён, внесённых
 // текстом: элементы с «@» убираются так же, как из manualAssignees.
+// Тип заявки в контракте — прежние три значения: новые типы доски (20270430) отдаются тем из них, чьё поведение повторяют (как
+// doc_check_type_base в базе). Программа выгрузки знает только их и строит по ним имена папок.
+export const REQUEST_TYPE_BASE = {
+  check_contract: 'dp', check_sale: 'dp', check_ds: 'ds',
+  conclude_dp: 'dp_conclusion', conclude_sale: 'dp_conclusion', conclude_other: 'dp_conclusion',
+}
 const historyValue = (field, value) => {
   if (field === 'created_by_name') return plainName(value ?? null)
   if (field === 'manual_assignees' && Array.isArray(value)) return manualNames(value)
@@ -373,7 +379,7 @@ async function assembleRequests(raw, project = (pkg) => pkg, registrySource = ra
     const request = {
       id: r.id,
       number: num(r.request_number),
-      type: r.doc_type,
+      type: REQUEST_TYPE_BASE[r.doc_type] ?? r.doc_type,
       status: r.status,
       priority: r.priority ?? null,
       labels: r.labels || [],

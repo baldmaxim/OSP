@@ -52,7 +52,9 @@ describe('замок сайта и PostgREST по сокету', { skip }, () =>
     ;({ buildApp, defaultDeps } = await import(path.join(SERVER, 'src', 'app.js')))
     ;({ parseWebGate } = await import(path.join(SERVER, 'src', 'config.js')))
     ;({ unixSocketFetch, parseUpstream } = await import(path.join(SERVER, 'src', 'lib', 'upstreamFetch.js')))
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'osp-gate-'))
+    // Путь unix-сокета — не длиннее 107 байт: при длинном TMPDIR каталог сокета берётся в /tmp.
+    const fits = Buffer.byteLength(path.join(os.tmpdir(), 'osp-gate-XXXXXX', 'pgrst.sock')) <= 107
+    tmp = fs.mkdtempSync(path.join(fits ? os.tmpdir() : '/tmp', 'osp-gate-'))
     sock = path.join(tmp, 'pgrst.sock')
     server = http.createServer((req, res) => {
       const chunks = []
@@ -66,7 +68,8 @@ describe('замок сайта и PostgREST по сокету', { skip }, () =>
         setTimeout(() => res.end('{"id":2}]'), 20)
       })
     })
-    await new Promise((r) => server.listen(sock, r))
+    // Ошибка listen должна ронять набор, а не оставлять его ждать вечно.
+    await new Promise((resolve, reject) => server.once('error', reject).listen(sock, resolve))
   })
   after(async () => {
     await app?.close()

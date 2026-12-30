@@ -2512,7 +2512,11 @@ components:
           type: [string, "null"]
     RequestType:
       type: string
-      description: Тип заявки
+      description: |
+        Тип заявки. На портале с 29.12.2026 шесть типов, здесь — прежние три значения: `dp` — проверка договора (подряда, услуг,
+        аренды, реализации), `ds` — проверка доп. соглашения, `dp_conclusion` — заключение договора (подряда, реализации, прочего).
+        В истории (`field: doc_type`) — коды портала: `check_contract`, `check_sale`, `check_ds`, `conclude_dp`, `conclude_sale`,
+        `conclude_other`, у прежних заявок — `dp`, `ds`, `dp_conclusion`.
       enum: [dp, ds, dp_conclusion]
       x-dictionary:
         - { value: dp, title: Проверка договора подряда }

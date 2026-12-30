@@ -29,9 +29,10 @@ async function template() {
   return { keys: IMPORT_COLUMNS.map((c) => c.key), headers: TEMPLATE_HEADERS }
 }
 
-function workbook({ keys, headers }) {
+// rows — строки файла вместо обычных двух (договор и ДС).
+function workbook({ keys, headers }, rows = null) {
   const line = (values) => keys.map((k) => values[k] ?? '')
-  const ws = XLSX.utils.aoa_to_sheet([
+  const ws = XLSX.utils.aoa_to_sheet(rows ? [headers, ...rows.map(line)] : [
     headers,
     line({ record_type: 'Договор', contract_number: 'ИМП-77', contract_date: '01.11.2026', counterparty_name: 'Подрядчик 02',
       object_name: 'ЖК «Северный квартал»', handled_by_us: 'Нет' }),
@@ -94,6 +95,43 @@ describe('Импорт договоров из Excel пишет «Создани
       assert.deepEqual(dp.value, { source: 'import', file: FILE, row: 2 })
       assert.ok(ds, JSON.stringify(events))
       assert.equal(ds.description, `Создано ДС на дополнительные работы № 9 к документу ID 1. Документ загружен импортом из Excel: «${FILE}», строка 3.`)
+      assert.deepEqual(errors, [])
+    } finally {
+      await context.close().catch(() => {})
+    }
+  })
+
+  // Миграция 20270431: повтор полного номера — ошибка строки (раньше — предупреждение), номер файла принимается от любого, кто
+  // правит реестр, пустой остаётся пустым.
+  it('номер следит база: повтор в реестре и в самом файле — ошибки строк; номер файла и пустой создаются как есть', async () => {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1600, height: 1000 } })
+    const page = await context.newPage()
+    const errors = []
+    page.on('pageerror', (e) => errors.push(e.message))
+    try {
+      await page.addInitScript(() => { try { localStorage.clear() } catch { /* нет */ } })
+      await page.goto(`${stand.url}?${QUERY}&contractNumbering=auto&asRole=lawyer`)
+      await page.locator('.contracts-table tbody tr.contract-row').first().waitFor({ timeout: 120000 })
+      await page.locator('.contracts-docs-btn').click()
+      await page.locator('.tdm-card', { hasText: 'Импорт из Excel' }).click()
+      await page.waitForFunction(() => document.querySelector('.cim-modal input[type="file"]')?.disabled === false, null, { timeout: 60000 })
+      const dp = (contract_number, counterparty_name) => ({ record_type: 'Договор', contract_number, contract_date: '01.11.2026', counterparty_name,
+        object_name: 'ЖК «Северный квартал»', handled_by_us: 'Нет' })
+      await page.locator('.cim-modal input[type="file"]').setInputFiles({ name: FILE, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: workbook(tpl, [dp('№ 1/26', 'Подрядчик 02'), dp('ИМП-78', 'Подрядчик 03'), dp('имп - 78', 'Подрядчик 04'), dp('', 'Подрядчик 05')]) })
+      const confirm = page.locator('.cim-footer .btn-primary', { hasText: 'Завершить импорт' })
+      await confirm.waitFor({ timeout: 60000 })
+      const text = await page.locator('.cim-modal').innerText()
+      assert.match(text, /Номер «№ 1\/26» уже есть у договора ID 1(?!\d)/)
+      assert.match(text, /Номер «имп - 78» уже есть в строке 3 этого файла/)
+      // Пустой номер, как и раньше, требует подтверждения.
+      assert.match(text, /Пустой номер останется пустым/)
+      await page.locator('.cim-modal button', { hasText: 'Отметить все' }).click()
+      assert.equal((await confirm.innerText()).trim(), 'Завершить импорт (2)', text)
+      await confirm.click()
+      await page.locator('.cim-result-big', { hasText: 'Создано договоров: 2' }).waitFor({ timeout: 60000 })
+      const made = await page.evaluate(() => window.__fakeDb.contracts.filter((c) => c.number_source === 'import').map((c) => c.contract_number))
+      assert.deepEqual(made, ['ИМП-78', null])
       assert.deepEqual(errors, [])
     } finally {
       await context.close().catch(() => {})

@@ -4,7 +4,7 @@ import { db } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
 import { fetchEmployees, employeesById } from '../../services/employees'
 import {
-  DOC_CHECK_SELECTS, DOC_CHECK_STATUSES, DOC_CHECK_STATUS_LABEL, DOC_TYPE_LABEL, isMissingBoardColumn,
+  DOC_CHECK_SELECTS, DOC_CHECK_STATUSES, DOC_CHECK_STATUS_LABEL, DOC_TYPES, DOC_TYPE_LABEL, isMissingBoardColumn,
 } from '../../utils/docCheckHelpers'
 import { KP_GRANULARITY, formatDuration, periodStarts } from '../../utils/kpStats'
 import {
@@ -33,11 +33,11 @@ const DEPTS = [
   { id: 'main_construction', name: 'Основное строительство' },
   { id: 'warranty_service', name: 'Гарантийный отдел' },
 ]
-const DOC_TYPES = [{ id: 'dp', name: 'ДП' }, { id: 'ds', name: 'ДС' }, { id: 'dp_conclusion', name: 'Заключение ДП' }]
+const DOC_TYPE_OPTIONS = DOC_TYPES.map(t => ({ id: t.value, name: t.option }))
 const MATRIX_ROWS = [
   { key: 'created', label: 'Создано заявок', group: 'Поток заявок' },
-  { key: 'createdDp', label: 'ДП', sub: true },
-  { key: 'createdDs', label: 'ДС', sub: true },
+  { key: 'createdDp', label: 'Договоры', sub: true },
+  { key: 'createdDs', label: 'Доп. соглашения', sub: true },
   { key: 'taken', label: 'Взято в работу', hint: 'Первый перенос из «Новых заявок» — по истории заявки' },
   { key: 'completed', label: 'Завершено', hint: 'По дате переноса в «Завершено» в истории заявки' },
 ]
@@ -57,7 +57,7 @@ function GroupTable({ rows, nameTitle, empty, limit = null }) {
               ))}
               {hasOther && <th className="num" title="Статус вне списка колонок доски">Другой</th>}
               <th className="num">Всего</th>
-              <th className="num" title="Договоры подряда / дополнительные соглашения">ДП / ДС</th>
+              <th className="num" title="Договоры (проверка и заключение) / дополнительные соглашения">Дог. / ДС</th>
               <th className="num" title="Срок прошёл, заявка не в «Завершено»">Просрочено</th>
               <th className="bar-col">Завершено, доля</th>
             </tr>
@@ -81,8 +81,8 @@ function GroupTable({ rows, nameTitle, empty, limit = null }) {
   )
 }
 
-// fixedDocType — отчёт только по одному виду (подвкладка «Заключение ДП», 19.11.2026: заявки на заключение ДП — карточки этой доски).
-function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocType = null }) {
+// fixedDocBase — отчёт только по одной группе типов (подвкладка «Заключение договоров»: три новых типа и архивное «Заключение ДП»).
+function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocBase = null }) {
   const [rows, setRows] = useState([])
   const [events, setEvents] = useState([])
   const [employees, setEmployees] = useState(() => new Map())
@@ -93,7 +93,7 @@ function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocTyp
   const [dept, setDept] = useState('all')
   const [objectId, setObjectId] = useState('all')
   const [assignee, setAssignee] = useState('all')
-  const [docType, setDocType] = useState(fixedDocType || 'all')
+  const [docType, setDocType] = useState('all')
   const [granularity, setGranularity] = useState('month')
   // Какая выборка подошла базе (колонки доски, карточки, номер): при «Обновить» заведомо неподходящие не повторяем.
   const selectAt = useRef(0)
@@ -162,16 +162,16 @@ function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocTyp
     depts: DEPTS.filter(d => rows.some(r => !r.deleted_at && r.objects?.status === d.id)),
   }), [rows, staff])
   const filtered = useMemo(
-    () => filterDocCheckRequests(rows, { dept, objectId, assignee: knowsAssignees ? assignee : 'all', docType }, staff),
-    [rows, dept, objectId, assignee, docType, staff, knowsAssignees])
+    () => filterDocCheckRequests(rows, { dept, objectId, assignee: knowsAssignees ? assignee : 'all', docType, docBase: fixedDocBase || 'all' }, staff),
+    [rows, dept, objectId, assignee, docType, fixedDocBase, staff, knowsAssignees])
   // «Сейчас» фиксируется вместе с загрузкой: числа не меняются сами, пока страница открыта.
   const now = useMemo(() => loadedAt || new Date(), [loadedAt])
   const s = useMemo(() => computeDocCheckStats(filtered, times, staff, now), [filtered, times, staff, now])
   const dynamics = useMemo(() => buildDocCheckDynamics(filtered, times, granularity, now), [filtered, times, granularity, now])
   const starts = periodStarts(now)
 
-  const fActive = dept !== 'all' || objectId !== 'all' || assignee !== 'all' || (!fixedDocType && docType !== 'all')
-  const reset = () => { setDept('all'); setObjectId('all'); setAssignee('all'); setDocType(fixedDocType || 'all') }
+  const fActive = dept !== 'all' || objectId !== 'all' || assignee !== 'all' || docType !== 'all'
+  const reset = () => { setDept('all'); setObjectId('all'); setAssignee('all'); setDocType('all') }
   const statusSegments = [
     ...DOC_CHECK_STATUSES.map(st => ({
       label: STATUS_LEGEND[st.value] || st.label, title: st.label, color: STATUS_COLOR[st.value], value: s.byStatus[st.value] || 0,
@@ -188,7 +188,7 @@ function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocTyp
         {options.depts.length > 1 && <FilterChip label="Отдел" value={dept} onChange={setDept} options={options.depts} />}
         <FilterChip label="Объект" value={objectId} onChange={setObjectId} options={options.objects} />
         {knowsAssignees && <FilterChip label="Исполнитель" value={assignee} onChange={setAssignee} options={options.people} />}
-        {!fixedDocType && <FilterChip label="Документ" value={docType} onChange={setDocType} options={DOC_TYPES} allLabel="Все документы" />}
+        {!fixedDocBase && <FilterChip label="Документ" value={docType} onChange={setDocType} options={DOC_TYPE_OPTIONS} allLabel="Все документы" />}
         {fActive && <button type="button" className="rf-reset" onClick={reset}>Сбросить</button>}
         <div className="kps-toolbar-end">
           {loadedAt && (
@@ -215,8 +215,8 @@ function DocCheckStats({ scopedObjectIds = [], canOpenBoard = false, fixedDocTyp
               <div className="kpi-value">{s.total}</div>
               <div className="kpi-foot">
                 {[
-                  fixedDocType ? '' : `ДП: ${s.byType.dp} · ДС: ${s.byType.ds}`,
-                  !fixedDocType && s.byType.dp_conclusion > 0 ? `заключение ДП: ${s.byType.dp_conclusion}` : '',
+                  fixedDocBase ? '' : `договоры: ${s.byType.dp} · ДС: ${s.byType.ds}`,
+                  !fixedDocBase && s.byType.dp_conclusion > 0 ? `заключение договоров: ${s.byType.dp_conclusion}` : '',
                   s.archived > 0 ? `в архиве: ${s.archived}` : '',
                   s.deleted > 0 ? `в «Удалённых»: ${s.deleted}` : '',
                 ].filter(Boolean).join(' · ')}

@@ -11,7 +11,7 @@ import { createEstimatPublicationStore,createEstimatPublicationStorage } from '.
 import { createEstimatLiveStore } from '../../server/osp-api/src/lib/estimatLiveStore.js'
 import { buildEstimatBasis } from '../../server/osp-api/src/shared/estimatLiveDiff.js'
 import * as book from '../../server/osp-api/src/shared/estimatVorBook.js'
-import { buildEstimatVorBook } from '../tender/lib/estimat-vor-machine-book.mjs'
+import { buildEstimatVorBook,snapshotFromBasis } from '../tender/lib/estimat-vor-machine-book.mjs'
 import { bookSample } from '../tender/lib/estimat-book-samples.mjs'
 import { vorFilesForImport,planFileImports,shadowedTabNames,currentSourceViews } from '../../server/osp-api/src/shared/supplyAutoImport.js'
 import { parseInChild,createSupplyImport } from '../../server/osp-api/src/lib/supplyImport.js'
@@ -104,7 +104,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
   async function newRelease(f,data=f.data,publicationError) {
     if(data!==f.data) {await liveStore.saveContent(target(f),data,{checkedAt:tick(),etag:ETAG,intervalSec:60});f.data=data}
     const r=id(++serial),basisId=id(++serial),b=buildEstimatBasis(data),snapshot=book.createEstimatReleaseSnapshot(data)
-    const bytes=buildEstimatVorBook(snapshot),verified=book.verifyEstimatVorBook(bytes,snapshot)
+    const bytes=buildEstimatVorBook(snapshot)
     const key='estimat-releases/'+f.tender+'/'+f.slot+'/'+r+'.xlsx'
     files.set(key,{bytes:Buffer.from(bytes),sha256:sha(bytes),etag:ETAG})
     await db.write(null,async tx=>{
@@ -117,7 +117,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
         values($1,$2,$3,(select coalesce(max(seq),0)+1 from osp_private.estimat_vor_releases where slot_id=$2),$4,$5,$6,$7)`,
       [r,f.slot,f.link,data.contentToken,book.ESTIMAT_VOR_GENERATOR_VERSION,key,U.edit])
       await tx.query(`update osp_private.estimat_vor_releases set status='ready',basis_id=$2,file_sha256=$3,file_size=$4,snapshot_sha256=$5,
-        publication_checked=true,publication_error=$6 where id=$1`,[r,basisId,sha(bytes),bytes.length,sha(JSON.stringify(snapshot)),publicationError??verified.publicationError])
+        publication_checked=true,publication_error=$6 where id=$1`,[r,basisId,sha(bytes),bytes.length,sha(JSON.stringify(snapshot)),publicationError??(data.rows.length?null:'empty')])
       await tx.query('update osp_private.estimat_vor_links set last_release_id=$2,ack_basis_id=$3 where id=$1',[f.link,r,basisId])
       await tx.query('update osp_private.tender_vor_slots set row_version=row_version+1 where id=$1',[f.slot])
     })
@@ -415,7 +415,7 @@ describe('Э8а: PostgreSQL 17, публикации, W и атомарный К
     const expected=await one(`select rows,filters,content_token as "contentToken",hash_schema_version as "hashSchemaVersion",
       source_name as "sourceName",source_archived as "sourceArchived",source_deletion_marked as "sourceDeletionMarked"
       from osp_private.estimat_vor_bases where id=$1`,[release.basis_id])
-    const snapshot=book.releaseSnapshotFromBasis(expected,{projectId:f.data.projectId,estimateId:f.data.estimateId,sourceVorId:f.data.vorId,sourceVorNo:f.data.vorNo})
+    const snapshot=snapshotFromBasis(expected,{projectId:f.data.projectId,estimateId:f.data.estimateId,sourceVorId:f.data.vorId,sourceVorNo:f.data.vorNo})
     assert.equal(sha(JSON.stringify(snapshot)),release.snapshot_sha256)
     const works=position.filter(x=>x.code==='Р'),materials=position.filter(x=>x.code==='мат.')
     assert.deepEqual(works.map(x=>x.source_item_id),expected.rows.map(x=>x.itemId.toLowerCase()))

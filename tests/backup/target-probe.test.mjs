@@ -99,13 +99,16 @@ describe('Разведка выданной базы: только чтение,
     ssl(['req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-keyout', 'server.key', '-out', 'server.csr'])
     fs.writeFileSync(path.join(certs, 'ext.cnf'), 'subjectAltName=DNS:localhost,IP:127.0.0.1\n')
     ssl(['x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', '-extfile', 'ext.cnf', '-out', 'server.crt'])
-    spawnSync('chmod', ['-R', 'a+rX', tmp])
-    // Ключ сервера должен принадлежать postgres: копируем внутрь контейнера до запуска.
-    const boot = 'cp /certs/server.crt /certs/server.key /var/lib/postgresql/ && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key'
+    const pem = (name) => fs.readFileSync(path.join(certs, name), 'utf8')
+    const tlsEnv = { ...process.env, TLS_CRT: pem('server.crt'), TLS_KEY: pem('server.key') }
+    // Сертификат и ключ (одноразовые, тестовые) уходят в контейнер переменными окружения, а не томом: Docker из snap не видит
+    // /tmp. Файлы пишутся до запуска сервера — ключ должен принадлежать postgres.
+    const boot = 'printf %s "$TLS_CRT" > /var/lib/postgresql/server.crt && printf %s "$TLS_KEY" > /var/lib/postgresql/server.key'
+      + ' && chown postgres:postgres /var/lib/postgresql/server.crt /var/lib/postgresql/server.key'
       + ' && chmod 600 /var/lib/postgresql/server.key && exec docker-entrypoint.sh postgres -c fsync=off -c ssl=on'
       + ' -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key'
     const started = spawnSync('docker', ['run', '-d', '--rm', '--name', container, '-p', `127.0.0.1:${port}:5432`,
-      '-v', `${certs}:/certs:ro`, '-e', `POSTGRES_PASSWORD=${ADMIN_PASS}`, '--entrypoint', 'sh', 'postgres:17-alpine', '-c', boot], { encoding: 'utf8' })
+      '-e', 'TLS_CRT', '-e', 'TLS_KEY', '-e', `POSTGRES_PASSWORD=${ADMIN_PASS}`, '--entrypoint', 'sh', 'postgres:17-alpine', '-c', boot], { encoding: 'utf8', env: tlsEnv })
     assert.equal(started.status, 0, started.stderr)
     let ready = false
     for (let i = 0; i < 240 && !ready; i++) {

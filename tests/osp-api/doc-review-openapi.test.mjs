@@ -468,6 +468,20 @@ describe('OpenAPI выгрузки заявок ДП/ДС и инструкци�
     assert.deepEqual(components.schemas.RequestType.enum, ['dp', 'ds', 'dp_conclusion'])
   })
 
+  it('шесть новых типов доски (20270430) отдаются прежними тремя значениями — как doc_check_type_base в базе', async () => {
+    const { REQUEST_TYPE_BASE } = await import(path.join(SERVER, 'src', 'lib', 'docReviewData.js'))
+    const sql = read('migration', 'yandex', '20270430_doc_check_doc_types.sql')
+    const all = literals(sql, /doc_type IN \(([^)]*)\)\)/)
+    assert.equal(all.length, 9)
+    const base = Object.fromEntries([...sql.matchAll(/WHEN p IN \(([^)]*)\) THEN '(\w+)'/g)]
+      .flatMap(([, list, to]) => [...list.matchAll(/'(\w+)'/g)].map((m) => [m[1], to])))
+    assert.deepEqual(Object.keys(base).sort(), [...all].sort(), 'у каждого типа колонки есть поведение')
+    for (const type of all) {
+      assert.equal(REQUEST_TYPE_BASE[type] ?? type, base[type], type)
+      assert.ok(REQUEST_TYPES.includes(base[type]), type)
+    }
+  })
+
   it('словарь: статусы журнала обработки — CHECK таблицы миграции 20270406, код сервера и перечень тестов; значения схемы — enum', async () => {
     const { PROCESSING_STATUSES } = await import(path.join(SERVER, 'src', 'lib', 'docReviewProcessing.js'))
     const check = literals(read('migration', 'yandex', '20270406_doc_check_request_processing.sql'), /doc_check_request_processing_status_check CHECK \(status IN \(([^)]*)\)\)/)
