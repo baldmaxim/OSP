@@ -1,7 +1,8 @@
 // Подмена маршрутов «ИИ-анализа» заявки ДП/ДС для стенда (server/osp-api/src/routes/docCheckAi.js, договор —
 // docs/DOC_CHECK_AI.md, разд. 2). Без параметра window.fetch не трогается: маршрутов нет, как на прежнем портале.
 //   docCheckAi=1         — маршруты есть; шесть состояний: dcr-1 — анализа нет, dcr-2 — готов (два файла анализа и два файла
-//                          портала), dcr-3 — устарел, dcr-4 — в очереди, dcr-5 — в работе, dcr-6 — сбой;
+//                          портала), dcr-3 — устарел, dcr-4 — в очереди, dcr-5 — в работе, dcr-6 — сбой; основного договора
+//                          (contract) в них нет — его ставит тест: __docAi.contract(state, { selected, source, options });
 //   docCheckAi=missing   — 503 (выключено или нет миграции); =notfound — 404; =forbidden — 403; =offline — нет сети.
 // Управление — window.__docAi: calls ({ method, path, body }), states (Map), set(id, правка), offline, next — очередь
 // ответов вне очереди ({ method, status, body }), hold(method) / release() — задержать ответы (тело собирается при
@@ -42,7 +43,7 @@ function install() {
   window.__fakeFiles = { ...(window.__fakeFiles || {}), 'doc-check-requests/dcr-2/concept.pdf': PDF, 'contracts/k-1/graph.pdf': PDF }
 
   const job = (state, extra = {}) => ({ id: 'job-1', state, requestedBy: ME, requestedAt: '2026-12-28T12:30:00.000Z', startedAt: null, failedAt: null, failure: null, ...extra })
-  const empty = (requestId) => ({ requestId, readOnly: false, job: null, result: null, outdated: false, comment: null, commentVersion: 0 })
+  const empty = (requestId) => ({ requestId, readOnly: false, job: null, result: null, outdated: false, contract: null, comment: null, commentVersion: 0 })
   const seed = (id, patch) => api.states.set(id, { ...empty(id), ...patch })
   seed('dcr-2', { result: result(), comment: { text: 'Аванс 20 % подтверждён, подрядчику отправлен запрос.', by: 'Юристова М. А.', at: '2026-12-28T12:05:00.000Z' }, commentVersion: 2 })
   seed('dcr-3', { result: result(), outdated: true })
@@ -53,6 +54,7 @@ function install() {
   const stateOf = (id) => api.states.get(id) || empty(id)
   api.set = (id, patch) => api.states.set(id, { ...stateOf(id), ...patch })
   api.job = job
+  api.contract = (state, { selected = null, source = null, options = [] } = {}) => ({ state, selected, source, options })
 
   const conflict = (s) => [409, { error: 'Комментарий уже изменён другим пользователем', code: 'comment_conflict', comment: s.comment, commentVersion: s.commentVersion }]
   const commented = (id, text) => ({ comment: text ? { text, by: ME, at: new Date().toISOString() } : null, commentVersion: stateOf(id).commentVersion + 1 })
@@ -80,11 +82,14 @@ function install() {
     }
     if (part === 'job' && method === 'POST') {
       if (active) return [409, { error: 'Заявка на анализ уже ждёт или в работе', code: 'job_active' }]
+      const picked = s.contract?.options.find((c) => c.id === body.contractId)
+      if (body.contractId && !picked) return [409, { error: 'Список договоров изменился — выберите договор ещё раз', code: 'contract_changed' }]
       if ('comment' in body) {
         if (body.commentVersion !== s.commentVersion) return conflict(s)
         api.set(id, commented(id, body.comment.trim()))
       }
       api.set(id, { job: job('waiting') })
+      if ('contractId' in body) api.set(id, { contract: { ...s.contract, selected: picked || null, source: picked ? 'lawyer' : null } })
       return [201, stateOf(id)]
     }
     if (part === 'job' && method === 'DELETE') {

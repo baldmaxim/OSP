@@ -2,7 +2,7 @@
 // Юрист или администратор; охват заявки решает база: вне охвата и несуществующая — одинаковый 404.
 //
 //   GET    /api/doc-check-ai/requests/:requestId          — состояние: задание, вердикт с файлами, комментарий;
-//   POST   /api/doc-check-ai/requests/:requestId/job      — оставить заявку на анализ или запросить повторно: { comment?, commentVersion? };
+//   POST   /api/doc-check-ai/requests/:requestId/job      — оставить заявку на анализ или запросить повторно: { comment?, commentVersion?, contractId? };
 //   DELETE /api/doc-check-ai/requests/:requestId/job      — отозвать ждущую заявку;
 //   PUT    /api/doc-check-ai/requests/:requestId/comment  — комментарий юриста: { text, version }, пустой текст удаляет;
 //   GET    /api/doc-check-ai/files/:fileId/link           — временная ссылка на файл анализа (?download=1 — скачивание).
@@ -35,12 +35,13 @@ const RETRY_AFTER_SECONDS = 60
 const commentText = z.string().transform((v) => v.trim())
   .refine((v) => [...v].length <= COMMENT_MAX_LENGTH && !v.includes('\u0000') && v.isWellFormed())
 const version = z.number().int().min(0).max(2_147_483_647)
-const JOB_BODY = z.object({ comment: commentText.optional(), commentVersion: version.optional() }).strict()
+// contractId — основной договор заявки на ДС: UUID — выбрал юрист, null — без договора, нет поля — находит портал.
+const JOB_BODY = z.object({ comment: commentText.optional(), commentVersion: version.optional(), contractId: uuid.nullable().optional() }).strict()
   .refine((v) => (v.comment === undefined) === (v.commentVersion === undefined))
 const COMMENT_BODY = z.object({ text: commentText, version }).strict()
 // Перечни полей для снимка прав (lib/access.js). Они ничего не отклоняют и не отбрасывают: тело проверяют JOB_BODY и COMMENT_BODY выше,
 // с отказом в общем виде { error, code }.
-const JOB_FIELDS = z.object({ comment: z.unknown().optional(), commentVersion: z.unknown().optional() }).passthrough()
+const JOB_FIELDS = z.object({ comment: z.unknown().optional(), commentVersion: z.unknown().optional(), contractId: z.unknown().optional() }).passthrough()
 const COMMENT_FIELDS = z.object({ text: z.unknown().optional(), version: z.unknown().optional() }).passthrough()
 
 export const DOC_CHECK_AI_TEXT = Object.freeze({
@@ -53,6 +54,7 @@ export const DOC_CHECK_AI_TEXT = Object.freeze({
   jobProcessing: 'Анализ уже выполняется — отозвать нельзя',
   commentConflict: 'Комментарий уже изменён другим пользователем',
   requestDeleted: 'Заявка удалена: только чтение',
+  contractChanged: 'Список договоров изменился — выберите договор ещё раз',
   objectMissing: 'Файла нет в хранилище',
   objectChanged: 'Файл в хранилище изменён после загрузки — открыть его нельзя. Сообщите администратору.',
   storage: 'Хранилище файлов временно недоступно, повторите через минуту',
@@ -67,6 +69,7 @@ const REFUSALS = Object.freeze({
   job_processing: [409, 'job_processing', DOC_CHECK_AI_TEXT.jobProcessing],
   comment_conflict: [409, 'comment_conflict', DOC_CHECK_AI_TEXT.commentConflict],
   request_deleted: [409, 'request_deleted', DOC_CHECK_AI_TEXT.requestDeleted],
+  contract_changed: [409, 'contract_changed', DOC_CHECK_AI_TEXT.contractChanged],
   object_missing: [404, 'not_found', DOC_CHECK_AI_TEXT.objectMissing],
   object_changed: [409, 'OSP_FILE_CHANGED', DOC_CHECK_AI_TEXT.objectChanged],
   readonly: [503, READONLY_CODE, READONLY_TEXT],
@@ -127,7 +130,7 @@ export function registerDocCheckAi(app, { config, db = null, getS3 = null, isRea
   route('GET', DOC_CHECK_AI_STATE_URL, handle(REQUEST_PARAMS, ({ requestId }, who) => store.state(who, requestId)))
 
   route('POST', DOC_CHECK_AI_JOB_URL, handle(REQUEST_PARAMS, ({ requestId, body }, who) =>
-    store.createJob(who, requestId, { comment: body.comment ?? null, version: body.commentVersion ?? null }),
+    store.createJob(who, requestId, { comment: body.comment ?? null, version: body.commentVersion ?? null, contractId: body.contractId }),
   { body: JOB_BODY, status: 201 }), { fields: JOB_FIELDS, bodyLimit: BODY_LIMIT })
 
   route('DELETE', DOC_CHECK_AI_JOB_URL, handle(REQUEST_PARAMS, ({ requestId }, who) => store.withdraw(who, requestId)))

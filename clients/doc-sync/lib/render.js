@@ -169,6 +169,8 @@ export function renderCard({ pkg, layout, contract = null, related = [], missing
   } else if (!contract?.contract) {
     lines.push(`Запись реестра создана (${r.contractId}); её пакет ещё не получен.`, '')
   } else {
+    // Записи из самой заявки нет: портал назвал основной договор, к которому относится ДС.
+    if (contract.contract.requestId !== r.id && r.type === 'ds') lines.push('Запись реестра из заявки не создана. Основной договор, к которому относится ДС:', '')
     for (const item of [contract, ...related.filter((x) => x?.contract && x.contract.id !== contract.contract.id)]) lines.push(...contractLines(item.contract))
     lines.push('')
   }

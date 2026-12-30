@@ -1,7 +1,7 @@
 // Стенд «ИИ-анализа» на настоящем приложении (buildApp) и настоящем PostgreSQL: база doc-check-ai-db.mjs, поддельное хранилище в
 // памяти и помощники запросов сотрудника и ключа выгрузки. Данные вымышленные.
 //
-//   const stand = await startStand()               // { ai: false } — база без миграции 20270422
+//   const stand = await startStand()               // { ai: false } — база без миграции 20270422; { mainContract: false } — без 20270433
 //   await stand.portal('GET', `/requests/${id}`, userId)
 //   await stand.keyApi('PUT', `/analysis/jobs/${job}/claim`, { payload: { corpusHash } })
 //   await stand.stop()
@@ -59,11 +59,11 @@ function memoryS3(S3Client) {
   return { client, objects, calls, hooks }
 }
 
-export async function startStand({ ai = true } = {}) {
+export async function startStand({ ai = true, mainContract = ai } = {}) {
   const { buildApp, defaultDeps } = await import(path.join(SERVER, 'src', 'app.js'))
   const { S3Client } = createRequire(path.join(SERVER, 'package.json'))('@aws-sdk/client-s3')
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-check-ai-'))
-  const db = await startDocCheckAiDb({ ai })
+  const db = await startDocCheckAiDb({ ai, mainContract })
   const s3 = memoryS3(S3Client)
   const hooks = { afterPut: null, beforeCommit: null }
   const apps = []

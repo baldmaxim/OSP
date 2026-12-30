@@ -697,7 +697,8 @@
     "reason": null,
     "body": [
       "comment",
-      "commentVersion"
+      "commentVersion",
+      "contractId"
     ]
   },
   {

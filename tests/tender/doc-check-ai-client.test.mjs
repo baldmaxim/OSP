@@ -27,6 +27,8 @@ describe('Клиент «ИИ-анализа»', () => {
     assert.deepEqual(await api.get('r 1'), STATE)
     await api.request('r 1')
     await api.request('r 1', { comment: '', commentVersion: 3 })
+    await api.request('r 1', { contractId: 'k-1' })
+    await api.request('r 1', { contractId: null })
     await api.cancel('r 1')
     await api.saveComment('r 1', { text: 'Текст', version: 2 })
     assert.equal((await api.link('f/1')).url, 'https://s3.invalid/x')
@@ -35,6 +37,9 @@ describe('Клиент «ИИ-анализа»', () => {
       ['GET', '/api/doc-check-ai/requests/r%201', null],
       ['POST', '/api/doc-check-ai/requests/r%201/job', '{}'],
       ['POST', '/api/doc-check-ai/requests/r%201/job', '{"comment":"","commentVersion":3}'],
+      // null — «Без договора», а не «поле забыли».
+      ['POST', '/api/doc-check-ai/requests/r%201/job', '{"contractId":"k-1"}'],
+      ['POST', '/api/doc-check-ai/requests/r%201/job', '{"contractId":null}'],
       // Сервер ждёт у DELETE тело-объект (authenticate в app.js).
       ['DELETE', '/api/doc-check-ai/requests/r%201/job', '{}'],
       ['PUT', '/api/doc-check-ai/requests/r%201/comment', '{"text":"Текст","version":2}'],
@@ -43,7 +48,7 @@ describe('Клиент «ИИ-анализа»', () => {
     ])
     assert.ok(calls.every((c) => c.credentials === 'same-origin' && c.headers.authorization === 'Bearer tok'))
     // POST и DELETE шлют объект JSON даже без значений: иначе общая проверка входа отвечает 400 «Invalid JSON».
-    assert.deepEqual(calls.filter((c) => c.method !== 'GET').map((c) => c.headers['content-type']), Array(4).fill('application/json'))
+    assert.deepEqual(calls.filter((c) => c.method !== 'GET').map((c) => c.headers['content-type']), Array(6).fill('application/json'))
   })
 
   it('функции нет: 503, 404, 403 и страница сайта вместо ответа (прежний портал)', async () => {

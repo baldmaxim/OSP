@@ -20,6 +20,7 @@
 //     contracts_hierarchy_guard), у ДС — id основного договора; у записи без корня (пусто) корнем считается она сама. Семья корня —
 //     он сам и все записи с таким корнем: coalesce(root_contract_id, id) совпадает с корнем какой-либо записи из заявки. Удалённые
 //     записи (deleted_at) входят в охват, у пакета есть deletedAt. Записи без связи с заявкой ни напрямую, ни через семью не входят.
+//     Так же входит семья основного договора, с которым юрист запросил «ИИ-анализ» заявки на ДС (ниже).
 //   • Файлы — файлы заявок (категории doc_check_concept_agreement, прочие и doc_check_chat, кроме черновиков обсуждения: файл
 //     doc_check_chat, не указанный ни в одном doc_check_request_comments.attachments этой заявки) и все файлы записей семьи.
 //
@@ -34,6 +35,11 @@
 // «@» в список не попадают (остальные — как записаны, в прежнем порядке); то же — в массивах old/new записей истории по полю
 // manual_assignees. Свободный текст (notes, text сообщения, description и old/new истории по остальным полям, имена файлов)
 // отдаётся как записан: ТЗ, принцип 6.
+//
+// Основной договор заявки на ДС (миграция 20270433_doc_check_main_contract, osp_private.doc_check_main_contracts). Записи реестра у заявки
+// может не быть (у контрагента на объекте несколько договоров, номер не распознан). Когда юрист запрашивает «ИИ-анализ», портал
+// запоминает основной договор: он становится request.contractId, а его семья входит в охват. Своя запись реестра важнее. Наличие
+// таблицы проверяется в том же снимке (scopeOf): без миграции охват прежний, а не ошибка.
 //
 // История: записи по полю color в пакет не входят — цвет карточки на доске хеш не меняет (ТЗ, п. 4.7), а база пишет смену
 // цвета в журнал заявки. Так же не входят записи по полю file_md (ниже).
@@ -101,16 +107,20 @@ const ts = (column) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24
 const day = (column) => `to_char(${column}, 'YYYY-MM-DD')`
 
 // Запись реестра входит в охват, если она — в семье записи, созданной из заявки (см. правило в шапке). alias — псевдоним
-// таблицы contracts в запросе. Единственное место правила: пакеты записей, их приложения и контрагенты, файлы записей.
-export function contractScopeSql(alias = 'c') {
+// таблицы contracts в запросе; chosen — таблица выбранных договоров есть (scopeOf). Единственное место правила: пакеты записей, их
+// приложения и контрагенты, файлы записей.
+export function contractScopeSql(alias = 'c', { chosen = false } = {}) {
   return `COALESCE(${alias}.root_contract_id, ${alias}.id) IN (
-    SELECT COALESCE(sd.root_contract_id, sd.id) FROM public.contracts sd WHERE sd.doc_check_request_id IS NOT NULL)`
+    SELECT COALESCE(sd.root_contract_id, sd.id) FROM public.contracts sd WHERE sd.doc_check_request_id IS NOT NULL${chosen ? `
+    UNION ALL
+    SELECT COALESCE(mc.root_contract_id, mc.id) FROM osp_private.doc_check_main_contracts m JOIN public.contracts mc ON mc.id = m.contract_id
+    WHERE NOT EXISTS (SELECT 1 FROM public.contracts own WHERE own.doc_check_request_id = m.request_id)` : ''})`
 }
 
 // Файл входит в выгрузку: у заявки — любой, кроме черновика обсуждения (файл doc_check_chat, не указанный в attachments ни
 // одного сообщения этой заявки); у записи реестра из охвата — любой. Единственное место условия: и пакеты, и выдача файла
 // (fileForDownload) берут отбор отсюда, поэтому файла «вне пакета» отдать нельзя. alias — псевдоним s3_documents.
-export function fileScopeSql(alias = 's') {
+export function fileScopeSql(alias = 's', options = {}) {
   return `(
     (${alias}.owner_type = 'doc_check_request'
       AND EXISTS (SELECT 1 FROM public.doc_check_requests rq WHERE rq.id = ${alias}.owner_id)
@@ -119,14 +129,25 @@ export function fileScopeSql(alias = 's') {
                       WHERE cm.request_id = ${alias}.owner_id
                         AND cm.attachments @> jsonb_build_array(jsonb_build_object('id', ${alias}.id)))))
     OR (${alias}.owner_type = 'contract'
-      AND EXISTS (SELECT 1 FROM public.contracts ct WHERE ct.id = ${alias}.owner_id AND ${contractScopeSql('ct')}))
+      AND EXISTS (SELECT 1 FROM public.contracts ct WHERE ct.id = ${alias}.owner_id AND ${contractScopeSql('ct', options)}))
   )`
 }
 
-// До конца транзакции: без JIT. Правила по строкам на таблицах заявок и файлов раздувают оценку стоимости запроса, планировщик
-// включает JIT, и компиляция выражений занимает больше самого чтения (замер на 30 000 файлов: 0,6 с вместо 0,05 с на запрос).
-// set_config(…, true) действует только до конца этой транзакции и на следующий запрос пула не переходит.
-const tune = (tx) => tx.query("select set_config('jit', 'off', true)")
+// Охват этого снимка: условия с выбранными договорами или, без миграции 20270433, прежние. main(alias, id) — договор заявки: своя запись
+// реестра (alias.id), иначе выбранный.
+// Тем же запросом до конца транзакции выключается JIT. Правила по строкам на таблицах заявок и файлов раздувают оценку стоимости
+// запроса, планировщик включает JIT, и компиляция выражений занимает больше самого чтения (замер на 30 000 файлов: 0,6 с вместо 0,05 с
+// на запрос). set_config(…, true) действует только до конца этой транзакции и на следующий запрос пула не переходит.
+async function scopeOf(tx) {
+  const { chosen } = (await tx.query(`select set_config('jit', 'off', true),
+    to_regclass('osp_private.doc_check_main_contracts') is not null as chosen`)).rows[0]
+  return {
+    contract: (alias) => contractScopeSql(alias, { chosen }),
+    file: (alias) => fileScopeSql(alias, { chosen }),
+    main: (own, request) => (chosen
+      ? `COALESCE(${own}, (SELECT m.contract_id FROM osp_private.doc_check_main_contracts m WHERE m.request_id = ${request}))` : own),
+  }
+}
 
 // ── Сборка ──────────────────────────────────────────────────────────────────────────────────────────────
 const lower = (value) => (value == null ? null : String(value).toLowerCase())
@@ -213,7 +234,7 @@ function attachmentIds(attachments) {
 
 // ── Заявки ──────────────────────────────────────────────────────────────────────────────────────────────
 // Чтение: только запросы, в открытой транзакции снимка; строки отдаются как есть, без группировки и сборки.
-async function loadRequests(tx, id = null) {
+async function loadRequests(tx, scope, id = null) {
   const values = id ? [id] : []
   const only = (column) => (id ? ` AND ${column} = $1` : '')
 
@@ -223,7 +244,7 @@ async function loadRequests(tx, id = null) {
            r.object_id, o.name AS object_name, o.contract_code AS object_code,
            r.counterparty_id, cp.name AS counterparty_name, cp.inn AS counterparty_inn,
            r.tender_id, r.created_by, r.created_by_name, r.assignee_ids::text[] AS assignee_ids, r.manual_assignees,
-           r.psdc_responsible_id, ct.id AS contract_id,
+           r.psdc_responsible_id, ${scope.main('ct.id', 'r.id')} AS contract_id,
            ${ts('r.created_at')} AS created_at, ${ts('r.archived_at')} AS archived_at, ${ts('r.deleted_at')} AS deleted_at
     FROM public.doc_check_requests r
     LEFT JOIN public.objects o ON o.id = r.object_id
@@ -268,31 +289,35 @@ async function loadRequests(tx, id = null) {
   const files = (await tx.query(`
     SELECT ${FILE_COLUMNS}
     FROM public.s3_documents s
-    WHERE s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')}${only('s.owner_id')}`, values)).rows
+    WHERE s.owner_type = 'doc_check_request' AND ${scope.file('s')}${only('s.owner_id')}`, values)).rows
   await attachMd(tx, files, id)
 
   return { requests, staff, steps, comments, history, files }
 }
 
-// Цепочка записей реестра одной заявки для корпуса (пакет заявки): запись заявки (contracts.doc_check_request_id, у заявки она одна) и
-// её родители по parent_contract_id — только записи охвата, без повторов, не длиннее MAX_CHAIN; затем файлы этих записей тем же отбором,
+// Договор заявки для корпуса — то же правило, что у request.contractId пакета.
+const contractOf = async (tx, scope, requestId) => (await tx.query(`
+  SELECT ${scope.main('(SELECT c.id FROM public.contracts c WHERE c.doc_check_request_id = $1)', '$1')} AS id`, [requestId])).rows[0].id
+
+// Цепочка записей реестра одной заявки для корпуса (пакет заявки): её запись или выбранный основной договор (contractOf) и
+// родители по parent_contract_id — только записи охвата, без повторов, не длиннее MAX_CHAIN; затем файлы этих записей тем же отбором,
 // что у пакетов записей. Порядок цепочки строит registryChain в Node, как и в индексе, — запрос лишь отбирает записи.
-async function loadChain(tx, requestId) {
+async function loadChain(tx, scope, startId) {
   const contracts = (await tx.query(`
     WITH RECURSIVE chain AS (
       SELECT c.id, c.parent_contract_id, ARRAY[c.id] AS path
       FROM public.contracts c
-      WHERE c.doc_check_request_id = $1 AND ${contractScopeSql('c')}
+      WHERE c.id = $1 AND ${scope.contract('c')}
       UNION ALL
       SELECT p.id, p.parent_contract_id, ch.path || p.id
       FROM chain ch JOIN public.contracts p ON p.id = ch.parent_contract_id
-      WHERE p.id <> ALL (ch.path) AND cardinality(ch.path) < ${MAX_CHAIN} AND ${contractScopeSql('p')}
+      WHERE p.id <> ALL (ch.path) AND cardinality(ch.path) < ${MAX_CHAIN} AND ${scope.contract('p')}
     )
-    SELECT DISTINCT id, parent_contract_id FROM chain`, [requestId])).rows
+    SELECT DISTINCT id, parent_contract_id FROM chain`, [startId])).rows
   const files = (await tx.query(`
     SELECT ${FILE_COLUMNS}
     FROM public.s3_documents s
-    WHERE s.owner_type = 'contract' AND s.owner_id = ANY($1::uuid[]) AND ${fileScopeSql('s')}`, [contracts.map((c) => c.id)])).rows
+    WHERE s.owner_type = 'contract' AND s.owner_id = ANY($1::uuid[]) AND ${scope.file('s')}`, [contracts.map((c) => c.id)])).rows
   return { contracts, files }
 }
 
@@ -410,7 +435,7 @@ async function assembleRequests(raw, project = (pkg) => pkg, registrySource = ra
 }
 
 // ── Записи реестра ──────────────────────────────────────────────────────────────────────────────────────
-async function loadContracts(tx, id = null) {
+async function loadContracts(tx, scope, id = null) {
   const values = id ? [id] : []
   const only = (column) => (id ? ` AND ${column} = $1` : '')
 
@@ -420,7 +445,7 @@ async function loadContracts(tx, id = null) {
            ${day('c.accepted_date')} AS accepted_date, ${day('c.signed_date')} AS signed_date,
            ${ts('c.created_at')} AS created_at, ${ts('c.deleted_at')} AS deleted_at
     FROM public.contracts c
-    WHERE ${contractScopeSql('c')}${only('c.id')}
+    WHERE ${scope.contract('c')}${only('c.id')}
     ORDER BY c.display_id, c.id`, values)).rows
   if (contracts.length === 0) return { contracts, parties: [], appendices: [], files: [] }
 
@@ -429,11 +454,11 @@ async function loadContracts(tx, id = null) {
     SELECT p.contract_id, p.sort_order, cp.id, cp.name, cp.inn FROM (
       SELECT cc.contract_id, cc.sort_order, cc.counterparty_id
       FROM public.contract_counterparties cc JOIN public.contracts c ON c.id = cc.contract_id
-      WHERE ${contractScopeSql('c')}${only('c.id')}
+      WHERE ${scope.contract('c')}${only('c.id')}
       UNION ALL
       SELECT c.id, 0, c.counterparty_id
       FROM public.contracts c
-      WHERE ${contractScopeSql('c')}${only('c.id')} AND c.counterparty_id IS NOT NULL
+      WHERE ${scope.contract('c')}${only('c.id')} AND c.counterparty_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM public.contract_counterparties x WHERE x.contract_id = c.id)
     ) p JOIN public.counterparties cp ON cp.id = p.counterparty_id`, values)).rows
 
@@ -441,12 +466,12 @@ async function loadContracts(tx, id = null) {
     SELECT a.id, a.contract_id, a.parent_id, a.appendix_number, a.number_manual, a.sort_order, a.name, a.approved_object,
            a.approved_counterparty, a.notes
     FROM public.contract_appendices a JOIN public.contracts c ON c.id = a.contract_id
-    WHERE ${contractScopeSql('c')}${only('c.id')}`, values)).rows
+    WHERE ${scope.contract('c')}${only('c.id')}`, values)).rows
 
   const files = (await tx.query(`
     SELECT ${FILE_COLUMNS}
     FROM public.s3_documents s
-    WHERE s.owner_type = 'contract' AND ${fileScopeSql('s')}${only('s.owner_id')}`, values)).rows
+    WHERE s.owner_type = 'contract' AND ${scope.file('s')}${only('s.owner_id')}`, values)).rows
 
   return { contracts, parties, appendices, files }
 }
@@ -510,13 +535,13 @@ async function assembleContracts(raw, project = (pkg) => pkg) {
 export async function requestCorpus(tx, id) {
   if (!isUuid(id)) throw new TypeError('docReviewData.requestCorpus: id — UUID')
   const request = id.toLowerCase()
-  await tune(tx)
+  const scope = await scopeOf(tx)
   const files = (await tx.query(`
     SELECT ${FILE_COLUMNS}
     FROM public.s3_documents s
-    WHERE s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')} AND s.owner_id = $1`, [request])).rows
-  const start = (await tx.query('SELECT c.id FROM public.contracts c WHERE c.doc_check_request_id = $1', [request])).rows[0]?.id ?? null
-  const registry = registryOf(await loadChain(tx, request))
+    WHERE s.owner_type = 'doc_check_request' AND ${scope.file('s')} AND s.owner_id = $1`, [request])).rows
+  const start = await contractOf(tx, scope, request)
+  const registry = registryOf(await loadChain(tx, scope, start))
   const records = registryChain(start, registry.byId).map((record) => ({ id: record, files: registry.filesOf(record) }))
   const corpus = corpusOf({ requestFiles: files.map(fileView), records })
   return { corpus, corpusHash: corpusHashOf(corpus) }
@@ -528,30 +553,30 @@ const indexContract = (pkg) => ({ id: pkg.contract.id, displayId: pkg.contract.d
 
 // Пакет заявки: данные заявки и, если она есть, цепочка её записей реестра для корпуса (два запроса в том же снимке).
 const readRequest = async (tx, id) => {
-  await tune(tx)
-  const raw = await loadRequests(tx, id.toLowerCase())
-  raw.chain = raw.requests.length > 0 ? await loadChain(tx, id.toLowerCase()) : null
+  const scope = await scopeOf(tx)
+  const raw = await loadRequests(tx, scope, id.toLowerCase())
+  raw.chain = raw.requests.length > 0 ? await loadChain(tx, scope, raw.requests[0].contract_id) : null
   return raw
 }
-const readContract = async (tx, id) => { await tune(tx); return loadContracts(tx, id.toLowerCase()) }
+const readContract = async (tx, id) => loadContracts(tx, await scopeOf(tx), id.toLowerCase())
 // Данные индекса читаются пачкой: десять запросов на всю выборку, группировка в Node — не запрос на каждую заявку; цепочки корпуса —
 // из тех же записей реестра, без новых запросов. Первым — подсчёт
 // элементов (заявки и записи реестра в охвате) в том же снимке: больше maxItems — ошибка INDEX_TOO_LARGE (с числом элементов и
 // пределом), пакеты не читаются и не собираются. Маршрут отдаёт её как 503 OSP_UNAVAILABLE и пишет число в журнал службы.
-async function checkIndexSize(tx, maxItems) {
+async function checkIndexSize(tx, scope, maxItems) {
   const { rows } = await tx.query(`
     SELECT (SELECT count(*) FROM public.doc_check_requests) AS requests,
-           (SELECT count(*) FROM public.contracts c WHERE ${contractScopeSql('c')}) AS contracts`)
+           (SELECT count(*) FROM public.contracts c WHERE ${scope.contract('c')}) AS contracts`)
   const count = Number(rows[0].requests) + Number(rows[0].contracts)
   if (count > maxItems) {
     throw Object.assign(new Error(`индекс выгрузки: ${count} элементов, предел ${maxItems}`), { code: INDEX_TOO_LARGE, count, limit: maxItems })
   }
 }
 const readIndex = async (tx, maxItems = Infinity) => {
-  await tune(tx)
-  await checkIndexSize(tx, maxItems)
-  const requests = await loadRequests(tx)
-  const contracts = await loadContracts(tx)
+  const scope = await scopeOf(tx)
+  await checkIndexSize(tx, scope, maxItems)
+  const requests = await loadRequests(tx, scope)
+  const contracts = await loadContracts(tx, scope)
   return { requests, contracts }
 }
 
@@ -591,17 +616,18 @@ export async function fileForDownload(source, fileId) {
   if (typeof source?.query !== 'function' && typeof source?.read === 'function') {
     return source.read(null, (tx) => fileForDownload(tx, fileId))
   }
+  const scope = await scopeOf(source)
   const { rows } = await source.query(`
     SELECT s.id, s.s3_key, s.content_etag, s.mime_type, s.size_bytes, s.file_name, s.sha256
     FROM public.s3_documents s
-    WHERE s.id = $1 AND ${fileScopeSql('s')}`, [fileId.toLowerCase()])
+    WHERE s.id = $1 AND ${scope.file('s')}`, [fileId.toLowerCase()])
   let row = rows[0]
   if (!row && await hasMdTable(source)) {
     row = (await source.query(`
       SELECT m.id, m.s3_key, m.content_etag, 'text/markdown; charset=utf-8' AS mime_type, m.size_bytes, s.file_name || '.md' AS file_name,
              m.sha256
       FROM osp_private.doc_check_file_md m JOIN public.s3_documents s ON s.id = m.source_document_id
-      WHERE m.id = $1 AND s.owner_type = 'doc_check_request' AND ${fileScopeSql('s')}`, [fileId.toLowerCase()])).rows[0]
+      WHERE m.id = $1 AND s.owner_type = 'doc_check_request' AND ${scope.file('s')}`, [fileId.toLowerCase()])).rows[0]
   }
   if (!row) return null
   return {

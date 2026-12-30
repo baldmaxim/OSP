@@ -5,6 +5,7 @@
 //   • пока действие выполняется, второе не отправляется;
 //   • набранный, но не сохранённый комментарий опрос не трогает, а чужую правку молча не затирает;
 //   • нет функции на сервере — кнопки нет и карточка работает как раньше.
+// У заявки на ДС видно, с каким основным договором её сверит ИИ. Договор находит портал; подходят несколько — выбирает юрист.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Dialog } from '../../shared/ui/dialog'
@@ -17,7 +18,7 @@ import {
   COMMENT_MAX, POLL_MS, analysisFileSource, cancelAnalysis, fetchAnalysis, fetchAnalysisFileLink, isActiveJob,
   requestAnalysis, saveAnalysisComment,
 } from '../../services/docCheckAi'
-import { fmtDocDateTime, formatBytes } from '../../utils/docCheckHelpers'
+import { fmtDocDate, fmtDocDateTime, formatBytes } from '../../utils/docCheckHelpers'
 import './DocCheckAiAnalysis.css'
 
 const SOURCE = { request: 'файл заявки', contract: 'файл договора' }
@@ -127,6 +128,43 @@ function ActionError({ children }) {
   return <Notice tone="danger" icon={<IconAlertCircle />} role="alert">{children}</Notice>
 }
 
+const contractName = (c) => [`ID ${c.displayId}`, [c.number && `№ ${c.number}`, c.date && `от ${fmtDocDate(c.date)}`].filter(Boolean).join(' '), c.subject]
+  .filter(Boolean).join(' · ')
+
+const NO_CONTRACT = {
+  none: 'в реестре нет договора с этим контрагентом на объекте',
+  no_object: 'в заявке не указан объект или контрагент',
+  several: 'не выбран',
+}
+// Есть из чего выбирать: договоров несколько или портал не взялся решить сам.
+const canChoose = (contract) => !!contract && contract.options.length > (contract.selected ? 1 : 0)
+const ATTACH = 'Чтобы ИИ учёл договор, приложите его файл к заявке.'
+
+// Основной договор заявки на ДС. Выбирать есть из чего и анализ можно запросить — список, иначе строка.
+function MainContract({ contract, editable, value, error, selectRef, onChange }) {
+  const { state, selected, options } = contract
+  const choosing = editable && canChoose(contract)
+  const shown = choosing ? options.find((c) => c.id === value) : selected
+  const hint = shown?.files === 0 ? `У договора в реестре нет файлов. ${ATTACH}` : !options.length && !selected && editable ? ATTACH : null
+  return (
+    <div className="dc-ai-contract">
+      {choosing ? (
+        <>
+          <label htmlFor="dc-ai-contract">Основной договор</label>
+          <select id="dc-ai-contract" ref={selectRef} className="dc-ai-select" value={value} aria-invalid={!!error}
+            aria-describedby={error ? 'dc-ai-contract-error' : undefined} onChange={(e) => onChange(e.target.value)}>
+            <option value="" disabled>Выберите договор</option>
+            {options.map((c) => <option key={c.id} value={c.id}>{contractName(c)}</option>)}
+            <option value="none">Без договора</option>
+          </select>
+        </>
+      ) : <p>Основной договор: {selected ? contractName(selected) : NO_CONTRACT[state] || NO_CONTRACT.several}</p>}
+      {hint && <p className="dc-ai-hint">{hint}</p>}
+      {error && <div id="dc-ai-contract-error"><ActionError>{error}</ActionError></div>}
+    </div>
+  )
+}
+
 // Комментарий коллеги, из-за которого сохранение не прошло. Окно длинное — уведомление само попадает на экран.
 function CommentConflict({ comment }) {
   const ref = useRef(null)
@@ -196,7 +234,10 @@ function AnalysisDialog({ analysis, title, opener, readOnly, onClose }) {
   // Версия комментария, от которой начали набирать: опрос её не меняет, поэтому чужая правка даёт 409, а не затирается.
   const base = useRef(0)
   const [conflict, setConflict] = useState(null)
-  const [failure, setFailure] = useState(null) // { place: 'job' | 'comment', text }
+  const [failure, setFailure] = useState(null) // { place: 'job' | 'contract' | 'comment', text }
+  // Договор, выбранный в списке: ID или 'none'; null — не трогали, действует тот, что назвал сервер.
+  const [picked, setPicked] = useState(null)
+  const contractSelect = useRef(null)
   const [preview, setPreview] = useState(null)
   const area = useRef(null)
   const text = draft ?? saved
@@ -205,6 +246,10 @@ function AnalysisDialog({ analysis, title, opener, readOnly, onClose }) {
   const job = data?.job
   const result = data?.result
   const active = isActiveJob(job)
+  const contract = data?.contract
+  // Выбранного договора в свежем списке уже нет — выбирают заново.
+  const choice = picked === 'none' || contract?.options.some((c) => c.id === picked) ? picked : null
+  const contractValue = choice ?? contract?.selected?.id ?? ''
 
   // Поле растёт по тексту; появляется оно вместе с состоянием.
   const loaded = !!data
@@ -240,8 +285,17 @@ function AnalysisDialog({ analysis, title, opener, readOnly, onClose }) {
   }
 
   const save = () => perform('comment', () => saveAnalysisComment(data.requestId, { text: draft.trim(), version: base.current }), draft)
-  const request = () => perform('job', () => requestAnalysis(data.requestId,
-    dirty ? { comment: draft.trim(), commentVersion: base.current } : undefined), dirty ? draft : null)
+  const request = () => {
+    if (canChoose(contract) && !contractValue) {
+      setFailure({ place: 'contract', text: 'Выберите основной договор или «Без договора»' })
+      contractSelect.current?.focus()
+      return undefined
+    }
+    return perform('job', () => requestAnalysis(data.requestId, {
+      ...(dirty ? { comment: draft.trim(), commentVersion: base.current } : {}),
+      ...(choice ? { contractId: choice === 'none' ? null : choice } : {}),
+    }), dirty ? draft : null)
+  }
   const cancel = () => perform('job', () => cancelAnalysis(data.requestId))
 
   const close = () => {
@@ -273,6 +327,11 @@ function AnalysisDialog({ analysis, title, opener, readOnly, onClose }) {
                 <JobNotice data={data} />
                 {result ? <p className="dc-ai-verdict">{result.verdict}</p>
                   : !job && <p className="dc-ai-empty">Анализа пока нет</p>}
+                {contract && (
+                  <MainContract contract={contract} editable={!locked && !active} value={contractValue} selectRef={contractSelect}
+                    error={failure?.place === 'contract' ? failure.text : null}
+                    onChange={(value) => { setPicked(value); setFailure((f) => (f?.place === 'contract' ? null : f)) }} />
+                )}
                 {failure?.place === 'job' && <ActionError>{failure.text}</ActionError>}
                 {!locked && (
                   <div className="dc-ai-actions">

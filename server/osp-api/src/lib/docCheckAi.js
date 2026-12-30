@@ -1,10 +1,11 @@
-// «ИИ-анализ» заявки ДП/ДС (docs/DOC_CHECK_AI.md; миграция 20270422_doc_check_ai_analysis, только своя база нового портала).
+// «ИИ-анализ» заявки ДП/ДС (docs/DOC_CHECK_AI.md; миграции 20270422_doc_check_ai_analysis и 20270433_doc_check_main_contract, только
+// своя база нового портала).
 // Один код для сотрудника (routes/docCheckAi.js) и ключа выгрузки (routes/docReviewAnalysis.js).
 //
 //   const ai = createDocCheckAi({ db, isReadOnly, getS3, bucket, options })
 //   // сотрудник (who = { userId, email }):
 //   await ai.state(who, requestId)                            // состояние для окна карточки
-//   await ai.createJob(who, requestId, { comment, version })  // оставить заявку или запросить повторно
+//   await ai.createJob(who, requestId, { comment, version, contractId })  // оставить заявку или запросить повторно
 //   await ai.withdraw(who, requestId)
 //   await ai.saveComment(who, requestId, { text, version })
 //   await ai.link(who, fileId, { download })                  // → { url, name, mimeType, size }
@@ -17,6 +18,8 @@
 //   • видимость: заявку и файлы портала сотрудник читает под правилами по строкам в своей транзакции; вне охвата — not_found;
 //   • версия документов (corpusHash) и отпечаток состава (docsHash) — по свежему корпусу служебной операцией: правило то же, что у
 //     пакета заявки (lib/docReviewData.js, requestCorpus);
+//   • основной договор заявки на ДС: правило и запись — функции doc_check_main_contract_*, реквизиты для окна сотрудник читает под
+//     правилами по строкам; без миграции 20270433 поля contract в состоянии нет (null), остальное работает;
 //   • файлы: проверка содержимого по расширению, загрузка в хранилище вне транзакции базы (begin → PutObject → save), временная
 //     ссылка сотруднику с той же сверкой ETag, что у файлов заявки.
 import { createHash } from 'node:crypto'
@@ -77,7 +80,7 @@ const TRANSIENT_CODES = new Set(['57014', '55P03', '40001', '40P01', '25P03'])
 // Отказы функций doc_check_ai_* (SQLSTATE AIxxx, MESSAGE — машинный код).
 const SQL_KINDS = Object.freeze({ AI401: 'key_invalid', AI403: 'forbidden', AI404: 'not_found', AI410: 'upload_expired', AI422: 'invalid' })
 const SQL_CONFLICTS = new Set(['job_active', 'job_processing', 'request_deleted', 'gone', 'taken', 'corpus_changed', 'lease', 'conflict',
-  'file_conflict', 'file_unavailable', 'file_limit'])
+  'file_conflict', 'file_unavailable', 'file_limit', 'contract_changed'])
 
 export class DocCheckAiError extends Error {
   constructor(kind, details = {}) {
@@ -139,16 +142,44 @@ export function createDocCheckAi({ db, isReadOnly = () => false, getS3 = null, b
     }))
   }
 
+  const hasMainContract = async (tx) => (await tx.query(
+    `select to_regclass('osp_private.doc_check_main_contracts') is not null as ok`)).rows[0].ok === true
+
+  // Договоры, видимые этому сотруднику, в порядке ID → с числом файлов: договор без файлов ИИ не поможет.
+  async function contractViews(tx, ids) {
+    if (ids.length === 0) return []
+    return (await tx.query(`
+      select c.id, c.display_id, c.contract_number, to_char(c.contract_date, 'YYYY-MM-DD') as contract_date, c.work_name,
+             (select count(*) from public.s3_documents s where s.owner_type = 'contract' and s.owner_id = c.id) as files
+        from public.contracts c where c.id = any($1::uuid[]) order by c.display_id, c.id`, [ids])).rows
+      .map((c) => ({ id: c.id, displayId: Number(c.display_id), number: c.contract_number ?? null, date: c.contract_date ?? null,
+        subject: c.work_name ?? null, files: Number(c.files) }))
+  }
+
+  // Основной договор для окна: { state, selected, source, options }; null — заявка не на ДС или нет миграции 20270433.
+  // Анализ ждёт или идёт (active) — договор, с которым его запросили; иначе — с которым он пойдёт.
+  async function mainContract(tx, request, active) {
+    if (!await hasMainContract(tx)) return null
+    const found = await one(tx, 'doc_check_main_contract_state', [request])
+    if (found.state === 'skip') return null
+    const views = await contractViews(tx, [...new Set([...found.ids, ...(found.autoId ? [found.autoId] : [])])])
+    const auto = active && found.state !== 'registry' ? null : found.autoId
+    const selected = views.find((c) => c.id === (found.chosenId ?? auto)) ?? null
+    const source = !selected ? null : found.state === 'registry' ? 'registry' : found.chosenId ? found.source : 'auto'
+    return { state: found.state, selected, source, options: views.filter((c) => found.ids.includes(c.id)) }
+  }
+
   async function state(who, requestId) {
     if (!isUuid(requestId)) throw new TypeError('docCheckAi.state: requestId — UUID')
     const request = requestId.toLowerCase()
     const load = async (tx) => {
       const found = await visibleRequest(tx, request)
       const stored = await one(tx, 'doc_check_ai_state', [request])
-      return { found, stored, portal: await portalFiles(tx, stored.result?.documentIds ?? []) }
+      const active = stored.job?.state === 'waiting' || stored.job?.state === 'processing'
+      return { found, stored, portal: await portalFiles(tx, stored.result?.documentIds ?? []), contract: await mainContract(tx, request, active) }
     }
     // Обычно транзакция записи: функция применяет истёкшую аренду. При барьере записи — только чтение.
-    const { found, stored, portal } = await (isReadOnly({ fresh: true }) ? read(who, load) : write(who, load))
+    const { found, stored, portal, contract } = await (isReadOnly({ fresh: true }) ? read(who, load) : write(who, load))
     const { job, result, comment, commentVersion } = stored
     const outdated = result
       ? await read(null, async (tx) => docsHashOf((await requestCorpus(tx, request)).corpus), { repeatableRead: true }) !== result.docsHash
@@ -164,19 +195,22 @@ export function createDocCheckAi({ db, isReadOnly = () => false, getS3 = null, b
         ...portal,
       ] } : null,
       outdated,
+      contract,
       comment,
       commentVersion,
     }
   }
 
-  // Действие сотрудника: видимость заявки и функция базы в одной транзакции, затем свежее состояние.
-  async function act(who, requestId, fn, args) {
+  // Действие сотрудника: видимость заявки и функция базы в одной транзакции, затем свежее состояние. after — что ещё сделать в той же
+  // транзакции, когда функция выполнена.
+  async function act(who, requestId, fn, args, after = null) {
     if (!isUuid(requestId) || !who) throw new TypeError('docCheckAi: who и requestId')
     const request = requestId.toLowerCase()
     barrier()
     const out = await write(who, async (tx) => {
       await visibleRequest(tx, request)
       const done = await one(tx, fn, [request, ...args])
+      if (after && done?.status !== 'comment_conflict' && await hasMainContract(tx)) await after(tx, request)
       barrier()
       return done
     })
@@ -185,8 +219,14 @@ export function createDocCheckAi({ db, isReadOnly = () => false, getS3 = null, b
     }
     return state(who, request)
   }
-  const createJob = (who, requestId, { comment = null, version = null } = {}) => act(who, requestId, 'doc_check_ai_request', [comment, version])
-  const withdraw = (who, requestId) => act(who, requestId, 'doc_check_ai_withdraw', [])
+  // contractId: UUID — договор выбрал юрист, null — анализ без договора, undefined — решает портал.
+  const createJob = (who, requestId, { comment = null, version = null, contractId } = {}) =>
+    act(who, requestId, 'doc_check_ai_request', [comment, version], async (tx, request) => {
+      if (contractId && (await contractViews(tx, [contractId])).length === 0) throw new DocCheckAiError('contract_changed')
+      await one(tx, 'doc_check_main_contract_set', [request, contractId ? 'pick' : contractId === null ? 'none' : 'auto', contractId ?? null])
+    })
+  const withdraw = (who, requestId) => act(who, requestId, 'doc_check_ai_withdraw', [],
+    (tx, request) => one(tx, 'doc_check_main_contract_release', [request]))
   const saveComment = (who, requestId, { text: body, version }) => act(who, requestId, 'doc_check_ai_comment', [body, version])
 
   // Временная ссылка на файл действующего вердикта.

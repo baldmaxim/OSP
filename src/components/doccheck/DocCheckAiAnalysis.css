@@ -30,6 +30,18 @@
 .dc-ai-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; }
 .dc-ai-actions:empty { display: none; }
 .dc-ai-hint { flex: 1 1 12rem; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); }
+.dc-ai-contract { display: flex; flex-direction: column; gap: 0.375rem; color: var(--text-primary); font-size: var(--ui-text); line-height: var(--ui-text-lh); }
+/* Вердикт — простой текст: договор под ним отделён чертой, чтобы не читался его последней строкой. */
+.dc-ai-verdict + .dc-ai-contract { padding-top: 0.75rem; border-top: 1px solid var(--border-color); }
+.dc-ai-contract p { margin: 0; overflow-wrap: anywhere; }
+.dc-ai-contract label { color: var(--text-secondary); font-size: var(--ui-th); line-height: var(--ui-th-lh); }
+.dc-ai-contract .dc-ai-hint { flex: none; }
+.dc-ai-select {
+  width: 100%; min-height: 2.125rem; box-sizing: border-box; padding: 0 0.5rem; border: 1px solid var(--border-color); border-radius: var(--ui-radius);
+  background: var(--bg-secondary); color: var(--text-primary); font-family: inherit; font-size: var(--ui-text); text-overflow: ellipsis;
+}
+.dc-ai-select:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -1px; border-color: transparent; }
+.dc-ai-select[aria-invalid='true'] { border-color: var(--danger-color); }
 .dc-files-list.dc-ai-files { margin: 0; padding: 0.25rem 0.75rem; }
 .dc-ai-comment {
   width: 100%; min-height: 5.25rem; max-height: 16rem; box-sizing: border-box; padding: 0.5rem 0.625rem;
@@ -42,7 +54,8 @@
 body:has(.dc-ai) .fdl-stack { z-index: 1450; }
 @media (max-width: 640px) {
   .ui-work.ui-work .dc-ai-open.dc-ai-open { height: 2.5rem; margin-bottom: 0.25rem; padding: 0 0.625rem; }
-  .dc-ai-comment { font-size: 16px; }
+  .dc-ai-comment, .dc-ai-select { font-size: 16px; }
+  .dc-ai-select { min-height: 2.5rem; }
   .dc-ai-actions .btn-primary, .dc-ai-actions .btn-secondary { flex: 1 1 100%; min-height: 2.5rem; }
 }
 /* Узкий телефон: состояние — точкой, текст остаётся диктору. */

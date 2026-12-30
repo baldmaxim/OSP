@@ -49,8 +49,9 @@ export function createDocCheckAiClient({ fetchImpl, getToken = async () => null 
   return {
     get: (requestId) => state(requestPath(requestId)),
 
-    // comment — { comment, commentVersion }: несохранённый комментарий уходит тем же запросом.
-    request: (requestId, comment) => state(`${requestPath(requestId)}/job`, { method: 'POST', body: comment || {} }),
+    // options — { comment, commentVersion }: несохранённый комментарий уходит тем же запросом; { contractId }: основной договор, выбранный
+    // юристом, null — без договора; без поля договор находит портал.
+    request: (requestId, options) => state(`${requestPath(requestId)}/job`, { method: 'POST', body: options || {} }),
 
     // Сервер ждёт у DELETE тело-объект (authenticate в app.js).
     cancel: (requestId) => state(`${requestPath(requestId)}/job`, { method: 'DELETE', body: {} }),

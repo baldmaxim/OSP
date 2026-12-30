@@ -108,7 +108,9 @@ describe('«ИИ-анализ»: маршруты сотрудника на на
   it('заявка: пустое состояние; оставить с комментарием; повторно — job_active; отозвать и отозвать ещё раз', async () => {
     const { request } = stand.scenario()
     const empty = await state(request)
-    assert.deepEqual(empty, { requestId: request, readOnly: false, job: null, result: null, outdated: false, comment: null, commentVersion: 0 })
+    const { contract, ...rest } = empty
+    assert.deepEqual(rest, { requestId: request, readOnly: false, job: null, result: null, outdated: false, comment: null, commentVersion: 0 })
+    assert.deepEqual([contract.state, contract.selected.number], ['registry', '15-26'])
 
     const asked = await stand.portal('POST', `/requests/${request}/job`, U.lawyer, { payload: { comment: '  Проверьте аванс  ', commentVersion: 0 } })
     assert.equal(asked.statusCode, 201, asked.body)
