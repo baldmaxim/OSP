@@ -444,10 +444,14 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
   it('ДС, реестр: «Доска / Реестр» — рядом с заголовком, с отступом шире промежутка шапки', async () => {
     await run(DC, async ({ page }) => {
       await view(page).getByRole('button', { name: 'Реестр', exact: true }).click()
-      const title = await page.locator('.registry-header h2').boundingBox()
-      const views = await view(page).boundingBox()
-      // Промежуток шапки 0.75rem и ещё 0.5rem своего отступа.
-      assert.equal(Math.round(views.x - (title.x + title.width)), 20)
+      // Промежуток шапки 0.75rem и ещё 0.5rem своего отступа. На 900 кнопки шапки уходят на вторую строку, и переключатель
+      // остаётся у заголовка только за счёт правого отступа.
+      for (const width of [1600, 900]) {
+        await page.setViewportSize({ width, height: 1000 })
+        const title = await page.locator('.registry-header h2').boundingBox()
+        const views = await view(page).boundingBox()
+        assert.equal(Math.round(views.x - (title.x + title.width)), 20, `ширина ${width}`)
+      }
     })
   })
 
