@@ -600,11 +600,16 @@
 обоих разделов; у ДП/ДС для пользователя ничего не меняется.
 - **Общее для двух досок** — `src/components/discussion/`: [Discussion](src/components/discussion/Discussion.jsx) (переписка, поле, файлы,
   скриншоты), `useDiscussion` (чтение в окне, граница «новое», отметка), `useDiscussionBoard` (числа карточек и «прочитано»),
-  `DiscussionCounter` (значок), `GrowingField`, `blockStrayDrop`; правила — `src/utils/discussion.js`, запросы —
-  `createDiscussionService` в `src/services/discussion.js`. Раздел задаёт свои таблицу, функции и загрузку: `docCheckTalk`
-  (`services/docCheckCard.js`), `dcRequestTalk` (`services/dcRequestTalk.js`). Стили `dc-talk-*` — в `src/components/discussion/discussion.css`
-  (подключает сама `Discussion`), общие с окном заявки кнопки и плашки — в `src/components/requests/requestWindow.css`. Правила отметки «Примечание» действуют только на строки с `is_note`: в таблице ДП/ДС такой колонки
-  нет, и её запросы колонку не называют. Отметки ещё не прочитаны — `readMark: null` (ДС): без подсветки и без отметки. Правка общего — прогнать `doc-check-chat`, `doc-check-card`, `doc-check-board` и `dc-request-talk`.
+  `draftStore.js` (черновик и отправка), `DiscussionCounter` (значок), `GrowingField`, `blockStrayDrop`; правила —
+  `src/utils/discussion.js`, запросы — `createDiscussionService` в `src/services/discussion.js`. Раздел задаёт свои таблицу, функции
+  и загрузку: `docCheckTalk` (`services/docCheckCard.js`), `dcRequestTalk` (`services/dcRequestTalk.js`). Стили `dc-talk-*` —
+  в `src/components/discussion/discussion.css` (подключает сама `Discussion`), общие с окном заявки кнопки и плашки —
+  в `src/components/requests/requestWindow.css`. Правила отметки «Примечание» действуют только на строки с `is_note`: в таблице ДП/ДС
+  такой колонки нет, и её запросы колонку не называют. Отметки ещё не прочитаны — `readMark: null` (ДС): без подсветки и без отметки.
+  Черновик (текст и файлы) живёт в памяти вкладки по пользователю и заявке и переживает уход из окна. При отправке поле пустеет,
+  при неудаче текст и файлы возвращаются; перед каждой загрузкой и перед сообщением сверяется вошедший. Окно ДП/ДС с неотправленным
+  переспрашивает на «×» и «Закрыть». Правка общего — прогнать `doc-check-chat`, `doc-check-card`, `doc-check-board`,
+  `dc-request-talk` и `request-draft`.
 - **Окно заявки на ДС** ([DcRequestWindow](src/pages/dc-requests-board/ui/DcRequestWindow.jsx)) — размером с окно ДП/ДС, переписка справа, на
   телефоне — под сведениями. Щелчок мимо и Escape закрывают окно, как раньше, но не при неотправленном (текст, выбранные файлы, идёт
   отправка): тогда «×» переспрашивает, щелчок мимо и Escape на «Общей» молчат, а на других вкладках, где набранного не видно,
