@@ -1,6 +1,4 @@
 /* «ИИ-анализ» заявки ДП/ДС (DocCheckAiAnalysis.jsx): кнопка в строке вкладок карточки — вкладки слева, кнопка у правого края. */
-.dc-detail-tabs.has-ai { align-items: center; justify-content: space-between; gap: 0.75rem; }
-.dc-detail-tabs .dc-detail-tablist { display: flex; align-self: flex-end; gap: 0.25rem; min-width: 0; }
 /* Высоту, поля и шрифт кнопке даёт рабочий слой (workUi.css); на телефоне она выше — под палец. */
 .dc-ai-open.dc-ai-open {
   display: inline-flex; align-items: center; gap: 0.5rem; flex: 0 0 auto;

@@ -28,7 +28,6 @@
 .dcb-more { flex: none; padding: 0.4375rem; border: 1px dashed var(--border-color-dark, var(--border-color)); border-radius: 8px; background: var(--bg-secondary); color: var(--ui-link); font: inherit; font-size: var(--ui-hint); font-weight: 500; cursor: pointer; }
 .dcb-more:hover { border-color: var(--ui-link); }
 .dcb-more:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
-.dcb-menu-note { max-width: 15rem; }
 
 /* Второй корень страницы под доской: окна и (в «Удалённых») таблица — со стилями реестра. */
 .main-content > .doc-check-page.is-board + .dc-requests-page { display: contents; }
