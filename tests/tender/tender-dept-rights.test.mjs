@@ -12,7 +12,7 @@ import {
 import {
   DEPTS_STORAGE_KEY, allDeptsSelected, allowedTenderDepts, defaultDepts, deptFromParam, deptsQueryFilter, deptsTitle,
   keepTenderDeptItems, loadDepts, materialsTendersAllowed, mergeSavedDepts, normalizeDepts, saveDepts, tenderInDepts, tenderOpenAllowed,
-  toggleDept, withDeptsFilter,
+  withDeptsFilter,
 } from '../../src/utils/tenderDeptSelection.js'
 import { DEPARTMENT_KEYS } from '../../src/utils/tenderMove.js'
 
@@ -82,7 +82,7 @@ describe('Выбор направлений по разрешённым', () => 
     const storage = memoryStorage({ [DEPTS_STORAGE_KEY]: '["construction","warranty","other"]' })
     assert.deepEqual(loadDepts(storage, GO), GO)
     assert.deepEqual(loadDepts(storage, ['warranty', 'other']), ['warranty', 'other'])
-    assert.deepEqual(loadDepts(storage, ALL), ['construction', 'warranty', 'other'])
+    assert.deepEqual(loadDepts(storage, ALL), ALL, 'сохранённое сочетание — все разрешённые')
     assert.deepEqual(loadDepts(memoryStorage({ [DEPTS_STORAGE_KEY]: '{битое' }), GO), GO)
     assert.deepEqual(loadDepts(memoryStorage(), GO), GO, 'первый вход роли без ОС')
     saveDepts(['construction', 'warranty', 'joint'], storage, ['warranty', 'joint'])
@@ -91,14 +91,8 @@ describe('Выбор направлений по разрешённым', () => 
     assert.equal(storage.getItem(DEPTS_STORAGE_KEY), '["warranty","joint"]', 'без разрешённых направлений выбор не перезаписывается')
   })
 
-  it('галочки в пределах разрешённых: чужое не выбирается; повтор по единственному — все разрешённые', () => {
+  it('«Все» — в пределах разрешённых направлений', () => {
     const two = ['warranty', 'joint']
-    assert.deepEqual(toggleDept(['warranty'], 'construction', two), ['warranty'], 'запрещённое направление не выбирается')
-    assert.deepEqual(toggleDept(['warranty'], 'joint', two), ['warranty', 'joint'])
-    assert.deepEqual(toggleDept(['warranty', 'joint'], 'warranty', two), ['joint'])
-    assert.deepEqual(toggleDept(['warranty'], 'warranty', two), ['warranty', 'joint'], 'все разрешённые, не все четыре')
-    assert.deepEqual(toggleDept(['warranty'], 'warranty', GO), GO)
-    assert.deepEqual(toggleDept(['construction'], 'warranty'), ['construction', 'warranty'], 'без ограничения — как прежде')
     assert.equal(allDeptsSelected(['warranty', 'joint'], two), true)
     assert.equal(allDeptsSelected(['warranty'], two), false)
     assert.equal(allDeptsSelected(['warranty'], []), false, 'нет разрешённых — «все» не выбраны')
@@ -284,7 +278,7 @@ describe('Права по направлениям: реестр, хаб и ка
     const { page, errors, close } = await open(`route=/tenders/construction&${MIXED}&${only(['warranty', 'joint'])}`)
     try {
       await waitRows(page)
-      const chips = await page.locator('.tp-depts label.tp-dept-chip').evaluateAll((els) => els.map((e) => e.dataset.dept))
+      const chips = await page.locator('.tp-depts button.tp-dept-chip').evaluateAll((els) => els.map((e) => e.dataset.dept))
       assert.deepEqual(chips, ['warranty', 'joint'])
       assert.equal(await page.locator('.tp-dept-all').count(), 1)
       // Первый вход роли без ОС — все её направления.
@@ -292,7 +286,7 @@ describe('Права по направлениям: реестр, хаб и ка
       assert.equal(await title(page), 'Тендеры — ГО, Совместные')
       await page.locator('.tp-dept-chip[data-dept="joint"]').click()
       await page.waitForFunction(() => document.querySelectorAll('.tp-dept-badge').length === 0)
-      assert.equal(await title(page), 'Тендеры — Гарантийный отдел')
+      assert.equal(await title(page), 'Тендеры — Совместные')
       await page.waitForTimeout(500)
       assert.ok(mentionsOnly(await tenderSelects(page), ['warranty', 'joint']))
       await page.getByRole('button', { name: '+ Добавить тендер' }).click()
@@ -467,7 +461,7 @@ describe('Права по направлениям: реестр, хаб и ка
     try {
       await waitRows(preview.page)
       await preview.page.locator('.tp-dept-chip[data-dept="joint"]').click()
-      // Первый вход роли без ОС — оба направления (метки в строках); снятие совместных оставляет одно — меток нет.
+      // Первый вход роли без ОС — оба направления (метки в строках); выбор совместных оставляет одно — меток нет.
       await preview.page.waitForFunction(() => document.querySelectorAll('.tp-dept-badge').length === 0)
       assert.deepEqual(JSON.parse(await preview.page.evaluate(() => localStorage.getItem('tenders:depts'))), ['construction', 'other'])
       assert.deepEqual(preview.errors, [])

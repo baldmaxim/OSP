@@ -852,9 +852,8 @@ tr:hover .mat-notes-tools { opacity: 1; }
 .ui-work.ui-work.tp-dense.tp-dept-vor .tp-grid:not(.data-table--compact) .tp-c-desc { width: 10.75rem; }
 
 /* ── Направления реестра (08.12.2026): «Все» + ОС · ГО · Совместные · Прочее ─────────────────────────────────────────
-   Рядом с названием, как переключатель направления в «ВОРах и РД»; галочки — как в «Проверке КП» (любые сочетания).
-   Выбранное — в цвете своего направления (те же цвета, что у меток строк), невыбранное — серое; «Все» отделён чертой.
-   Настоящий checkbox спрятан, но остаётся в фокусе с клавиатуры. */
+   Первыми в ряду кнопок шапки (на телефоне — своей строкой). Выбрано одно направление или «Все», сочетаний нет (28.12.2026).
+   Выбранное — в цвете своего направления (те же цвета, что у меток строк), невыбранное — серое; «Все» отделён чертой. */
 .tenders-page .tp-depts {
   display: inline-flex;
   flex-wrap: wrap;
@@ -894,31 +893,11 @@ tr:hover .mat-notes-tools { opacity: 1; }
   transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
 .tenders-page :is(.tp-dept-all, .tp-dept-chip):hover { border-color: var(--border-color-dark, var(--border-color)); background: var(--hover-bg); }
-.tenders-page .tp-dept-all:focus-visible,
-.tenders-page .tp-dept-chip:has(input:focus-visible) { outline: 2px solid var(--primary-color); outline-offset: 2px; }
-.tenders-page .tp-dept-chip input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
+.tenders-page :is(.tp-dept-all, .tp-dept-chip):focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
 .tenders-page .tp-dept-chip--construction { --tp-dept: 37, 99, 235; }
 .tenders-page .tp-dept-chip--warranty { --tp-dept: 22, 163, 74; }
 .tenders-page .tp-dept-chip--joint { --tp-dept: 124, 58, 237; }
 .tenders-page .tp-dept-chip--other { --tp-dept: 100, 116, 139; }
-.tenders-page .tp-dept-chip-box {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.875rem;
-  height: 0.875rem;
-  border: 1.5px solid var(--text-tertiary);
-  border-radius: 3px;
-  background: var(--bg-secondary);
-  color: transparent;
-}
 .tenders-page .tp-dept-chip-count {
   min-width: 1.25rem;
   padding: 0.125rem 0.3125rem;
@@ -938,11 +917,6 @@ tr:hover .mat-notes-tools { opacity: 1; }
   border-color: rgb(var(--tp-dept));
   background: rgba(var(--tp-dept), 0.1);
   color: var(--text-primary);
-}
-.tenders-page .tp-dept-chip.is-on .tp-dept-chip-box {
-  border-color: rgb(var(--tp-dept));
-  background: rgb(var(--tp-dept));
-  color: #fff;
 }
 .tenders-page .tp-dept-all.is-on {
   border-color: var(--text-secondary);
@@ -973,9 +947,14 @@ tr:hover .mat-notes-tools { opacity: 1; }
 [data-theme='dark'] .tp-dept-badge--joint { color: #c4b5fd; background: rgba(109, 40, 217, 0.24); border-color: rgba(167, 139, 250, 0.4); }
 .tp-num-merged > .tp-dept-badge { display: block; }
 
-/* Телефон: переключатель — своей строкой шапки, галочки переносятся; без квадратиков (выбранное видно по цвету). */
+/* Окно до 1440px: чтобы направления и кнопки стояли одним рядом, «Инструкция» и «Компактный вид» — значками (подпись — в
+   подсказке и aria-label). */
+@media (min-width: 641px) and (max-width: 1440px) {
+  .tenders-page .tp-depts ~ .tp-hbtn-short > span { display: none; }
+}
+
+/* Телефон: переключатель — своей строкой шапки, кнопки переносятся. */
 @media (max-width: 640px) {
   .tenders-page .tp-depts { width: 100%; gap: 0.25rem; }
   .tenders-page :is(.tp-dept-all, .tp-dept-chip) { gap: 0.25rem; padding: 0 0.375rem; }
-  .tenders-page .tp-dept-chip-box { display: none; }
 }

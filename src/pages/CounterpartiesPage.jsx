@@ -24,7 +24,7 @@ import { docTitle } from '../utils/counterpartyDocs'
 import { formatBytes } from '../utils/docCheckHelpers'
 import { counterpartySearchIndex, exactCounterparties, searchCounterparties } from '../utils/counterpartySearch'
 import { cleanInn, cleanName, importTwin, twinProblem } from '../utils/counterpartyIdentity'
-import { newInnProblem } from '../utils/counterpartyNewInn'
+import { NEW_INN_HINT, isInnRequired, newInnProblem } from "../utils/counterpartyNewInn"
 import CounterpartyGeneralTab from '../components/counterparty/CounterpartyGeneralTab'
 import { CounterpartyFocusTab, FocusImportDialog, clearFocusStore, subscribeFocusImportApplied } from '../components/counterparty/focus'
 import { loadCounterpartyContractSummary, loadCounterpartySiteAccounts } from '../services/counterpartyContracts'
@@ -80,7 +80,7 @@ const IMPORT_COLUMNS = [
   { name: 'Наименование организации', required: true, example: 'ООО «Стройком»' },
   { name: 'Категория работ', example: 'Основное строительство, Гарантийный отдел' },
   { name: 'Вид работ', example: 'Строительно-монтажные работы' },
-  { name: 'ИНН', required: true, example: '7728123456' },
+  { name: 'ИНН', required: 'Для ИП, ООО и других организаций', example: '7728123456' },
   { name: 'КПП', example: '772801001' },
   { name: 'Юридический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
   { name: 'Фактический адрес', example: 'г. Москва, ул. Ленина, д. 1' },
@@ -731,6 +731,8 @@ function CounterpartiesPage() {
     },
   )
 
+  const newInnRequired = !editingCounterparty && isInnRequired(counterpartyFormData.name)
+
   const handleCounterpartySubmit = async (e) => {
     e.preventDefault()
     // Защита от двойной отправки. Состояние — для вида кнопки, ref — для самой
@@ -744,7 +746,7 @@ function CounterpartiesPage() {
     const typed = { name: cleanName(counterpartyFormData.name), inn: cleanInn(counterpartyFormData.inn) }
     const problem = twinProblem(counterparties, typed, editingCounterparty)
     if (problem?.block) { alert(problem.block); return }
-    const badInn = editingCounterparty ? null : newInnProblem(typed.inn)
+    const badInn = editingCounterparty ? null : newInnProblem(typed.name, typed.inn)
     if (badInn) {
       alert(`Контрагента нельзя добавить: ${badInn}.`)
       innInputRef.current?.focus()
@@ -1440,7 +1442,7 @@ function CounterpartiesPage() {
           failList.push(`${cpData.name}: пропущен — ${twin.reason}`)
           continue
         }
-        const badInn = newInnProblem(cpData.inn)
+        const badInn = newInnProblem(cpData.name, cpData.inn)
         if (badInn) {
           failList.push(`${cpData.name}: пропущен — ${badInn}`)
           continue
@@ -2804,13 +2806,14 @@ function CounterpartiesPage() {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="cp-form-inn">{editingCounterparty ? 'ИНН' : 'ИНН *'}</label>
+                  <label htmlFor="cp-form-inn">{newInnRequired ? 'ИНН *' : 'ИНН'}</label>
                   <input
                     id="cp-form-inn"
                     ref={innInputRef}
                     name="inn"
                     type="text"
-                    aria-required={!editingCounterparty}
+                    aria-required={newInnRequired}
+                    aria-describedby={editingCounterparty ? undefined : 'cp-form-inn-hint'}
                     value={counterpartyFormData.inn}
                     onChange={(e) =>
                       setCounterpartyFormData({
@@ -2821,6 +2824,7 @@ function CounterpartiesPage() {
                     }
                     placeholder="1234567890"
                   />
+                  {!editingCounterparty && <div id="cp-form-inn-hint" className="cp-notes-hint">{NEW_INN_HINT}</div>}
                 </div>
 
                 <div className="form-group">
@@ -3338,7 +3342,7 @@ function CounterpartiesPage() {
                       <tr key={col.name} style={i < IMPORT_COLUMNS.length - 1 ? { borderBottom: '1px solid var(--border-color)' } : undefined}>
                         <td style={{ padding: '0.5rem', color: 'var(--text-secondary)' }}>{col.name}</td>
                         {col.required
-                          ? <td style={{ padding: '0.5rem', borderLeft: '1px solid var(--table-divider)' }}><span style={{ color: '#b91c1c', fontWeight: '600' }}>Да</span></td>
+                          ? <td style={{ padding: '0.5rem', borderLeft: '1px solid var(--table-divider)' }}><span style={{ color: '#b91c1c', fontWeight: '600' }}>{col.required === true ? 'Да' : col.required}</span></td>
                           : <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)', borderLeft: '1px solid var(--table-divider)' }}>Нет</td>}
                         <td style={{ padding: '0.5rem', color: 'var(--text-tertiary)', fontSize: '0.8125rem', borderLeft: '1px solid var(--table-divider)' }}>{col.example}</td>
                       </tr>

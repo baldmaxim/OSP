@@ -77,7 +77,7 @@ import {
 import {
   LEGACY_COMPACT_KEY, LEGACY_FILTERS_KEY, REGISTRY_COMPACT_KEY, REGISTRY_FILTERS_KEY, allDeptsSelected, allowedTenderDepts,
   deptFromParam, deptsColumns, deptsQueryFilter, deptsStatuses, deptsTitle, loadDepts, materialsTendersAllowed, readWithLegacy,
-  rowHasVorPhase, rowIsConstruction, saveDepts, statusesForDepts, tabForDepts, tenderInDepts, tenderOpenAllowed, toggleDept,
+  rowHasVorPhase, rowIsConstruction, saveDepts, statusesForDepts, tabForDepts, tenderInDepts, tenderOpenAllowed,
 } from '../utils/tenderDeptSelection'
 import AccessDenied from '../components/AccessDenied'
 import { moveMaterialsWithParent } from '../services/tenderMove'
@@ -110,7 +110,7 @@ import { TenderDescContent } from '../components/tender-registry'
 import PersonName from '../components/PersonName'
 import { tenderWinnersOf } from '../utils/tenderWinners'
 import BlacklistMark from '../components/BlacklistMark'
-import { IconPencil, IconTrash, IconRestore, IconLetter, IconDownload, IconTrophy, IconCheck, IconArrowUpRight } from '../components/icons/ActionIcons'
+import { IconPencil, IconTrash, IconRestore, IconLetter, IconDownload, IconTrophy, IconArrowUpRight } from '../components/icons/ActionIcons'
 import '../components/Tenders.css'
 import '../components/TendersRegistryPolish.css'
 // Общий рабочий стиль разделов (docs/UI_GUIDELINES.md) — после стилей страницы.
@@ -207,9 +207,6 @@ function TendersRegistry({ tenderType = 'main', allowed }) {
     ? ['construction']
     : deptFromParam(searchParams.get('dept'), allowed) || loadDepts(undefined, allowed)))
   const deptsKey = depts.join(',')
-  // Повторное «Все» снимает выбор (10.12.2026): галочки пусты, под шапкой пусто (без подсказки — владелец); данные не
-  // перечитываются, в браузере остаётся прежний выбор (после F5 — он). Следующая галочка выбирает только своё направление.
-  const [deptsNone, setDeptsNone] = useState(false)
   const deptCols = deptsColumns(depts)
   const hasConstruction = !isMaterialsView && depts.includes('construction')
   const multiDept = !isMaterialsView && depts.length > 1
@@ -635,10 +632,7 @@ ${ATTACHMENT_BLOCK}
   useEffect(() => {
     if (!deptParam) return
     const picked = deptFromParam(deptParam, allowed)
-    if (picked) {
-      setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
-      setDeptsNone(false)
-    }
+    if (picked) setDepts(prev => (prev.join(',') === picked.join(',') ? prev : picked))
     setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('dept'); return next }, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deptParam])
@@ -1113,41 +1107,28 @@ ${ATTACHMENT_BLOCK}
     </a>
   )
 
-  // Счётчик галочки направления: у выбранных — по загруженному списку (совпадает с «Все тендеры»), у остальных — запрос
+  // Счётчик кнопки направления: у выбранных — по загруженному списку (совпадает с «Все тендеры»), у остальных — запрос
   // fetchDeptCounts; ещё не загружен — без числа.
   const deptChipCount = (key) => {
     if (depts.includes(key)) return tenders.filter(t => !t.deleted_at && tenderDepartmentKey(t) === key).length
     return deptCounts[key]
   }
-  // Переключатель направлений в шапке (как в «Проверке КП»): «Все» — все разрешённые роли направления сразу; галочки — любые
-  // сочетания, последнее выбранное не снимается. У каждого направления свой цвет, «Все» отделён чертой.
-  // Повторное нажатие (10.12.2026): на единственное выбранное направление — выбрать все; на «Все» — снять выбор.
-  // Права по направлениям: только разрешённые; одно разрешённое — переключателя нет (как на прежней странице направления).
+  // Переключатель направлений в шапке: «Все» (все разрешённые роли) или ровно одно направление, без сочетаний (решение
+  // пользователя 28.12.2026). Повторное нажатие на выбранное ничего не меняет. У каждого направления свой цвет, «Все» отделён
+  // чертой. Права по направлениям: только разрешённые; одно разрешённое — переключателя нет (как на прежней странице направления).
   const renderDeptSwitch = () => {
     if (allowed.length < 2) return null
-    const allOn = !deptsNone && allDeptsSelected(depts, allowed)
+    const allOn = allDeptsSelected(depts, allowed)
     const counts = allowed.map(deptChipCount)
     const total = counts.every(c => typeof c === 'number') ? counts.reduce((a, c) => a + c, 0) : null
-    const pickAll = () => {
-      if (allOn) { setDeptsNone(true); return }
-      setDeptsNone(false)
-      setDepts([...allowed])
-    }
-    const pickDept = (key) => {
-      if (deptsNone) {
-        setDeptsNone(false)
-        setDepts(prev => (prev.length === 1 && prev[0] === key ? prev : [key]))
-        return
-      }
-      setDepts(prev => toggleDept(prev, key, allowed))
-    }
+    const pick = (next) => setDepts(prev => (prev.join(',') === next.join(',') ? prev : next))
     return (
       <div className={`tp-depts${deptsSwitching ? ' is-busy' : ''}`} role="group" aria-label="Направления тендеров">
         <button
           type="button"
           className={`tp-dept-all${allOn ? ' is-on' : ''}`}
           aria-pressed={allOn}
-          onClick={pickAll}
+          onClick={() => pick([...allowed])}
           title={allowed.length === DEPARTMENT_KEYS.length ? 'Тендеры всех направлений' : 'Тендеры всех доступных направлений'}
         >
           Все
@@ -1155,28 +1136,24 @@ ${ATTACHMENT_BLOCK}
         </button>
         <span className="tp-depts-sep" aria-hidden />
         {TENDER_DEPARTMENTS.filter(d => allowed.includes(d.key)).map((d, i) => {
-          const on = !deptsNone && depts.includes(d.key)
+          const on = !allOn && depts.includes(d.key)
           const count = counts[i]
-          const only = on && depts.length === 1
           return (
-            <label
+            <button
               key={d.key}
+              type="button"
               className={`tp-dept-chip tp-dept-chip--${d.key}${on ? ' is-on' : ''}`}
               data-dept={d.key}
-              title={only ? `${d.label} — единственное выбранное направление` : d.label}
+              aria-pressed={on}
+              aria-label={`${d.label}${typeof count === 'number' ? `: ${count}` : ''}`}
+              onClick={() => pick([d.key])}
+              title={d.label}
             >
-              <input
-                type="checkbox"
-                checked={on}
-                onChange={() => pickDept(d.key)}
-                aria-label={`${d.label}${typeof count === 'number' ? `: ${count}` : ''}`}
-              />
-              <span className="tp-dept-chip-box" aria-hidden><IconCheck size={11} /></span>
-              <span className="tp-dept-chip-label" aria-hidden>{departmentShort(d.key)}</span>
+              <span>{departmentShort(d.key)}</span>
               {typeof count === 'number' && (
-                <span className={`tp-dept-chip-count${count ? '' : ' is-zero'}`} aria-hidden>{count}</span>
+                <span className={`tp-dept-chip-count${count ? '' : ' is-zero'}`}>{count}</span>
               )}
-            </label>
+            </button>
           )
         })}
       </div>
@@ -4742,6 +4719,8 @@ ${ATTACHMENT_BLOCK}
       ? 'Нет тендеров. Добавьте первый тендер.'
       : `Нет тендеров со статусом «${activeTab}»`
 
+  const deptSwitch = isMaterialsView ? null : renderDeptSwitch()
+
   return (
     <div className={`tenders-page${uiWork ? ' ui-work' : ''}${denseRegistry ? ' tp-dense' : ''}${denseRegistry && !deptCols.vor ? ' tp-dept-other' : ''}${denseRegistry && deptCols.vor && !deptCols.construction ? ' tp-dept-vor' : ''}${deptsSwitching ? ' tp-switching' : ''}${isMaterialsView ? ' tp-dense-mat' : ''}`}>
       {/* Акцент шапки — тон направления: разделы отличаются с одного взгляда. */}
@@ -4750,8 +4729,10 @@ ${ATTACHMENT_BLOCK}
           <IconTile tone={headerTone} className="page-icon-tile"><HeaderIcon size={17} /></IconTile>
           {pageTitle}
         </h2>
-        {!isMaterialsView && renderDeptSwitch()}
+        {/* Направления — в одном ряду с кнопками. На телефоне ряд кнопок прокручивается вбок, поэтому там — своей строкой. */}
+        {isPhone && deptSwitch}
         <div className="tp-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          {!isPhone && deptSwitch}
           {countsFailed > 0 && (
             <button
               type="button"
@@ -4796,7 +4777,8 @@ ${ATTACHMENT_BLOCK}
           {!isMaterialsView && depts.includes('joint') && (
             <button
               type="button"
-              className="btn-view-toggle"
+              className="btn-view-toggle tp-hbtn-short"
+              aria-label="Инструкция"
               onClick={() => { setDocsInitialTab('joint'); setShowDocsMenu(true) }}
               title="Инструкция инженеру СУ-10 по совместным тендерам: порядок, документы, правила, контроль"
             >
@@ -4833,7 +4815,8 @@ ${ATTACHMENT_BLOCK}
           {!isMaterialsView && !isPhone && (
             <button
               type="button"
-              className={`btn-view-toggle ${compactView ? 'active' : ''}`}
+              className={`btn-view-toggle tp-hbtn-short ${compactView ? 'active' : ''}`}
+              aria-label={compactView ? 'Все столбцы' : 'Компактный вид'}
               onClick={() => setCompactView(v => !v)}
               title={compactView
                 ? 'Показать все столбцы'
@@ -4851,8 +4834,7 @@ ${ATTACHMENT_BLOCK}
         </div>
       </div>
 
-      {/* task 212: Вкладки — «Все тендеры» + по каждому статусу + Шаблон + Удалённые. Выбор направлений снят — под шапкой пусто. */}
-      {!deptsNone && (
+      {/* task 212: Вкладки — «Все тендеры» + по каждому статусу + Шаблон + Удалённые. */}
       <div className={`tender-tabs${isMaterialsView ? ' tender-tabs--simple' : ''}`}>
         <button
           className={`tender-tab ${activeTab === 'all' ? 'active' : ''}`}
@@ -4910,10 +4892,9 @@ ${ATTACHMENT_BLOCK}
           )}
         </button>
       </div>
-      )}
 
       {/* Фильтры и таблица (скрываем на вкладке шаблона) */}
-      {!deptsNone && activeTab !== 'template' && (<>
+      {activeTab !== 'template' && (<>
       <div className={`tp-filters${isPhone && !mobileFiltersOpen ? ' is-collapsed' : ''}`}>
         {isPhone && (
           <button
@@ -5281,7 +5262,7 @@ ${ATTACHMENT_BLOCK}
       )}
 
       {/* Вкладка шаблона письма */}
-      {!deptsNone && activeTab === 'template' && !isMaterialsView && (
+      {activeTab === 'template' && !isMaterialsView && (
         <div style={{ padding: '1.5rem' }}>
           <button
             type="button"

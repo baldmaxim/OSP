@@ -1,7 +1,7 @@
 // Направления в одном реестре «Тендеров» (решение владельца 08.12.2026). Отдельных реестров гарантийного отдела,
 // совместных и прочих тендеров больше нет: /tenders/construction показывает выбранные направления. В шапке — «Все»
-// и галочки ОС · ГО · Совместные · Прочее, любые сочетания, как в «Проверке КП». Выбор хранится в браузере и
-// переживает обновление страницы. При первом входе выбрано только ОС.
+// и кнопки ОС · ГО · Совместные · Прочее: либо все, либо ровно одно направление (решение пользователя 28.12.2026; раньше —
+// любые сочетания). Выбор хранится в браузере и переживает обновление страницы. При первом входе выбрано только ОС.
 //
 // Направление строки решает то, что у разных направлений разное. Статусы: у ОС нет «Заявки на тендер». Только у ОС
 // есть чек-лист запуска, «Перезапуск», примечания руководителю строительства, проверка РД, план затрат и тендер на
@@ -52,10 +52,12 @@ export function normalizeDepts(list, allowed = DEPARTMENT_KEYS) {
 const storageOf = (storage) => storage ?? (typeof localStorage === 'undefined' ? null : localStorage)
 
 // Сохранённый выбор, суженный до разрешённых: запрещённое направление из прежнего выбора (роль потеряла право, другой вход
-// в том же браузере) не возвращается.
+// в том же браузере) не возвращается. Сочетание, сохранённое до 28.12.2026, — все разрешённые: так не пропадёт ни один тендер,
+// который был виден.
 export function loadDepts(storage, allowed = DEPARTMENT_KEYS) {
   try {
-    return normalizeDepts(JSON.parse(storageOf(storage)?.getItem(DEPTS_STORAGE_KEY) || 'null'), allowed)
+    const depts = normalizeDepts(JSON.parse(storageOf(storage)?.getItem(DEPTS_STORAGE_KEY) || 'null'), allowed)
+    return depts.length > 1 ? DEPARTMENT_KEYS.filter(k => allowed.includes(k)) : depts
   } catch {
     return defaultDepts(allowed)
   }
@@ -81,15 +83,6 @@ export function readWithLegacy(key, legacyKey, storage) {
 
 // Выбраны все разрешённые (при `allowed` по умолчанию — все четыре направления).
 export const allDeptsSelected = (depts, allowed = DEPARTMENT_KEYS) => allowed.length > 0 && allowed.every(k => depts.includes(k))
-
-// Галочка направления. Повторное нажатие на единственное выбранное — выбрать все разрешённые (решение владельца 10.12.2026);
-// выбор не бывает пустым: снять всё можно только повторным «Все» (TendersPage, без сохранения в браузере). Запрещённое
-// направление не выбирается.
-export function toggleDept(depts, key, allowed = DEPARTMENT_KEYS) {
-  if (!allowed.includes(key)) return depts
-  if (depts.includes(key)) return depts.length > 1 ? depts.filter(k => k !== key) : DEPARTMENT_KEYS.filter(k => allowed.includes(k))
-  return normalizeDepts([...depts, key], allowed)
-}
 
 // ?dept=<направление> из старого адреса или ссылки → выбор только этого направления; запрещённое или неизвестное — null
 // (реестр тогда берёт сохранённый выбор, суженный до разрешённых).

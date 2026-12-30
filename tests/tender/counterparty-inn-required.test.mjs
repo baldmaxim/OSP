@@ -1,19 +1,25 @@
-// «Контрагенты»: новый подрядчик только с ИНН — в форме и в импорте из Excel; прежняя карточка без ИНН правится.
+// «Контрагенты»: ИП, ООО и другие организации — только с ИНН, физическое лицо можно без него — в форме и в импорте из Excel; прежняя карточка без ИНН правится.
 // Подсказка в «Примечании» новой карточки необязательна. Данные вымышленные.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { chromium } from 'playwright'
 import * as XLSX from 'xlsx'
-import { newInnProblem } from '../../src/utils/counterpartyNewInn.js'
+import { isInnRequired, newInnProblem } from '../../src/utils/counterpartyNewInn.js'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
 const launch = browserLaunchOptions()
 
-it('ИНН новой карточки: обязателен, 10 или 12 цифр, пробелы не мешают', () => {
-  for (const empty of ['', '   ', '\u00A0', null, undefined]) assert.equal(newInnProblem(empty), 'не указан ИНН')
-  for (const bad of ['-', 'нет', '77000', '77000000011']) assert.match(newInnProblem(bad), /10 или 12 цифр/)
-  for (const good of ['7700000011', ' 7700 000011 ', '770000001122', 7700000011]) assert.equal(newInnProblem(good), null)
+it('ИНН новой карточки: обязателен у организаций и ИП, 10 или 12 цифр, пробелы не мешают', () => {
+  for (const org of ['ООО «Проба»', 'ип Иванов И. И.', 'OOO Проба', 'Проба, АО', 'Индивидуальный предприниматель Иванов', 'ТОО Проба']) assert.equal(isInnRequired(org), true, org)
+  for (const person of ['Иванов Иван Иванович', 'Архипов Осип', 'Самозанятый Иванов', '']) {
+    assert.equal(isInnRequired(person), false, person)
+    assert.equal(newInnProblem(person, ''), null)
+    assert.match(newInnProblem(person, '77000'), /10 или 12 цифр/)
+  }
+  for (const empty of ['', '   ', '\u00A0', null, undefined]) assert.equal(newInnProblem('ООО «Проба»', empty), 'не указан ИНН (для ООО обязателен)')
+  for (const bad of ['-', 'нет', '77000', '77000000011']) assert.match(newInnProblem('ООО «Проба»', bad), /10 или 12 цифр/)
+  for (const good of ['7700000011', ' 7700 000011 ', '770000001122', 7700000011]) assert.equal(newInnProblem('ООО «Проба»', good), null)
 })
 
 describe('Новый контрагент без ИНН', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
@@ -73,6 +79,19 @@ describe('Новый контрагент без ИНН', { skip: !launch && 'Н
       await form.locator('[name="inn"]').fill('7700000772')
       await save.click()
       await page.waitForFunction((n) => window.__fakeDb.counterparties.length === n + 2, was)
+
+      // Физическое лицо: звёздочки у ИНН нет, запись проходит без него.
+      await form.waitFor({ state: 'detached' })
+      await add.click()
+      const label = form.locator('label[for="cp-form-inn"]')
+      assert.match(await form.locator('#cp-form-inn-hint').innerText(), /ИП, ООО.*физического лица можно не указывать/)
+      await form.locator('input[required]').first().fill('ИП Пробный Иван')
+      assert.equal(await label.innerText(), 'ИНН *')
+      await form.locator('input[required]').first().fill('Пробный Иван Иванович')
+      assert.equal(await label.innerText(), 'ИНН')
+      await save.click()
+      await page.waitForFunction((n) => window.__fakeDb.counterparties.length === n + 3, was)
+      assert.ok(!(await all(page)).at(-1).inn)
     } finally { await close() }
   })
 
@@ -98,13 +117,13 @@ describe('Новый контрагент без ИНН', { skip: !launch && 'Н
     } finally { await close() }
   })
 
-  it('импорт из Excel: строка без ИНН пропущена с причиной, остальные загружены', async () => {
+  it('импорт из Excel: организация без ИНН пропущена с причиной, физическое лицо и остальные загружены', async () => {
     const { page, close } = await open()
     try {
       const was = (await all(page)).length
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
-        ['Наименование организации', 'ИНН'], ['ООО «Без Номера»', ''], ['ООО «С Номером»', '7700000773'],
+        ['Наименование организации', 'ИНН'], ['ООО «Без Номера»', ''], ['Пробный Пётр Петрович', ''], ['ООО «С Номером»', '7700000773'],
       ]), 'Контрагенты')
       await page.locator('.btn-import', { hasText: 'Импорт' }).first().click()
       await page.locator('[data-choice="requisites"]').click()
@@ -117,7 +136,7 @@ describe('Новый контрагент без ИНН', { skip: !launch && 'Н
       await instructions.getByRole('button', { name: 'Импортировать' }).click()
       await page.getByText('ООО «Без Номера»: пропущен — не указан ИНН').waitFor()
       const rows = await all(page)
-      assert.equal(rows.length, was + 1)
+      assert.equal(rows.length, was + 2)
       assert.equal(rows.at(-1).inn, '7700000773')
     } finally { await close() }
   })
