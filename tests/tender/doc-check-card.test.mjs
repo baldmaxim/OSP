@@ -317,7 +317,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
 
-      // У объекта нет кода — договор остался без номера (миграция 20270431), строка говорит об этом.
+      // У объекта нет кода — договор остался без номера, строка говорит об этом.
       await page.evaluate(() => { window.__fakeDb.contracts.find((c) => c.id === 'k-dcr-2').contract_number = null })
       modal = await openCard(page, 'dcr-2')
       await modal.locator('.dc-detail-registry').waitFor()

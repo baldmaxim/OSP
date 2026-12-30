@@ -1,5 +1,7 @@
-// Нумерация договоров по объектам: правила номера КОД-ДП-ГГ-NNN и видов договора ДР, ДА, ДУ (src/utils/contractNumbering.js). Совпадение ключей с базой —
-// tests/tender/contract-numbering-db.test.mjs, форма и окно «Нумерация договоров» — tests/tender/contract-numbering.test.mjs.
+// Нумерация договоров подряда по объектам: правила номера КОД-ДП-ГГ-NNN (src/utils/contractNumbering.js), запись с подставленным номером
+// (contractNumberSave.js), клиент следующего номера (src/api/contractNumbersClient.js) и повторы в импорте. Совпадение ключей с базой —
+// tests/tender/contract-numbering-db.test.mjs, сервер — tests/osp-api/contract-numbers.test.mjs, форма и окно «Нумерация договоров» —
+// tests/tender/contract-numbering.test.mjs.
 import { describe, it, before } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -7,11 +9,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as esbuild from 'esbuild'
+import { createContractNumbersClient } from '../../src/api/contractNumbersClient.js'
 import {
-  CONTRACT_KINDS, DEFAULT_KIND, codeKey, codeProblem, cleanCode, counterKey, formatContractNumber, fullNumberKey,
-  isNumberLocked, isNumberRepeat, isSchemeNumberTaken, kindLabel, kindMark, lastIssued, manualNumberWarnings, moscowYear, nextContractNumber,
-  numberKey, parseContractNumber, parseSchemeNumber,
+  codeKey, codeProblem, cleanCode, formatContractNumber, fullNumberKey, holdsNumber, isNumberStale, isNumberTaken, isSchemeNumberTaken,
+  lastIssued, manualNumberWarnings, moscowYear, nextContractNumber, nextFreeNumber, numberKey, numberSeries, parseContractNumber,
 } from '../../src/utils/contractNumbering.js'
+import { renumberedText, saveWithNextNumber } from '../../src/utils/contractNumberSave.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -86,7 +89,7 @@ describe('Нумерация договоров: следующий номер �
     const ahead = check('АЛИЯ-ДП-26-009').join()
     assert.match(ahead, /следующий по счётчику — 005/)
     assert.match(ahead, /005–008 останутся невыданными/)
-    assert.match(ahead, /продолжится не раньше чем с 010/)
+    assert.match(ahead, /продолжится с 010/)
     assert.match(check('АЛИЯ-ДП-26-006').join(), /номер 005 останется невыданным/)
     assert.match(check('АЛИЯ-ДП-26-003').join(), /уже выдавался/)
     // Свой прежний номер при правке договора не переспрашиваем.
@@ -102,70 +105,6 @@ describe('Нумерация договоров: следующий номер �
   })
 })
 
-describe('Нумерация договоров: виды договора', () => {
-  const counters = [...COUNTERS, { code_key: 'АЛИЯ/ДР', year: 2026, last_number: 2 }]
-
-  it('четыре вида с метками; у подряда ключ счётчика прежний, у остальных — «КОД/МЕТКА»', () => {
-    assert.deepEqual(CONTRACT_KINDS.map((k) => [k.value, k.label, k.mark]),
-      [['podryad', 'Подряд', 'ДП'], ['sale', 'Реализация', 'ДР'], ['lease', 'Аренда', 'ДА'], ['service', 'Услуги', 'ДУ']])
-    assert.equal(DEFAULT_KIND, 'podryad')
-    assert.equal(kindLabel('sale'), 'Реализация')
-    assert.equal(kindLabel(null), '')
-    assert.equal(kindMark('service'), 'ДУ')
-    assert.deepEqual(CONTRACT_KINDS.map((k) => counterKey('АЛИЯ', k.value)), ['АЛИЯ', 'АЛИЯ/ДР', 'АЛИЯ/ДА', 'АЛИЯ/ДУ'])
-    for (const [key, kind] of [['АЛИЯ', null], ['АЛИЯ', ''], ['АЛИЯ', 'other'], [null, 'sale']]) assert.equal(counterKey(key, kind), null, `${key} ${kind}`)
-  })
-
-  it('номер каждого вида: свой счётчик с 001; без вида номера нет', () => {
-    assert.equal(formatContractNumber('АЛИЯ', 2026, 7, 'lease'), 'АЛИЯ-ДА-26-007')
-    assert.equal(formatContractNumber('АЛИЯ', 2026, 7, null), null)
-    assert.deepEqual(CONTRACT_KINDS.map((k) => nextContractNumber(ALIA, counters, 2026, k.value).number),
-      ['АЛИЯ-ДП-26-005', 'АЛИЯ-ДР-26-003', 'АЛИЯ-ДА-26-001', 'АЛИЯ-ДУ-26-001'])
-    assert.equal(nextContractNumber(ALIA, counters, 2027, 'sale').number, 'АЛИЯ-ДР-27-001')
-    assert.equal(nextContractNumber(ALIA, counters, 2026, ''), null)
-    assert.equal(nextContractNumber(ALIA, counters, 2026, null), null)
-  })
-
-  it('разбор по видам; номер подряда и его ключ — только «ДП», как в уникальном индексе и сверке с Signal', () => {
-    assert.deepEqual(parseSchemeNumber('АЛИЯ-ДР-26-001'), { codeKey: 'АЛИЯ', kind: 'sale', year: 2026, seq: 1 })
-    assert.deepEqual(parseSchemeNumber('алия-дa-26-2'), { codeKey: 'АЛИЯ', kind: 'lease', year: 2026, seq: 2 }) // a — латинская
-    assert.deepEqual(parseSchemeNumber('АЛИЯ-ДY-26-3'), { codeKey: 'АЛИЯ', kind: 'service', year: 2026, seq: 3 }) // Y — латинская
-    assert.equal(parseSchemeNumber('АЛИЯ-ДС-26-001'), null)
-    for (const s of ['АЛИЯ-ДР-26-001', 'АЛИЯ-ДА-26-001', 'АЛИЯ-ДУ-26-001']) {
-      assert.equal(parseContractNumber(s), null, s)
-      assert.equal(numberKey(s), null, s)
-    }
-  })
-
-  it('полный номер: у ДР, ДА и ДУ ведущие нули не важны; виды и объекты не склеиваются', () => {
-    assert.equal(fullNumberKey('№ алия-др-26-1'), fullNumberKey('АЛИЯ-ДР-26-001'))
-    assert.equal(fullNumberKey('АЛИЯ-ДР-26-001'), 'АЛИЯ/ДР|2026|1')
-    assert.equal(fullNumberKey('АЛИЯ - ДУ - 26 - 002'), 'АЛИЯ/ДУ|2026|2')
-    const keys = ['ДП', 'ДР', 'ДА', 'ДУ'].map((mark) => fullNumberKey(`АЛИЯ-${mark}-26-001`))
-    assert.equal(new Set(keys).size, 4)
-  })
-
-  it('ручной номер: другой вид — предупреждение; пропуск и повтор считаются по счётчику вида номера', () => {
-    const check = (number, extra = {}) => manualNumberWarnings({ number, object: ALIA, counters, kind: 'sale', ...extra })
-    assert.deepEqual(check('АЛИЯ-ДР-26-003'), [])
-    assert.match(check('АЛИЯ-ДП-26-005').join(), /вид в номере \(ДП — подряд\) не совпадает с видом договора — реализация/)
-    assert.match(check('АЛИЯ-ДР-26-002').join(), /уже выдавался: по счётчику 2026 года выдано 001–002/)
-    assert.match(check('АЛИЯ-ДА-26-003', { kind: 'lease' }).join(), /следующий по счётчику — 001/)
-    // Дальше чем на 100 от счётчика: база двигает его, только когда в серии есть номер рядом.
-    assert.match(check('АЛИЯ-ДР-26-102').join(), /счётчик 2026 года продолжится не раньше чем с 103/)
-    assert.match(check('АЛИЯ-ДР-26-103').join(), /Счётчик 2026 года сдвинется к нему, только если в серии уже есть номер не дальше чем на 100 от него; одиночный номер выдача пропустит/)
-    // Вид не указан — про вид не спрашиваем.
-    assert.deepEqual(check('АЛИЯ-ДР-26-003', { kind: '' }), [])
-    // Свой прежний номер не переспрашиваем; другой номер не по подряду своим не считается.
-    assert.deepEqual(check('АЛИЯ-ДР-26-002', { ownNumber: 'алия-др-26-2' }), [])
-    assert.equal(check('АЛИЯ-ДР-26-002', { ownNumber: 'П-15/26' }).length, 1)
-    assert.equal(check('АЛИЯ-ДР-26-002', { ownNumber: 'АЛИЯ-ДА-26-002' }).length, 1)
-    // Видов в базе нет (kind не передан): ДР — свой номер человека.
-    assert.deepEqual(manualNumberWarnings({ number: 'АЛИЯ-ДР-26-009', object: ALIA, counters }), [])
-  })
-})
-
-// Миграция 20270431: номер присваивает база, полный номер не повторяется. Ключ базы сверяет tests/tender/contract-number-auto-db.test.mjs.
 describe('Нумерация договоров: полный номер без повторов', () => {
   it('одинаковы: регистр, пробелы, «№», кавычки, латиница-двойник, «Ё»; номер по схеме — и ведущие нули', () => {
     const same = (a, b) => assert.equal(fullNumberKey(a), fullNumberKey(b), `${a} = ${b}`)
@@ -203,21 +142,110 @@ describe('Нумерация договоров: полный номер без 
   it('«Ё» в коде объекта остаётся «Ё» и с «№»; «|» в номере не по схеме не похож на служебный ключ', () => {
     for (const s of ['№ ЁЛКА-ДП-26-001', '«ёлка - ДП - 26 - 1»']) assert.equal(fullNumberKey(s), fullNumberKey('ЁЛКА-ДП-26-001'), s)
     assert.equal(fullNumberKey('№ ЁЛКА-ДП-26-001'), 'ЁЛКА|2026|1')
-    assert.equal(fullNumberKey('№ ЁЛКА-ДА-26-001'), 'ЁЛКА/ДА|2026|1')
     assert.equal(fullNumberKey('X|2026|0'), 'Х¦2026¦0')
   })
 
-  it('номер закрыт у присвоенных базой, вписанных администратором и пришедших из заявки', () => {
-    for (const s of ['scheme', 'manual', 'request']) assert.equal(isNumberLocked({ number_source: s }), true, s)
-    for (const s of ['import', null, undefined]) assert.equal(isNumberLocked({ number_source: s }), false, String(s))
-    assert.equal(isNumberLocked(null), false)
+  it('ДР, ДА и ДУ — не по схеме подряда: обычные номера, ведущие нули значимы', () => {
+    for (const s of ['АЛИЯ-ДР-26-001', 'АЛИЯ-ДА-26-001', 'АЛИЯ-ДУ-26-001']) {
+      assert.equal(parseContractNumber(s), null, s)
+      assert.equal(fullNumberKey(s), s, s)
+    }
+    assert.notEqual(fullNumberKey('АЛИЯ-ДР-26-1'), fullNumberKey('АЛИЯ-ДР-26-001'))
   })
 
-  it('отказ «номер уже есть» отличается от имени индекса', () => {
-    assert.equal(isNumberRepeat({ code: '23505', message: 'Номер «СУ-1» уже есть у договора ID 12. Номера договоров не повторяются' }), true)
-    assert.equal(isNumberRepeat({ code: '23505', message: 'duplicate key value violates unique constraint "contracts_scheme_number_uniq"' }), false)
-    assert.equal(isNumberRepeat({ code: '42501', message: 'Номер этого договора меняет администратор' }), false)
-    assert.equal(isNumberRepeat(null), false)
+  it('номер занят: по схеме — навсегда, прочий — пока договор не удалён; серия — «КОД|ГГГГ»', () => {
+    assert.deepEqual([holdsNumber('АЛИЯ|2026|1', true), holdsNumber('СУ-1', true), holdsNumber('СУ-1'), holdsNumber(null)], [true, false, true, false])
+    assert.deepEqual([numberSeries('АЛИЯ|2026|12'), numberSeries('СУ-1'), numberSeries(null)], ['АЛИЯ|2026', 'СУ-1', null])
+  })
+
+  it('следующий свободный: занятые после счётчика пропускаются; нет кода — null; серия закончилась — exhausted', () => {
+    const taken = new Set(['АЛИЯ|2026|5', 'АЛИЯ|2026|6'])
+    assert.equal(nextFreeNumber(ALIA, COUNTERS, (k) => taken.has(k), 2026).number, 'АЛИЯ-ДП-26-007')
+    assert.equal(nextFreeNumber({ name: 'Без кода' }, COUNTERS, () => false, 2026), null)
+    const full = [{ code_key: 'АЛИЯ', year: 2026, last_number: 999_999 }]
+    assert.deepEqual([nextFreeNumber(ALIA, full, () => false, 2026).number, nextFreeNumber(ALIA, full, () => false, 2026).exhausted], [null, true])
+  })
+
+  it('отказы сервера: «занят» и «уже не следующий» отличаются от прочих', () => {
+    assert.equal(isNumberTaken({ code: '23505', details: 'contract_number_taken', message: 'Номер «СУ-1» уже есть у договора ID 12' }), true)
+    assert.equal(isNumberTaken({ code: '23505', message: 'duplicate key value violates unique constraint "contracts_scheme_number_uniq"' }), false)
+    assert.equal(isNumberStale({ code: 'OSP_NUMBER_STALE', details: 'АЛИЯ-ДП-26-006' }), true)
+    for (const e of [null, undefined, { code: '42501' }]) assert.deepEqual([isNumberTaken(e), isNumberStale(e)], [false, false])
+  })
+})
+
+describe('Запись с подставленным номером', () => {
+  const TAKEN = { code: '23505', details: 'contract_number_taken', message: 'занят' }
+  // refused — номера, которые сервер не принимает: номер → отказ.
+  const run = async ({ refused, fresh, ...rest }) => {
+    const saved = []
+    let asked = 0
+    const res = await saveWithNextNumber({
+      number: 'А-1',
+      save: async (n) => { saved.push(n); return refused[n] ? { data: null, error: refused[n] } : { data: { id: 'x' }, error: null } },
+      next: async () => { asked += 1; const v = fresh.shift(); if (v instanceof Error) throw v; return v },
+      ...rest,
+    })
+    return { ...res, saved, asked }
+  }
+
+  it('номер свободен — одна запись, без замены', async () => {
+    const r = await run({ refused: {}, fresh: [] })
+    assert.deepEqual([r.saved, r.asked, r.number, r.renumbered, r.error, r.data], [['А-1'], 0, 'А-1', null, null, { id: 'x' }])
+    assert.equal(renumberedText(r.renumbered), '')
+  })
+
+  it('номер ушёл — берётся следующий, и так до свободного; «уже не следующий» называет номер сам', async () => {
+    const r = await run({ refused: { 'А-1': TAKEN, 'А-2': TAKEN }, fresh: ['А-2', 'А-3'] })
+    assert.deepEqual([r.saved, r.renumbered], [['А-1', 'А-2', 'А-3'], { from: 'А-1', to: 'А-3' }])
+    assert.equal(renumberedText(r.renumbered), 'Номер А-1 успел получить другой договор — этому договору присвоен А-3.')
+    const stale = await run({ refused: { 'А-1': { code: 'OSP_NUMBER_STALE', details: 'А-5' } }, fresh: [] })
+    assert.deepEqual([stale.saved, stale.asked], [['А-1', 'А-5'], 0])
+  })
+
+  it('следующего нет — запись без номера; то же, что было, или нет ответа — первый отказ', async () => {
+    const none = await run({ refused: { 'А-1': TAKEN }, fresh: [null] })
+    assert.deepEqual([none.saved, none.renumbered], [['А-1', null], { from: 'А-1', to: null }])
+    assert.match(renumberedText(none.renumbered), /сохранено без номера/)
+    for (const fresh of [['А-1'], [new Error('нет сети')]]) {
+      const r = await run({ refused: { 'А-1': TAKEN }, fresh })
+      assert.deepEqual([r.saved, r.error], [['А-1'], TAKEN])
+    }
+  })
+
+  it('прочий отказ не повторяется; номер человека (tries: 1) не меняется; попыток не больше пяти', async () => {
+    const other = { code: '23514', message: 'check' }
+    assert.deepEqual((await run({ refused: { 'А-1': other }, fresh: ['А-2'] })).error, other)
+    const own = await run({ refused: { 'А-1': TAKEN }, fresh: ['А-2'], tries: 1 })
+    assert.deepEqual([own.saved, own.asked, own.error], [['А-1'], 0, TAKEN])
+    const all = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`А-${i + 1}`, TAKEN]))
+    const many = await run({ refused: all, fresh: ['А-2', 'А-3', 'А-4', 'А-5', 'А-6', 'А-7'] })
+    assert.deepEqual([many.saved.length, many.error], [5, TAKEN])
+  })
+})
+
+describe('Клиент следующего номера', () => {
+  const client = (status, body, seen = []) => createContractNumbersClient({
+    fetchImpl: async (url, init) => { seen.push([url, init.headers.authorization]); return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }) },
+    getToken: async () => 'токен',
+  })
+
+  it('номер или причина; заявка, которую правят, — в запросе', async () => {
+    const seen = []
+    assert.deepEqual(await client(200, { number: 'АЛИЯ-ДП-26-005', code: 'АЛИЯ', year: 2026 }, seen).next('o 1', { requestId: 'r1' }),
+      { number: 'АЛИЯ-ДП-26-005', code: 'АЛИЯ', year: 2026 })
+    assert.deepEqual(seen, [['/api/contract-numbers/next?object_id=o+1&request_id=r1', 'Bearer токен']])
+    for (const reason of ['no_object', 'no_code', 'exhausted', 'has_contract']) {
+      assert.deepEqual(await client(200, { number: null, reason }).next('o1'), { number: null, reason })
+    }
+  })
+
+  it('отказ сервера — его текстом; страница вместо ответа и нет сети — тоже отказ, а не «номера нет»', async () => {
+    await assert.rejects(client(403, { error: 'Нет права', code: 'forbidden' }).next('o1'), { status: 403, code: 'forbidden', message: 'Нет права' })
+    await assert.rejects(client(404, 'нет').next('o1'), { status: 404 })
+    for (const body of ['<!doctype html>', {}, { number: null, reason: 'иное' }]) await assert.rejects(client(200, body).next('o1'), { status: 0 })
+    const broken = createContractNumbersClient({ fetchImpl: async () => { throw new TypeError('fetch failed') } })
+    await assert.rejects(broken.next('o1'), { status: 0, message: 'Сервер недоступен' })
   })
 })
 
@@ -254,7 +282,7 @@ describe('Импорт договоров: повтор номера', () => {
     assert.deepEqual([...owners.values()], ['у договора ID 11', 'у договора ID 12 (в «Удалённых»)'])
   })
 
-  it('повтор — ошибка строки с ID договора, в том числе в другом написании; свободный и пустой проходят, источник — импорт', () => {
+  it('повтор — ошибка строки с ID договора, в том числе в другом написании; свободный и пустой проходят', () => {
     const auto = () => ctx({ numberOwners: imp.contractNumberOwners(docs) })
     const repeat = imp.validateRow(row('№ су10-12/26'), auto())
     assert.deepEqual(repeat.errors, [{ key: 'contract_number', message: 'Номер «№ су10-12/26» уже есть у договора ID 11' }])
@@ -263,45 +291,31 @@ describe('Импорт договоров: повтор номера', () => {
       const res = imp.validateRow(row(number), auto())
       assert.deepEqual(res.errors, [], number)
       assert.equal(res.payload.contract_number, saved)
-      assert.equal(res.payload.number_source, 'import')
+      for (const gone of ['number_source', 'contract_kind']) assert.equal(gone in res.payload, false, gone)
     }
   })
 
-  it('миграции нет: повтор — прежнее предупреждение, колонки number_source в записи нет', () => {
+  it('прежний портал (номера проверяет база): повтор — предупреждение, как раньше', () => {
     const res = imp.validateRow(row('СУ10-12/26'), ctx())
     assert.deepEqual(res.errors, [])
     assert.deepEqual(res.warnings.map((w) => w.type), ['dup_number'])
-    assert.equal('number_source' in res.payload, false)
   })
 
-  it('«Вид договора»: названия и «Договор …» без учёта регистра и пробелов; пусто — не указан; иное — ошибка строки', () => {
-    const kinds = () => ctx({ kinds: true })
-    for (const [text, value] of [['Подряд', 'podryad'], [' реализация ', 'sale'], ['АРЕНДА', 'lease'], ['У с л у г и', 'service'],
-      ['Договор подряда', 'podryad'], ['договор  реализации', 'sale'], ['ДОГОВОРАРЕНДЫ', 'lease'], ['Договор услуг', 'service'], ['', null], ['  ', null]]) {
-      const res = imp.validateRow({ ...row('НОВЫЙ-2'), contract_kind: text }, kinds())
-      assert.deepEqual(res.errors, [], text)
-      assert.equal(res.payload.contract_kind, value, text)
-    }
-    const bad = imp.validateRow({ ...row('НОВЫЙ-3'), contract_kind: ' Поставка ' }, kinds())
-    assert.deepEqual(bad.errors, [{ key: 'contract_kind', message: 'Вид договора «Поставка» — укажите «Подряд», «Реализация», «Аренда» или «Услуги»' }])
-    assert.equal(bad.payload, null)
+  it('номер далеко впереди счётчика — предупреждение; подряд идущие номера файла и номера не по схеме — нет', () => {
+    const c = ctx({ numberCounters: COUNTERS, numberSeen: new Map() })
+    const types = (number) => imp.validateRow(row(number), c).warnings.map((w) => w.type)
+    assert.deepEqual(types('АЛИЯ-ДП-26-104'), []) // счётчик 4
+    assert.deepEqual(types('АЛИЯ-ДП-26-204'), [], 'ряд продолжает номер из предыдущей строки')
+    assert.deepEqual(types('АЛИЯ-ДП-26-999'), ['far_number'])
+    assert.deepEqual(types('АЛИЯ-ДП-26-998'), ['far_number'], 'опечатка ряд не продолжает')
+    assert.deepEqual(types('СУ10-5000'), [])
+    assert.deepEqual(imp.validateRow(row('АЛИЯ-ДП-26-999'), ctx()).warnings, [], 'счётчики не прочитались — предупреждения нет')
   })
 
-  it('«Вид договора»: колонки в файле нет — вид не указан; миграции нет — колонка не читается и в запись не идёт', () => {
-    assert.equal(imp.validateRow(row('НОВЫЙ-4'), ctx({ kinds: true })).payload.contract_kind, null)
-    const before = imp.validateRow({ ...row('НОВЫЙ-5'), contract_kind: 'Поставка' }, ctx())
-    assert.deepEqual(before.errors, [])
-    assert.equal('contract_kind' in before.payload, false)
-  })
-
-  it('колонка вида — последняя и необязательная; без миграции её нет в шаблоне', () => {
-    assert.equal(imp.TEMPLATE_HEADERS.at(-1), 'Вид договора')
-    assert.deepEqual(imp.importColumns(true).map((c) => c.header), imp.TEMPLATE_HEADERS)
-    assert.deepEqual(imp.importColumns(false).map((c) => c.header), imp.TEMPLATE_HEADERS.slice(0, -1))
-    // Старый файл без колонки: остальные находятся по заголовкам, вид — пуст.
-    const { colIndexByKey, positional } = imp.mapHeaderRow(imp.TEMPLATE_HEADERS.slice(0, -1))
+  it('«Вид договора» в старом файле не мешает: колонка не читается', () => {
+    assert.equal(imp.TEMPLATE_HEADERS.includes('Вид договора'), false)
+    const { colIndexByKey, positional } = imp.mapHeaderRow([...imp.TEMPLATE_HEADERS, 'Вид договора'])
     assert.equal(positional, false)
-    assert.equal(colIndexByKey.contract_kind, null)
-    assert.equal(imp.mapHeaderRow(['Тип', ...imp.TEMPLATE_HEADERS.slice(1)]).colIndexByKey.contract_kind, imp.TEMPLATE_HEADERS.length - 1)
+    assert.deepEqual(Object.values(colIndexByKey), imp.TEMPLATE_HEADERS.map((_, i) => i))
   })
 })

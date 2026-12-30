@@ -21,6 +21,7 @@ import { counterpartyPickerOptions, filterCounterpartyOptions, isPickableCounter
 import { fetchPickerCounterparties } from '../services/counterpartyPicker'
 import { useFormerNames } from '../hooks/useFormerNames'
 import { chunkList } from '../utils/inChunks'
+import { renumberedText } from '../utils/contractNumberSave'
 import { employeeName, employeesById, fetchEmployees } from '../services/employees'
 import { docCheckTalk, fetchDeletions, prefetchCard } from '../services/docCheckCard'
 import useDiscussionBoard from '../components/discussion/useDiscussionBoard'
@@ -375,27 +376,30 @@ export default function DocCheckRequestsPage() {
   // files — файлы новой заявки создателя ({ file, category }: понятийное соглашение — своя категория): строки ещё нет, поэтому
   // сначала заявка, затем файлы (база пускает автора к файлам своей заявки, пока она в «Новых»). Файл не загрузился — заявка
   // остаётся, причина — сообщением, остальные файлы грузятся.
-  const handleSave = async (payload, files = []) => {
+  const handleSave = async (payload, files = [], { autoNumber = false } = {}) => {
     try {
       if (formFor?.request) {
         const prev = formFor.request
         const ok = await patchRequest(prev, payload, fieldEvents(prev, payload))
-        if (!ok) return
+        if (!ok) return false
       } else {
         const status = createOnly ? 'new' : (formFor?.status || 'new')
-        const { id, failed } = await createDocCheckRequest({
-          payload, status, sortOrder: nextSortOrder(requests, status), author, files,
+        const { id, renumbered, failed } = await createDocCheckRequest({
+          payload, status, sortOrder: nextSortOrder(requests, status), author, files, autoNumber,
         })
         await logEvent(id, { event_type: 'created', description: 'Заявка создана' })
         if (files.length) fetchDocCounts()
-        if (failed.length) alert(failedFilesText(failed))
+        const notes = [renumberedText(renumbered, 'договору по этой заявке'), failedFilesText(failed)].filter(Boolean)
+        if (notes.length) alert(notes.join('\n\n'))
       }
       setFormFor(null)
       // Объект и контрагент приходят из базы встраиванием — перечитываем.
       await fetchRequests({ quiet: true })
     } catch (err) {
       alert('Не удалось сохранить заявку: ' + (err.message || err))
+      return false
     }
+    return true
   }
 
   // Новая колонка — наверх: свежее там сверху.

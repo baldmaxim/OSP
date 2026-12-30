@@ -13,7 +13,7 @@ import {
 import { docIdLabel, labelDocIds, resolveDocId } from './contractDocId'
 import { LARIX_LINK_FIELD, LARIX_LINK_LABEL } from './contractLarix'
 import { LAWYER_FIELD, matchLawyerByName } from './contractLawyer.js'
-import { CONTRACT_KINDS, fullNumberKey } from './contractNumbering.js'
+import { fullNumberKey, holdsNumber, lastIssued, parseContractNumber } from './contractNumbering.js'
 import { normMatchName } from './matchName'
 
 // --- «История» загруженного документа ---
@@ -109,12 +109,7 @@ export const IMPORT_COLUMNS = [
   },
   { key: 'notes', header: 'Примечание' },
   { key: 'comments', header: 'Комментарии' },
-  // Вид договора (миграция 20270431) — необязательная и только последней: файл без заголовков читается по порядку колонок.
-  { key: 'contract_kind', header: 'Вид договора' },
 ]
-
-// Колонки шаблона и отчёта: вида договора нет, пока его нет в базе.
-export const importColumns = (kinds) => (kinds ? IMPORT_COLUMNS : IMPORT_COLUMNS.filter((c) => c.key !== 'contract_kind'))
 
 export const TEMPLATE_HEADERS = IMPORT_COLUMNS.map((c) => c.header)
 
@@ -294,21 +289,6 @@ export function normalizeRecordType(v) {
   return { error: true }
 }
 
-// --- Вид договора --- → { value:'podryad'|'sale'|'lease'|'service'|null } | { error:true }; пусто — не указан.
-// Названия из интерфейса и «Договор подряда / реализации / аренды / услуг»; регистр и пробелы не важны.
-const KIND_PHRASES = { podryad: 'подряда', sale: 'реализации', lease: 'аренды', service: 'услуг' }
-const compact = (s) => nfold(s).replace(/ /g, '')
-const KIND_BY_TEXT = new Map(CONTRACT_KINDS.flatMap((k) => [
-  [compact(k.label), k.value],
-  [compact(`Договор ${KIND_PHRASES[k.value]}`), k.value],
-]))
-export function normalizeContractKind(v) {
-  const s = compact(v)
-  if (!s) return { value: null }
-  const value = KIND_BY_TEXT.get(s)
-  return value ? { value } : { error: true }
-}
-
 // --- Статус --- → { value } | { error:true }; пусто → completed.
 export function normalizeStatus(v) {
   const s = nfold(v)
@@ -346,17 +326,29 @@ function textOrNull(v) {
   return s || null
 }
 
-// Занятые номера договоров: ключ номера → чей он (ID договора или строка файла). Номер удалённого договора занят, только если он по
-// схеме КОД-ДП-ГГ-NNN, — то же правило, что в базе (contracts_number_assign, миграция 20270431).
+// Занятые номера договоров: ключ номера → чей он («у договора ID 12»). Правило занятости — то же, что на сервере (holdsNumber).
 export function contractNumberOwners(docs) {
   const owners = new Map()
   for (const d of docs) {
     if ((d.record_type || DOC_TYPE.CONTRACT) !== DOC_TYPE.CONTRACT) continue
     const key = fullNumberKey(d.contract_number)
-    if (!key || (d.deleted_at && !/^[^|]+\|\d{4}\|\d+$/.test(key))) continue
+    if (!holdsNumber(key, !!d.deleted_at)) continue
     if (!owners.has(key) || !d.deleted_at) owners.set(key, `у договора ID ${d.display_id}${d.deleted_at ? ' (в «Удалённых»)' : ''}`)
   }
   return owners
+}
+
+// Номер по схеме далеко впереди счётчика: счётчик встанет на него, и номера между ними не выдадут никому — чаще всего это опечатка.
+// Файл с историей объекта идёт подряд, поэтому считается и от номеров предыдущих строк файла (seen — ключ «КОД|ГГГГ» → наибольший).
+const NUMBER_JUMP = 100
+export function numberJump(number, counters, seen) {
+  const p = parseContractNumber(number)
+  if (!p) return null
+  const series = `${p.codeKey}|${p.year}`
+  const last = Math.max(lastIssued(counters, p.codeKey, p.year), seen.get(series) || 0)
+  if (p.seq > last + NUMBER_JUMP) return { last, year: p.year }
+  seen.set(series, Math.max(last, p.seq))
+  return null
 }
 
 // --- Валидация одной строки ---
@@ -529,12 +521,6 @@ export function validateRow(raw, ctx) {
     }
   }
 
-  // 7б) Вид договора (ctx.kinds — колонка есть в базе). У ДС своего вида нет: названный вид не записывается.
-  const kindRes = ctx.kinds ? normalizeContractKind(raw.contract_kind) : { value: null }
-  if (kindRes.error) {
-    errors.push({ key: 'contract_kind', message: `Вид договора «${String(raw.contract_kind).trim()}» — укажите «Подряд», «Реализация», «Аренда» или «Услуги»` })
-  }
-
   // 8) Номер документа
   const numberRaw = String(raw.contract_number == null ? '' : raw.contract_number).trim()
   if (isDs && rootDoc) {
@@ -544,12 +530,16 @@ export function validateRow(raw, ctx) {
     if (numberRaw && ctx.amendmentNumbers?.has(dupKey)) {
       errors.push({ key: 'contract_number', message: `ДС с номером «${numberRaw}» уже есть у договора ID ${rootDoc.display_id}` })
     }
-  } else if (ctx.numberOwners) {
-    // Полный номер договора не повторяется (миграция 20270431): повтор базы или этого же файла — ошибка строки.
-    const owner = ctx.numberOwners.get(fullNumberKey(numberRaw))
-    if (owner) errors.push({ key: 'contract_number', message: `Номер «${numberRaw}» уже есть ${owner}` })
   } else {
-    const numberExists = numberRaw && ctx.existingNumbers.has(numberRaw)
+    // ctx.numberOwners — номера проверяет сервер: повтор он не примет, поэтому и здесь это ошибка строки. Нет — прежний портал:
+    // повтор — предупреждение, занятый номер по схеме отклонит база.
+    const owner = ctx.numberOwners?.get(fullNumberKey(numberRaw))
+    if (owner) errors.push({ key: 'contract_number', message: `Номер «${numberRaw}» уже есть ${owner}` })
+    const jump = !owner && ctx.numberCounters ? numberJump(numberRaw, ctx.numberCounters, ctx.numberSeen) : null
+    if (jump) {
+      warnings.push({ type: 'far_number', label: `Номер далеко впереди счётчика ${jump.year} года (последний — ${String(jump.last).padStart(3, '0')}): номера между ними не выдадут. Проверьте, нет ли опечатки` })
+    }
+    const numberExists = !ctx.numberOwners && numberRaw && ctx.existingNumbers.has(numberRaw)
     if (numberExists) warnings.push({ type: 'dup_number', label: 'Договор с таким № уже существует' })
   }
   if (!numberRaw) warnings.push({ type: 'empty_number', label: 'Номер документа пустой' })
@@ -569,10 +559,6 @@ export function validateRow(raw, ctx) {
       record_type: recordType,
       parent_contract_id: parentDoc ? parentDoc.id : null,
       contract_number: numberRaw || null,
-      // Импорт — исключение из нумерации: номер — из файла, пустой остаётся пустым (миграция 20270431; без неё колонки нет).
-      ...(ctx.numberOwners && recordType === DOC_TYPE.CONTRACT ? { number_source: 'import' } : {}),
-      // Пустой вид так и остаётся пустым («не указан»).
-      ...(ctx.kinds && recordType === DOC_TYPE.CONTRACT ? { contract_kind: kindRes.value } : {}),
       contract_date: dates.contract_date,
       counterparty_id: isDs ? (rootDoc?.counterparty_id ?? null) : counterpartyId,
       object_id: isDs ? (rootDoc?.object_id ?? null) : objectId,

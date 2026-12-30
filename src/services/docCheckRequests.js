@@ -3,7 +3,9 @@
 // doc_check_requests_write_guard (подающий с правом только создавать — только в «Новые заявки», работу отдела снимает) и
 // s3_documents_doc_check_guard (файлы своей заявки — пока она в «Новых»).
 import { db } from '../api'
+import { contractNumbers } from '../api/contractNumbers'
 import { DOC_CHECK_CONCEPT_CATEGORY, TENDER_FIELD, isMissingBoardColumn } from '../utils/docCheckHelpers'
+import { saveWithNextNumber } from '../utils/contractNumberSave'
 import { fetchAllRows } from '../utils/fetchAllRows'
 import { uploadFile } from './s3'
 
@@ -48,13 +50,21 @@ export async function topSortOrder(status) {
 }
 
 // files — [{ file, category }]: строки ещё нет, поэтому сначала заявка, затем файлы. Файл не загрузился — заявка остаётся (подающий
-// добавит его в окне заявки, пока она в «Новых»), остальные грузятся. → { id, failed: [{ name, category, message }] }.
-export async function createDocCheckRequest({ payload, status, sortOrder, author, files = [] }) {
-  const { data, error } = await db
+// добавит его в окне заявки, пока она в «Новых»), остальные грузятся. → { id, number, renumbered, failed: [{ name, category, message }] }.
+// autoNumber — номер договора подставлен формой: пока её заполняли, он мог уйти другому договору — берётся следующий, и renumbered
+// ({ from, to }) говорит об этом (contractNumberSave.js). Номер, вписанный администратором, не меняется: занят — отказ.
+export async function createDocCheckRequest({ payload, status, sortOrder, author, files = [], autoNumber = false }) {
+  const save = (number) => db
     .from('doc_check_requests')
-    .insert({ ...payload, status, sort_order: sortOrder, created_by_name: author })
+    .insert({ ...payload, doc_number: number, status, sort_order: sortOrder, created_by_name: author })
     .select('id')
     .single()
+  const { data, error, number, renumbered } = await saveWithNextNumber({
+    number: payload.doc_number ?? null,
+    save,
+    next: async () => (await contractNumbers.next(payload.object_id)).number,
+    tries: autoNumber ? undefined : 1,
+  })
   if (error) throw error
   const failed = []
   for (const { file, category } of files) {
@@ -64,7 +74,7 @@ export async function createDocCheckRequest({ payload, status, sortOrder, author
       failed.push({ name: file.name, category, message: err?.message || String(err) })
     }
   }
-  return { id: data.id, failed }
+  return { id: data.id, number, renumbered, failed }
 }
 
 // Текст о незагруженных файлах. Понятийное соглашение — отдельной строкой: без него заявка на заключение ДП неполная.

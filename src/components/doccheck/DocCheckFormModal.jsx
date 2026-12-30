@@ -1,10 +1,15 @@
 import { useMemo, useRef, useState } from 'react'
 import FilterDropdown from '../FilterDropdown'
+import ContractNumberField from './ContractNumberField'
 import DocCheckLabelsInput from './DocCheckLabelsInput'
 import renderCounterpartyOption from './DocCheckCounterpartyOption'
 import PaperclipIcon from '../icons/PaperclipIcon'
 import { IconTrash } from '../icons/ActionIcons'
 import { IconObject, IconUser } from '../icons/ToolbarIcons'
+import { serverNumbering } from '../../api/contractNumbers'
+import { useNextContractNumber } from '../../hooks/useNextContractNumber'
+import { loadNumberCounters } from '../../services/contractNumbering'
+import { manualNumberWarnings } from '../../utils/contractNumbering'
 import { safeHttpUrl } from '../../utils/publicTenders'
 import { filterCounterpartyOptions } from '../../utils/counterpartyPicker'
 import { ownObjectChoice } from '../../utils/ownObjectChoice'
@@ -66,6 +71,14 @@ import './DocCheckFormModal.css'
 // hasTenderField): и у подающего при создании, и у отдела в правке. Выбор — как в форме договора (tenderChoices): тендеры объекта
 // заявки без тендеров на материалы. Выбранный тендер подставляет объект и победителя, если они ещё не указаны. tenders — список
 // для выбора (null — загружается; tendersFailed — не загрузился: поле видно, выбрать нельзя). У других типов заявки тендера нет.
+//
+// Номер договора у заключения договора подряда (30.12.2026, решение владельца; только со своей базой — serverNumbering): выбран объект —
+// сервер подставляет его следующий номер, сменили объект — номер сменился. Вписать свой может только администратор (canEditNumber):
+// номер не того объекта, не по порядку или уже выдававшийся — после подтверждения, как в форме договора; сменили объект — вписанный сброшен.
+// Номер никто не держит: пока форму заполняли, он мог уйти другому договору — тогда сохранение возьмёт следующий (onSave получает
+// { autoNumber: true }; запись не прошла — возвращает false). У созданной заявки номер только показан: договор
+// уже есть, номер меняют в «Реестре по договорам».
+// У остальных типов — прежние «Номер документа» и «Дата документа»: номер стоит в самом документе.
 
 const EMPTY = {
   object_id: '', counterparty_id: '', doc_type: DEFAULT_DOC_TYPE, doc_number: '', doc_date: '', notes: '',
@@ -123,7 +136,7 @@ function StagedFiles({ id, label, hint, testId, files, onFiles, required = false
 
 export default function DocCheckFormModal({
   request, status, objects, counterpartyOptions, employees, labelSuggestions,
-  hasBoardFields, hasCardFields, canEditCreated, creatorOnly = false, ownObjects, ownObjectsFailed = false, fixedType = null,
+  hasBoardFields, hasCardFields, canEditCreated, canEditNumber = canEditCreated, creatorOnly = false, ownObjects, ownObjectsFailed = false, fixedType = null,
   hasTenderField = false, tenders = null, tendersFailed = false,
   onSave, onClose,
 }) {
@@ -148,6 +161,7 @@ export default function DocCheckFormModal({
   const [error, setError] = useState('')
   const [conceptFiles, setConceptFiles] = useState([])
   const [files, setFiles] = useState([])
+  const [typedNumber, setTypedNumber] = useState(null) // номер договора, вписанный администратором: { objectId, value }; null — подставленный
   const set = (patch) => { setForm(f => ({ ...f, ...patch })); setError('') }
   // Без этих полей вставка их не шлёт — в базе они берут значения по умолчанию.
   const showWorkFields = !!request && hasBoardFields && !creatorOnly
@@ -167,9 +181,17 @@ export default function DocCheckFormModal({
   // Подающий заявку на заключение номера и даты договора ещё не знает (договора нет) — их вносит отдел в правке заявки,
   // как в прежней короткой форме «Заявки на заключение ДП» (понятийка, документы, примечание).
   const showDocFields = !(stagedFiles && conclusion)
+  // Номер договора подряда: numbered — его ведёт сервер; settled — заявка уже была заключением, её номер здесь только показан.
+  const numbered = dpConclusion && serverNumbering()
+  const settled = numbered && !!request && isDpConclusion(request)
 
   const showTender = hasTenderField && dpConclusion
   const tenderObjectId = (ownChoice ? ownChoice.objectId : form.object_id) || ''
+  // Вписанный номер — для того объекта, при котором его вписали: сменили объект — ряд номеров другой, вписанный сброшен.
+  const typedElsewhere = !!typedNumber?.objectId && typedNumber.objectId !== tenderObjectId
+  if (typedElsewhere) setTypedNumber(null)
+  const ownNumber = typedNumber && !typedElsewhere ? typedNumber.value : null
+  const nextNumber = useNextContractNumber({ objectId: tenderObjectId, requestId: request?.id || null, enabled: numbered && !settled })
   const tenderOptions = useMemo(() => {
     if (!showTender || !tenders) return []
     return [
@@ -187,6 +209,20 @@ export default function DocCheckFormModal({
       patch.counterparty_id = t.winner_counterparty_id
     }
     set(patch)
+  }
+
+  // Номер, вписанный администратором: что в нём не так — одним вопросом. Счётчики не прочитались — вопроса нет, занятый номер сервер
+  // всё равно не примет.
+  const confirmOwnNumber = async () => {
+    const number = (ownNumber || '').trim()
+    if (!number) return true
+    const offered = await nextNumber.settle()
+    if (number === offered.number) return true
+    const { counters, supported } = await loadNumberCounters().catch(() => ({ supported: false }))
+    if (!supported) return true
+    const object = { name: objects.find(o => o.id === tenderObjectId)?.name || '', contract_code: offered.code }
+    const warnings = manualNumberWarnings({ number, object, counters })
+    return !warnings.length || window.confirm(`Номер ${number}:\n\n${warnings.map(w => `• ${w}`).join('\n')}\n\nСохранить с этим номером?`)
   }
 
   const handleSubmit = async (e) => {
@@ -215,6 +251,14 @@ export default function DocCheckFormModal({
     }
     setSaving(true)
     try {
+      // Подставленный номер мог ещё не прийти: ждём, не пришёл — спрашиваем ещё раз. Без номера — только с согласия: заявка важнее.
+      let offered = nextNumber
+      if (numbered && !settled && ownNumber == null) {
+        offered = await nextNumber.settle()
+        if (offered.state === 'failed') offered = await nextNumber.reload()
+        if (offered.state === 'failed'
+          && !window.confirm(`Номер договора получить не удалось: ${offered.error.replace(/\.$/, '')}.\n\nСохранить заявку без номера?`)) return
+      } else if (numbered && !settled && !await confirmOwnNumber()) return
       const payload = {
         object_id: (ownChoice ? ownChoice.objectId : form.object_id) || null,
         counterparty_id: form.counterparty_id || null,
@@ -238,10 +282,14 @@ export default function DocCheckFormModal({
         payload.tender_id = dpConclusion ? (form.tender_id || null) : null
       }
       Object.assign(payload, created.patch)
+      if (settled || (numbered && offered.reason === 'has_contract')) delete payload.doc_number
+      else if (numbered) payload.doc_number = (ownNumber ?? offered.number).trim() || null
       const staged = stagedFiles
         ? [...conceptFiles.map(file => ({ file, category: DOC_CHECK_CONCEPT_CATEGORY })), ...files.map(file => ({ file, category: null }))]
         : []
-      await onSave(payload, staged)
+      const saved = await onSave(payload, staged, { autoNumber: numbered && ownNumber == null && !!payload.doc_number })
+      // Запись не прошла, форма осталась открытой: номер мог уйти — спрашиваем свежий.
+      if (saved === false && numbered && !settled) nextNumber.reload()
     } finally {
       setSaving(false)
     }
@@ -262,7 +310,7 @@ export default function DocCheckFormModal({
               <p className="dc-detail-sub">Колонка: {DOC_CHECK_STATUS_LABEL[status] || status}</p>
             )}
           </div>
-          <button className="modal-close" onClick={onClose} aria-label="Закрыть">×</button>
+          <button className="modal-close" onClick={onClose} disabled={saving} aria-label="Закрыть">×</button>
         </div>
 
         <form className="dc-form" onSubmit={handleSubmit}>
@@ -298,7 +346,7 @@ export default function DocCheckFormModal({
             </div>
           )}
 
-          {showDocFields && (
+          {showDocFields && !numbered && (
           <div className="dc-form-grid">
             <div className="dc-form-row">
               <label htmlFor="dc-num">Номер документа</label>
@@ -372,6 +420,24 @@ export default function DocCheckFormModal({
               </div>
             )}
           </div>
+
+          {numbered && (
+            <div className={showDocFields ? 'dc-form-grid' : undefined}>
+              <ContractNumberField
+                next={nextNumber}
+                canEdit={canEditNumber}
+                value={ownNumber}
+                onChange={(v) => { setTypedNumber(v == null ? null : { objectId: tenderObjectId, value: v }); setError('') }}
+                fixed={settled ? request.doc_number || '' : undefined}
+              />
+              {showDocFields && (
+                <div className="dc-form-row">
+                  <label htmlFor="dc-date">Дата документа</label>
+                  <input id="dc-date" type="date" value={form.doc_date} onChange={(e) => set({ doc_date: e.target.value })} />
+                </div>
+              )}
+            </div>
+          )}
 
           {showTender && (
             <div className="dc-form-row" data-testid="dc-tender">

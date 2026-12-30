@@ -25,6 +25,10 @@
   font-size: var(--ui-text);
   font-family: inherit;
 }
+/* Номер договора подряда: подставляет сервер, правит только администратор. */
+.dc-form-row input[readonly] { background: var(--bg-tertiary); color: var(--text-primary); cursor: default; }
+.dc-number-hint:not(:empty) { margin-top: 0.25rem; color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh, 1rem); }
+.dc-number-hint .dc-drop-add { font-size: var(--ui-hint); }
 .dc-form-row .fdrop, .dc-form-row .fdrop-trigger { width: 100%; max-width: 100%; }
 /* Объект сотрудника с привязкой к объектам (20270102): один — серым, без выбора; несколько — выбор обязателен. */
 .dc-form-select {

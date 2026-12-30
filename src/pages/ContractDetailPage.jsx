@@ -37,7 +37,6 @@ import { matchNotice, softWarningText } from '../utils/signalReview'
 import { docTender, tenderTitle } from '../utils/contractTender'
 import { CONTRACTS_REGISTRY_PATH } from '../utils/contractsHub'
 import { contractLawyerName } from '../utils/contractLawyer'
-import { kindLabel } from '../utils/contractNumbering'
 import { STATUS_CLASS, STATUS_LABEL } from '../utils/contractStatus'
 import { logContractEvent, saveContractField } from '../services/contractFields'
 import { fetchOspLawyers, employeesById } from '../services/employees'
@@ -576,8 +575,6 @@ function ContractDetailView({ contractId }) {
             <div className="info-rows">
               <InfoRow label="ID портала" value={familyReady || !isAmendment(contract) ? idOf(contract) : null} mono />
               <InfoRow label="Тип" value={DOC_TYPE_LABEL[contract.record_type] || 'Договор'} />
-              {/* Вид договора (миграция 20270431): у ДС своего нет; колонки нет — строки нет. */}
-              {!isAmendment(contract) && 'contract_kind' in contract && <InfoRow label="Вид договора" value={kindLabel(contract.contract_kind)} />}
               {isAmendment(contract) && rootDoc && rootDoc.id !== contract.id && (
                 <InfoRow
                   label="Основной договор"

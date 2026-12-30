@@ -414,6 +414,14 @@
   },
   {
     "method": "GET",
+    "url": "/api/contract-numbers/next",
+    "kind": "user",
+    "require": "employee",
+    "reason": null,
+    "body": null
+  },
+  {
+    "method": "GET",
     "url": "/api/counterparties/v1",
     "kind": "apiKey",
     "require": null,
