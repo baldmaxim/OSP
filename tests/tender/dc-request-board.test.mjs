@@ -120,7 +120,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       assert.deepEqual(view.errors, [])
     } finally { await view.close() }
   }
-  const viewButton = (page, name) => page.locator('.dc-view-switch[aria-label="Вид"]').getByRole('button', { name, exact: true })
+  const viewButton = (page, name) => page.getByRole('group', { name: 'Вид' }).getByRole('button', { name, exact: true })
   const setButton = (page, name) => page.locator('.dcb-by').getByRole('button', { name, exact: true })
   const win = page => page.locator('.dcb-window')
   const openWindow = async (page, id) => {
@@ -179,7 +179,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
     const init = () => { if (!localStorage.getItem('dcRequests:boardSet')) localStorage.setItem('dcRequests:boardSet', '"sto"') }
     await run('&dcOrder=1', { init }, async ({ page }) => {
       await column(page, 'contract_check').waitFor()
-      assert.deepEqual(await page.locator('.dcb-by .dc-view-btn').allInnerTexts(), ['Этап'])
+      assert.deepEqual(await page.locator('.dcb-by button').allInnerTexts(), ['Этап'])
       assert.equal(await card(page, 'd3').locator('.dcb-track').count(), 0)
       assert.equal(await page.evaluate(() => localStorage.getItem('dcRequests:boardSet')), '"sto"')
     })
@@ -805,7 +805,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       assert.deepEqual(await ids(page, 'contract_check'), ['d1'])
       assert.deepEqual(await writes(page), [])
       await card(page, 'd1').locator('.dc-card-more').click()
-      assert.match(await page.locator('.dcb-menu-note').innerText(), /юрист ОСП или администратор/)
+      assert.match(await page.locator('.sh-action-menu__note').innerText(), /юрист ОСП или администратор/)
       await page.keyboard.press('Escape')
       await drag(page, 'd3', card(page, 'd2'))
       await settle(page)
@@ -1527,7 +1527,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       await page.waitForTimeout(300)
       await page.evaluate(() => {
         document.querySelector('.dc-requests-page .table-container').scrollTop = 1200
-        ;[...document.querySelectorAll('.dc-view-switch[aria-label="Вид"] button')].find(b => b.textContent === 'Доска').click()
+        ;[...document.querySelectorAll('.dc-views button')].find(b => b.textContent === 'Доска').click()
       })
       await card(page, 'd3').waitFor()
       await viewButton(page, 'Реестр').click()

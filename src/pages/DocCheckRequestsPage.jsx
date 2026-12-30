@@ -11,6 +11,7 @@ import DpRecipientsModal from '../components/dpRequests/DpRecipientsModal'
 import { panByDrag } from '../components/doccheck/boardGestures'
 import FilterDropdown from '../components/FilterDropdown'
 import IconTile from '../components/IconTile'
+import { Segmented } from '../shared/ui/segmented'
 import { IconFilter, IconObject, IconSearch, IconUser } from '../components/icons/ToolbarIcons'
 import { IconArchive, IconCalendar, IconRestore, IconTrash } from '../components/icons/ActionIcons'
 import { IconDocCheck } from '../components/icons/NavIcons'
@@ -20,6 +21,7 @@ import { counterpartyPickerOptions, filterCounterpartyOptions, isPickableCounter
 import { fetchPickerCounterparties } from '../services/counterpartyPicker'
 import { useFormerNames } from '../hooks/useFormerNames'
 import { chunkList } from '../utils/inChunks'
+import { renumberedText } from '../utils/contractNumberSave'
 import { employeeName, employeesById, fetchEmployees } from '../services/employees'
 import { docCheckTalk, fetchDeletions, prefetchCard } from '../services/docCheckCard'
 import useDiscussionBoard from '../components/discussion/useDiscussionBoard'
@@ -84,6 +86,7 @@ import './DocCheckRequestsPage.css'
 // переписке, «Согласование ПСДЦ», «прочитано» — в базе, у каждого своё.
 
 const VIEW_KEY = 'docCheckView'
+const VIEW_OPTIONS = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Реестр' }]
 const QUIET_RELOAD_MS = 30000
 // Отметки «прочитано» этого браузера (до миграции 20270216) — для общего useDiscussionBoard.
 const BROWSER_READS = { peek: readLocalTalkReads, drop: dropLocalTalkReads, load: loadTalkReads, mark: markTalkRead, key: talkReadKey }
@@ -226,8 +229,10 @@ export default function DocCheckRequestsPage() {
     }
   }, [scopeIds])
 
-  // Сколько файлов у заявок — скрепка на карточке.
+  // Сколько файлов у заявок — скрепка на карточке. Чтения пронумерованы: опоздавший за более поздним ответ не применяется.
+  const docCountReads = useRef({ started: 0, applied: 0 })
   const fetchDocCounts = useCallback(async () => {
+    const mine = ++docCountReads.current.started
     try {
       const rows = await fetchAllRows((from, to) => db
         .from('s3_documents')
@@ -235,6 +240,8 @@ export default function DocCheckRequestsPage() {
         .eq('owner_type', 'doc_check_request')
         .order('id', { ascending: true })
         .range(from, to))
+      if (mine < docCountReads.current.applied) return
+      docCountReads.current.applied = mine
       const map = new Map()
       for (const r of rows) map.set(r.owner_id, (map.get(r.owner_id) || 0) + 1)
       setDocCounts(prev => (sameCounts(prev, map) ? prev : map))
@@ -250,6 +257,7 @@ export default function DocCheckRequestsPage() {
     cardCounts, readCounts, onCounts: handleCardCounts, reads: talkReads, loadReads: loadTalkFromDb, onSeen: handleTalkSeen,
   } = useDiscussionBoard({
     service: docCheckTalk, myId, source: !schemaKnown ? null : hasChatFields ? 'db' : 'browser', local: BROWSER_READS,
+    onFilesSent: fetchDocCounts,
   })
   const fetchCardCounts = useCallback(async () => {
     try {
@@ -368,27 +376,30 @@ export default function DocCheckRequestsPage() {
   // files — файлы новой заявки создателя ({ file, category }: понятийное соглашение — своя категория): строки ещё нет, поэтому
   // сначала заявка, затем файлы (база пускает автора к файлам своей заявки, пока она в «Новых»). Файл не загрузился — заявка
   // остаётся, причина — сообщением, остальные файлы грузятся.
-  const handleSave = async (payload, files = []) => {
+  const handleSave = async (payload, files = [], { autoNumber = false } = {}) => {
     try {
       if (formFor?.request) {
         const prev = formFor.request
         const ok = await patchRequest(prev, payload, fieldEvents(prev, payload))
-        if (!ok) return
+        if (!ok) return false
       } else {
         const status = createOnly ? 'new' : (formFor?.status || 'new')
-        const { id, failed } = await createDocCheckRequest({
-          payload, status, sortOrder: nextSortOrder(requests, status), author, files,
+        const { id, renumbered, failed } = await createDocCheckRequest({
+          payload, status, sortOrder: nextSortOrder(requests, status), author, files, autoNumber,
         })
         await logEvent(id, { event_type: 'created', description: 'Заявка создана' })
         if (files.length) fetchDocCounts()
-        if (failed.length) alert(failedFilesText(failed))
+        const notes = [renumberedText(renumbered, 'договору по этой заявке'), failedFilesText(failed)].filter(Boolean)
+        if (notes.length) alert(notes.join('\n\n'))
       }
       setFormFor(null)
       // Объект и контрагент приходят из базы встраиванием — перечитываем.
       await fetchRequests({ quiet: true })
     } catch (err) {
       alert('Не удалось сохранить заявку: ' + (err.message || err))
+      return false
     }
+    return true
   }
 
   // Новая колонка — наверх: свежее там сверху.
@@ -805,18 +816,7 @@ export default function DocCheckRequestsPage() {
           <IconTile tone="violet" className="page-icon-tile"><IconDocCheck /></IconTile>
           Заявки на проверку ДП/ДС
         </h2>
-        <div className="dc-view-switch" role="tablist" aria-label="Вид">
-          {[{ key: 'board', label: 'Доска' }, { key: 'list', label: 'Реестр' }].map(v => (
-            <button
-              key={v.key}
-              type="button"
-              role="tab"
-              aria-selected={view === v.key}
-              className={`dc-view-btn${view === v.key ? ' is-active' : ''}`}
-              onClick={() => setView(v.key)}
-            >{v.label}</button>
-          ))}
-        </div>
+        <Segmented className="dc-views" label="Вид" options={VIEW_OPTIONS} value={view} onChange={setView} />
         <div className="dc-search-wrap">
           <IconSearch size={15} />
           <input

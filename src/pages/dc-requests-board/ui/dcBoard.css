@@ -1,10 +1,9 @@
-/* Доска «Заявок на ДС»: только то, чего нет у доски ДП/ДС (DocCheckRequestsPage.css, классы dc-*). */
+/* Доска «Заявок на ДС»: только то, чего нет у доски ДП/ДС (DocCheckRequestsPage.css и components/requests/requestWindow.css, классы dc-*). */
 
 /* Колонок четыре-пять, а не девять: на широком экране делят всю ширину. */
 @media (min-width: 769px) { .doc-check-page .dcb-board > .dc-column { flex: 1 1 0; min-width: 16rem; max-width: 30rem; } }
 
 .dcb-by { display: inline-flex; align-items: center; gap: 0.375rem; margin-right: 0.375rem; font-size: var(--ui-th); font-weight: 500; color: var(--text-secondary); }
-.dcb-by .dc-view-btn { padding: 0 0.625rem; font-size: var(--ui-th); }
 .dcb-note { font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
 
 /* Перенос пишется: следующий не начать. */
@@ -29,7 +28,6 @@
 .dcb-more { flex: none; padding: 0.4375rem; border: 1px dashed var(--border-color-dark, var(--border-color)); border-radius: 8px; background: var(--bg-secondary); color: var(--ui-link); font: inherit; font-size: var(--ui-hint); font-weight: 500; cursor: pointer; }
 .dcb-more:hover { border-color: var(--ui-link); }
 .dcb-more:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
-.dcb-menu-note { max-width: 15rem; }
 
 /* Второй корень страницы под доской: окна и (в «Удалённых») таблица — со стилями реестра. */
 .main-content > .doc-check-page.is-board + .dc-requests-page { display: contents; }
@@ -91,20 +89,18 @@
 .doc-check-page .dc-head a.dc-mode-toggle, .doc-check-page .dc-toolbar a.dc-mode-toggle { text-decoration: none; }
 
 /* «Доска | Реестр» в шапке реестра. */
-.dc-requests-page .registry-header .dc-view-switch { margin-right: auto; margin-left: 0.5rem; }
+.dc-requests-page .registry-header .dc-views { margin-right: auto; margin-left: 0.5rem; }
 
 @media (max-width: 768px) { .dc-requests-page .modal-overlay { z-index: 1260; } }
 @media (max-width: 640px) {
   .dcb-toolbar { gap: 0.5rem; }
   .dcb-by { flex: 1 1 100%; margin: 0; }
   .dcb-by > span { display: none; }
-  .dcb-by .dc-view-switch { flex: 1; }
-  .dcb-by .dc-view-btn { flex: 1; padding: 0 0.25rem; }
   .dcb-modes { flex-wrap: wrap; }
   .doc-check-page .dcb-window.modal { width: 100%; height: 100%; max-height: none; border: 0; }
   .dcb-window .dc-detail-head { flex-wrap: wrap; }
   .dcb-win-actions { width: 100%; --ui-control-h: 2.375rem; }
   .dcb-win-actions .modal-close { margin-left: auto; }
-  .dcb-window .dc-detail-tab { min-height: 2.5rem; }
+  .dcb-window .dcb-tabs { --sh-tab-min-h: 2.5rem; }
   .dcb-more { min-height: 2.5rem; }
 }

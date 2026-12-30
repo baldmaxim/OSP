@@ -160,7 +160,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
           await modal.locator('.dcb-oks .dcr-resp-fdrop .fdrop-trigger').click()
         } },
       // Меню «Перенести в…» блока «Документы» на «Общей».
-      { name: 'Общая', extra: TALK, over: '.doc-md-menu', show: (page, modal) => modal.locator('.rq-doc-move').first().press('Enter') },
+      { name: 'Общая', extra: TALK, over: '.sh-action-menu', show: (page, modal) => modal.locator('.rq-doc-move').first().press('Enter') },
     ]
     for (const { name, extra, over, show } of places) {
       for (const draft of [true, false]) {
@@ -228,7 +228,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
     await run(TALK, {}, async ({ page }) => {
       await openHistoryFromMenu(page, 'd2')
       // Переключатель вида под окном — щелчок по нему из кода.
-      const view = name => page.locator('.dc-view-switch[aria-label="Вид"] button', { hasText: name }).evaluate(el => el.click())
+      const view = name => page.locator('.dc-views button', { hasText: name }).evaluate(el => el.click())
       await view('Реестр')
       await page.locator('.dcr-table td.ui-rownum').first().waitFor()
       await view('Доска')
@@ -401,7 +401,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await retried(modal)
       await close(page)
 
-      await page.locator('.dc-view-switch[aria-label="Вид"]').getByRole('button', { name: 'Реестр', exact: true }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.evaluate(() => { window.__fakeHold = ({ table }) => (table === 'dc_request_audit_log' ? { error: { message: 'нет связи' } } : {}) })
       await page.locator('.dcr-table tbody tr').filter({ hasText: 'ДС-d4' }).first().locator('.btn-history').click()
       const separate = page.locator('.dcr-history-modal')
@@ -581,7 +581,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
       await revisit(page)
       assert.equal(await page.locator('.dcb-board .dcb-verdict').count(), 0)
       assert.doesNotMatch(await page.locator('.dcb-board').innerText(), /С замечаниями|Не соответствует/)
-      await page.locator('.dc-view-switch[aria-label="Вид"]').getByRole('button', { name: 'Реестр', exact: true }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dcr-table .dcr-verdict-badge', { hasText: 'Не соответствует' }).first().waitFor()
     })
   })

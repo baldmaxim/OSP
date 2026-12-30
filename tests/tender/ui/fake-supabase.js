@@ -11,7 +11,7 @@
 // ошибку с кодом (new Error + { code, hint }): ответ — { data: null, error: { code, message, hint } }, строка остаётся прежней (как RAISE
 // EXCEPTION в базе: 40001 «строку изменили», 23514 «проверка»);
 // window.__fakeErrors[таблица] — ответ ошибкой на любой запрос к таблице (например, «таблицы нет»).
-// window.__fakeHold({ table, op, cols, filters, payload, patch }) → { delay?, wait?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
+// window.__fakeHold({ table, op, cols, filters, payload, patch }) → { delay?, wait?, after?, error?, stale? } — задержать (wait — обещание теста: ответ ждёт его,
 // без фиксированных пауз) или уронить отдельный запрос
 // (например, одну из двух частей очереди «Проверки КП»); stale — выборка со строками на момент запроса; payload / patch —
 // что пишется (уникальность по вычисляемому ключу, как индекс базы).
@@ -322,12 +322,21 @@ function guard(fn) {
 }
 
 async function run(q) {
+  const held = {}
+  const result = await perform(q, held)
+  // hold.after — обещание теста: запрос уже выполнен (строка записана), а ответ ещё в пути.
+  if (held.after) await held.after
+  return result
+}
+
+async function perform(q, held) {
   stats.active++
   stats.maxActive = Math.max(stats.maxActive, stats.active)
   // ids — сколько значений в фильтре .in(...): по нему видно, перечитан один тендер или все.
   const inFilter = q.filters.find((f) => f.op === 'in')
   stats.requests.push({ table: q.table, op: q.op, range: q.range || null, count: q.count, ids: inFilter ? inFilter.val.map(String) : null })
   const hold = window.__fakeHold?.({ table: q.table, op: q.op, cols: q.cols, filters: q.filters, payload: q.payload, patch: q.patch }) || {}
+  held.after = hold.after
   // hold.stale — выборка отвечает строками на момент запроса (база отдала снимок, задержалась сеть): записанное
   // за время задержки в ответ не попадёт.
   const snapshot = hold.stale && q.op === 'select' ? tableRows(q.table).map((r) => ({ ...r })) : null
@@ -508,7 +517,17 @@ export const supabase = {
   },
   auth: {
     getUser: async () => ({ data: { user: { id: 'user-1' } } }),
-    getSession: async () => ({ data: { session: null } }),
+    // Вошедший — пользователь роли стенда (fake-role.jsx): тест может сменить или убрать его. __fakeSessionEnded — вход закончился:
+    // сессии нет, ошибки тоже, а роль на странице прежняя. __fakeSessionError — сессию прочитать не удалось: как auth-js без связи.
+    // __fakeSessionGate — обещание теста: ответ ждёт его (auth-js без связи повторяет запрос десятки секунд). __fakeSessionAsked —
+    // сколько раз спрашивали.
+    getSession: async () => {
+      window.__fakeSessionAsked = (window.__fakeSessionAsked || 0) + 1
+      await window.__fakeSessionGate
+      if (window.__fakeSessionError) return { data: { session: null }, error: window.__fakeSessionError }
+      const user = !window.__fakeSessionEnded && window.__testRole?.user
+      return { data: { session: user ? { user } : null }, error: null }
+    },
     onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
   },
   // Онлайн-обновления: подписки запоминаются, событие «с сервера» подаёт тест —

@@ -1,77 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { ActionMenu } from '../../shared/ui/action-menu'
 import { IconArchive, IconRestore, IconTrash } from '../icons/ActionIcons'
 
-// Меню карточки на доске («⋮»): перенос в колонку, архив, удаление (цвета карточек нет с 18.11.2026).
-// Рисуется в <body> с fixed-позицией у кнопки: колонка доски прокручивается и
-// обрезала бы меню у нижней карточки. Закрывается щелчком мимо, Escape и прокруткой.
+// Меню карточки на доске («⋮»): открыть, перенести в колонку, архив, удалить (цвета карточек нет с 18.11.2026).
+// Само меню — общий ActionMenu (место, клавиши, закрытие); здесь только пункты.
 export default function DocCheckCardMenu({ request, anchor, statuses, hasBoardFields, onAction, onClose }) {
-  const ref = useRef(null)
-  const [pos, setPos] = useState({ top: anchor.bottom + 4, left: anchor.right })
-
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const { width, height } = el.getBoundingClientRect()
-    const left = Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8))
-    const below = anchor.bottom + 4
-    const top = below + height > window.innerHeight - 8 ? Math.max(8, anchor.top - height - 4) : below
-    setPos({ top, left })
-  }, [anchor])
-
-  useEffect(() => {
-    const onDown = (e) => { if (!ref.current?.contains(e.target)) onClose() }
-    const onKey = (e) => { if (e.key === 'Escape') onClose() }
-    // Прокрутка, которую вызвал сам щелчок по «⋮» (кнопка у края — браузер докручивает к ней), меню не закрывает.
-    const openedAt = performance.now()
-    const onScroll = (e) => { if (performance.now() - openedAt > 250 && !ref.current?.contains(e.target)) onClose() }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onClose)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onClose)
-    }
-  }, [onClose])
-
-  const act = (type, value) => { onClose(); onAction(request, type, value) }
-
-  return createPortal(
-    <div ref={ref} className="dc-menu" role="menu" style={{ top: pos.top, left: pos.left }}>
-      <button type="button" role="menuitem" className="dc-menu-item" onClick={() => act('open')}>Открыть заявку</button>
-
-      <div className="dc-menu-group">
-        <div className="dc-menu-caption">Переместить в колонку</div>
-        {statuses.map(s => (
-          <button
-            key={s.value}
-            type="button"
-            role="menuitem"
-            className={`dc-menu-item dc-menu-status ${s.className}${request.status === s.value ? ' is-current' : ''}`}
-            disabled={request.status === s.value}
-            onClick={() => act('status', s.value)}
-          >{s.label}</button>
-        ))}
-      </div>
-
-      <div className="dc-menu-group">
-        {hasBoardFields && (request.archived_at ? (
-          <button type="button" role="menuitem" className="dc-menu-item" onClick={() => act('unarchive')}>
-            <IconRestore size={14} />Вернуть из архива
-          </button>
-        ) : (
-          <button type="button" role="menuitem" className="dc-menu-item" onClick={() => act('archive')}>
-            <IconArchive size={14} />В архив
-          </button>
-        ))}
-        <button type="button" role="menuitem" className="dc-menu-item is-danger" onClick={() => act('delete')}>
-          <IconTrash size={14} />Удалить
-        </button>
-      </div>
-    </div>,
-    document.body,
-  )
+  // Пункты фокус на «⋮» не возвращают: окно заявки и подтверждение его себе не берут, и клавиши шли бы по доске под ними.
+  const act = (type, value) => ({ returnFocus: false, onSelect: () => onAction(request, type, value) })
+  const groups = [
+    { key: 'open', items: [{ key: 'open', label: 'Открыть заявку', ...act('open') }] },
+    {
+      key: 'move',
+      caption: 'Переместить в колонку',
+      items: statuses.map(s => ({
+        key: s.value, label: s.label, mark: 'var(--dcs)', className: s.className,
+        current: request.status === s.value, disabled: request.status === s.value,
+        ...act('status', s.value),
+      })),
+    },
+    {
+      key: 'other',
+      items: [
+        hasBoardFields && (request.archived_at
+          ? { key: 'unarchive', label: 'Вернуть из архива', icon: <IconRestore size={14} />, ...act('unarchive') }
+          : { key: 'archive', label: 'В архив', icon: <IconArchive size={14} />, ...act('archive') }),
+        { key: 'delete', label: 'Удалить', icon: <IconTrash size={14} />, tone: 'danger', ...act('delete') },
+      ],
+    },
+  ]
+  return <ActionMenu anchor={anchor} label="Действия с заявкой" groups={groups} onClose={onClose} />
 }

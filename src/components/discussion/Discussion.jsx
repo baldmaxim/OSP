@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import GrowingField from './GrowingField'
+import { addDraftFiles, draftKey, isUnsent, readDraft, removeDraftFile, sendDraft, setDraftText, useDraft } from './draftStore'
 import S3DocumentPreview from '../S3DocumentPreview'
 import { downloadS3File } from '../FileDownload'
 import PaperclipIcon from '../icons/PaperclipIcon'
@@ -9,10 +10,12 @@ import { MAX_CHAT_FILES, MAX_COMMENT_LENGTH, isGenericPasteName, isUnreadMessage
 import { formatBytes } from '../../utils/docCheckHelpers'
 import { previewKind } from '../../utils/filePreview'
 import { formatDateTimeRu } from '../../utils/taskHelpers'
+import '../requests/requestWindow.css'
+import './discussion.css'
 
 // Общий компонент досок «Заявки на проверку ДП/ДС» (doccheck/DocCheckDiscussion.jsx) и «Заявки на ДС» (pages/dc-requests-board). Раздел
-// передаёт запросы (service — services/discussion.js), сообщения и отметки (useDiscussion). Стили dc-talk-* — в DocCheckRequestsPage.css:
-// обе доски его подключают.
+// передаёт запросы (service — services/discussion.js), сообщения и отметки (useDiscussion). Стили dc-talk-* — в discussion.css, кнопки,
+// общие с окном заявки, — в components/requests/requestWindow.css; оба подключены здесь.
 //   onOpenFile — просмотр файла открывает хозяин (по умолчанию — сам компонент, внутри себя);
 //   active — false, пока поверх окна открыто другое: вставка Ctrl+V тогда не сюда;
 //   onDraftChange(true | false) — есть ли неотправленное: текст, выбранные файлы или идущая отправка.
@@ -36,6 +39,9 @@ import { formatDateTimeRu } from '../../utils/taskHelpers'
 // отпечаток и ключ в хранилище. Отправленный файл никто не меняет и не удаляет — переписка хранится как есть. Не ушло
 // сообщение — загруженные черновики убираются, текст и выбранные файлы остаются.
 //
+// Набранное, выбранные файлы и идущая отправка живут не в окне, а в памяти вкладки (draftStore.js): уход из окна их не теряет.
+// По «Отправить» поле сразу пустеет, и в нём можно набирать дальше; не ушло — отправлявшееся возвращается перед набранным.
+//
 // Скриншоты (13.11.2026, просьба пользователя): снимок экрана вставляется Ctrl+V — в поле сообщения и в любом месте окна заявки,
 // кроме других полей ввода, — или кнопкой с картинкой (читает буфер обмена, браузер спросит разрешение). Имя «image.png» из
 // буфера заменяется на «Скриншот <дата> <время>.png». Картинки видны в переписке миниатюрами (ссылка — когда миниатюра
@@ -47,6 +53,8 @@ import { formatDateTimeRu } from '../../utils/taskHelpers'
 
 // Как у загрузки osp-api (предел файла — 100 МБ): больше сервер не примет, лучше сказать сразу.
 const MAX_FILE_BYTES = 100 * 1024 * 1024
+// Пока сообщение уходит, файлы не берём: они достались бы уже следующему.
+const WAIT_FOR_SEND = 'Файлы можно добавить после отправки сообщения.'
 
 const carriesFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
 const isPicture = (file) => previewKind(file?.mime_type ?? file?.type, file?.file_name ?? file?.name) === 'image'
@@ -84,8 +92,6 @@ async function download(file) {
     alert('Не удалось скачать файл: ' + (err.message || err))
   }
 }
-
-let pendingSeq = 0
 
 // Картинка в сообщении: миниатюра постоянного размера (переписка не прыгает, пока картинки грузятся); ссылка — когда миниатюра
 // показалась на экране.
@@ -197,14 +203,14 @@ export default function Discussion({
   service, requestId, comments, onCommentsChange, currentUserId, unreadAfter = Number.POSITIVE_INFINITY, canWrite, state, onRetry,
   chatFiles = false, onFilesSent, onOpenFile = null, active = true, onDraftChange = null,
 }) {
-  const [text, setText] = useState('')
-  const [pending, setPending] = useState([]) // { key, file }
-  const [sending, setSending] = useState(false)
-  const [progress, setProgress] = useState('')
+  const key = draftKey(currentUserId, requestId)
+  const { text, pending, outgoing } = useDraft(key)
+  const sending = !!outgoing
+  const progress = outgoing?.progress || ''
+  // Длиннее предела поле становится только после отказа: отправлявшееся вернулось перед набранным позже. Само не режется.
+  const tooLong = text.trim().length > MAX_COMMENT_LENGTH
   const [over, setOver] = useState(false)
   const [preview, setPreview] = useState(null)
-  // Не даёт отправить дважды (Enter, нажатый снова до ответа базы).
-  const sendingRef = useRef(false)
   const listRef = useRef(null)
   const newMarkRef = useRef(null)
   const inputRef = useRef(null)
@@ -233,8 +239,11 @@ export default function Discussion({
   // даётся имя с датой.
   const addFiles = (list, { pasted = false } = {}) => {
     let files = Array.from(list || [])
-    if (!files.length || !canAttach || sendingRef.current) return
-    if (pasted) files = namePasted(files, pending.map(p => p.file.name))
+    // Черновик читается сейчас, а не из отрисовки: кнопка скриншота добавляет после ожидания буфера.
+    const now = readDraft(key)
+    if (!files.length || !canAttach) return
+    if (now.outgoing) { alert(WAIT_FOR_SEND); return }
+    if (pasted) files = namePasted(files, now.pending.map(p => p.file.name))
     const problems = []
     const accepted = []
     for (const file of files) {
@@ -242,17 +251,18 @@ export default function Discussion({
       else if (file.size > MAX_FILE_BYTES) problems.push(`${file.name}: больше 100 МБ`)
       else accepted.push(file)
     }
-    const room = Math.max(MAX_CHAT_FILES - pending.length, 0)
+    const room = Math.max(MAX_CHAT_FILES - now.pending.length, 0)
     if (accepted.length > room) problems.push(`В одном сообщении — не больше ${MAX_CHAT_FILES} файлов`)
-    const added = accepted.slice(0, room).map(file => ({ key: `p${++pendingSeq}`, file }))
-    if (added.length) setPending(prev => [...prev, ...added])
+    const added = accepted.slice(0, room)
+    if (added.length) addDraftFiles(key, added)
     if (problems.length) alert(`Не все файлы добавлены:\n${problems.join('\n')}`)
     inputRef.current?.focus()
   }
   const addFilesRef = useRef(addFiles)
   addFilesRef.current = addFiles
 
-  const hasDraft = sending || !!text.trim() || pending.length > 0
+  // Пока поля нет (переписка не загружена, заявка удалена), черновик закрытию не мешает — он ждёт.
+  const hasDraft = ready && canWrite && isUnsent({ text, pending, outgoing })
   useEffect(() => { onDraftChange?.(hasDraft) }, [hasDraft, onDraftChange])
 
   // Ctrl+V в любом месте окна заявки (не в другом поле ввода): скриншот — к сообщению. Поле сообщения ловит вставку само.
@@ -273,6 +283,8 @@ export default function Discussion({
 
   // Кнопка «скриншот»: картинка из буфера обмена (браузер спрашивает разрешение один раз). Не дал или картинки нет — подсказка.
   const pasteShot = async () => {
+    // Буфер не читаем: браузер спросил бы разрешение напрасно.
+    if (sending) { alert(WAIT_FOR_SEND); return }
     let files = []
     try {
       if (!navigator.clipboard?.read) throw new Error('нет доступа к буферу')
@@ -291,37 +303,8 @@ export default function Discussion({
     addFiles(files, { pasted: true })
   }
 
-  const send = async () => {
-    const body = text.trim()
-    if ((!body && !pending.length) || sendingRef.current) return
-    sendingRef.current = true
-    setSending(true)
-    const uploaded = []
-    try {
-      for (const [i, p] of pending.entries()) {
-        setProgress(pending.length > 1 ? `Загрузка файлов: ${i + 1} из ${pending.length}…` : 'Загрузка файла…')
-        try {
-          uploaded.push(await service.upload(requestId, p.file))
-        } catch (err) {
-          throw new Error(`${p.file.name}: ${err.message || err}`)
-        }
-      }
-      setProgress(uploaded.length ? 'Отправка…' : '')
-      const row = await service.send(requestId, body, uploaded.map(d => d.id))
-      onCommentsChange(prev => [...prev, row])
-      setText('')
-      setPending([])
-      if (uploaded.length) onFilesSent?.()
-    } catch (err) {
-      // Сообщение не ушло: черновики вложений — убрать (их автор может), текст и выбранные файлы остаются в поле.
-      for (const doc of uploaded) service.removeDraft(doc).catch(() => {})
-      alert('Не удалось отправить сообщение: ' + (err.message || err))
-    } finally {
-      sendingRef.current = false
-      setSending(false)
-      setProgress('')
-    }
-  }
+  // onCommentsChange — он же метка этого окна: своё сообщение дописывает оно, другие перечитывают (useDiscussion).
+  const send = () => sendDraft(key, { service, requestId, userId: currentUserId, origin: onCommentsChange, onFilesSent })
 
   // Файл можно бросить в любое место панели; брошенный мимо — не уводит страницу (окно заявки ловит и его).
   const dropProps = canAttach ? {
@@ -330,10 +313,13 @@ export default function Discussion({
     onDrop: (e) => { if (!carriesFiles(e)) return; e.preventDefault(); setOver(false); addFiles(e.dataTransfer.files) },
   } : {}
 
+  // Подсказка «отпустите» — только когда брошенное прикрепится. Бросить во время отправки можно: браузер файл не откроет, скажем причину.
+  const dropHint = over && !sending
+
   const fileCount = useMemo(() => comments.reduce((n, c) => n + (c.attachments?.length || 0), 0), [comments])
 
   return (
-    <section className={`dc-talk${over ? ' is-over' : ''}`} aria-label="Обсуждение" {...dropProps}>
+    <section className={`dc-talk${dropHint ? ' is-over' : ''}`} aria-label="Обсуждение" {...dropProps}>
       <h4 className="dc-talk-title">
         Обсуждение
         {ready && comments.length > 0 && <span className="dc-tab-count">{comments.length}</span>}
@@ -372,8 +358,7 @@ export default function Discussion({
                     className="dc-talk-pending-remove"
                     aria-label={`Убрать ${p.file.name}`}
                     title="Убрать из сообщения"
-                    disabled={sending}
-                    onClick={() => setPending(prev => prev.filter(x => x.key !== p.key))}
+                    onClick={() => removeDraftFile(key, p.key)}
                   >×</button>
                 </li>
               ))}
@@ -395,7 +380,7 @@ export default function Discussion({
                   className="dc-talk-attach dc-talk-shot-btn"
                   aria-label="Вставить скриншот"
                   title="Вставить скриншот из буфера обмена (Win+Shift+S — снимок экрана). Или Ctrl+V в поле сообщения"
-                  disabled={sending || pending.length >= MAX_CHAT_FILES}
+                  disabled={pending.length >= MAX_CHAT_FILES}
                   onClick={pasteShot}
                 ><IconImage size={16} /></button>
                 <input
@@ -411,7 +396,8 @@ export default function Discussion({
             <GrowingField
               ref={inputRef}
               value={text}
-              onChange={setText}
+              shown={active}
+              onChange={(value) => setDraftText(key, value)}
               onSubmit={send}
               onPaste={canAttach ? (e) => {
                 const files = e.clipboardData?.files
@@ -422,14 +408,17 @@ export default function Discussion({
               aria-label="Новое сообщение"
               title="Enter — отправить. Shift+Enter — новая строка"
             />
-            <button type="button" className="btn-primary" disabled={sending || (!text.trim() && !pending.length)} onClick={send}>
+            <button type="button" className="btn-primary" disabled={sending || tooLong || (!text.trim() && !pending.length)} onClick={send}>
               {sending ? 'Отправка…' : 'Отправить'}
             </button>
           </div>
           {progress && <p className="dc-talk-progress" role="status">{progress}</p>}
+          {tooLong && (
+            <p className="dc-talk-progress" role="status">Сообщение длиннее {MAX_COMMENT_LENGTH} знаков — сократите его, чтобы отправить.</p>
+          )}
         </div>
       )}
-      {over && (
+      {dropHint && (
         <div className="dc-talk-drop" aria-hidden="true">
           <PaperclipIcon size={22} />
           <span>Отпустите — файлы прикрепятся к сообщению</span>

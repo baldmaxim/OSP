@@ -378,7 +378,7 @@ describe('Обсуждение в окне «Заявки на ДС»', { skip: 
 
   it('в реестре файлов обсуждения нет, и обсуждение не читается', async () => {
     await run(TALK, {}, async ({ page }) => {
-      await page.locator('.dc-view-switch[aria-label="Вид"]').getByRole('button', { name: 'Реестр', exact: true }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       const row = page.locator('.dcr-table tbody tr').filter({ hasText: 'ДС-d2' }).first()
       await row.locator('.dcr-docs-toggle').click()
       await row.getByText('Письмо.docx').waitFor()

@@ -114,12 +114,28 @@ describe('Окно заявки: правила без браузера', () => 
     assert.equal(isUnreadMessage(comments[2], 'me', Date.parse('2026-11-11T10:00:00Z')), false, 'на границе — прочитано')
   })
 
-  it('стили окна — у самой страницы: она ленивая, чужой CSS может не загрузиться', () => {
-    const css = fs.readFileSync(path.join(REPO, 'src', 'pages', 'DocCheckRequestsPage.css'), 'utf8')
-    for (const cls of ['.dc-general-talk', '.dc-talk-list', '.dc-talk-msg', '.dc-inline-add', '.dc-chip--mail', '.dc-files', '.dc-assign']) {
-      assert.ok(css.includes(cls), cls)
+  it('стили окна приходят вместе с тем, кто его рисует: страница ленивая, чужой CSS может не загрузиться', () => {
+    const read = (file) => fs.readFileSync(path.join(REPO, 'src', ...file.split('/')), 'utf8')
+    // [файл стилей, кто обязан его подключить, строка импорта, что в нём лежит]
+    const owners = [
+      ['pages/DocCheckRequestsPage.css', ['pages/DocCheckRequestsPage.jsx'], './DocCheckRequestsPage.css',
+        ['.dc-general-talk', '.dc-chip--mail', '.dc-files', '.dc-assign']],
+      ['components/discussion/discussion.css', ['components/discussion/Discussion.jsx'], './discussion.css',
+        ['.dc-talk-list', '.dc-talk-msg', '.dc-inline-add']],
+      ['components/requests/requestWindow.css',
+        ['components/doccheck/DocCheckDetailModal.jsx', 'components/doccheck/DocCheckFormModal.jsx', 'components/discussion/Discussion.jsx'],
+        '../requests/requestWindow.css', ['.doc-check-page .modal-overlay', '.doc-check-page .modal-close', '.dc-icon-btn']],
+      ['components/requests/requestWindow.css', ['pages/dc-requests-board/ui/DcRequestWindow.jsx'],
+        '../../../components/requests/requestWindow.css', ['.dc-file-icon', '.dc-file-btn', '.dc-muted', '.dc-retry']],
+      ['components/doccheck/DocCheckFormModal.css', ['components/doccheck/DocCheckFormModal.jsx'], './DocCheckFormModal.css',
+        ['.dc-form-row', '.dc-drop', '.dc-type-opt']],
+    ]
+    for (const [file, users, spec, classes] of owners) {
+      const css = read(file)
+      for (const cls of classes) assert.ok(css.includes(cls), `${file}: ${cls}`)
+      for (const user of users) assert.ok(read(user).includes(`import '${spec}'`), `${user} подключает ${spec}`)
+      assert.doesNotMatch(css, /\.dc-steps?\b|\.dc-step-/, `${file}: стилей шагов не осталось`)
     }
-    assert.doesNotMatch(css, /\.dc-steps?\b|\.dc-step-/, 'стилей шагов не осталось')
     const used = ['DocCheckDiscussion', 'DocCheckFiles', 'DocCheckDetailModal']
       .map((f) => fs.readFileSync(path.join(REPO, 'src', 'components', 'doccheck', `${f}.jsx`), 'utf8')).join('')
     assert.doesNotMatch(used, /task-checklist|task-comment|task-inline-add/)
@@ -238,7 +254,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const { page, errors, close } = await openPage()
     try {
       const modal = await openCard(page, 'dcr-2')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.deepEqual(await modal.locator('.dc-box-head').evaluateAll((els) => els.map((e) => e.firstChild.textContent)),
         ['Примечание', 'Документы', 'Срок и метки', 'Статус', 'Исполнители', 'Согласование ПСДЦ', 'Создание', 'Larix'])
       const cols = await modal.locator('.dc-info-col').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)))
@@ -283,7 +299,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.equal(await modal.getByRole('tab', { name: /Шаги|Документы|Обсуждение/ }).count(), 0)
       assert.equal(await modal.locator('.dc-steps, .dc-step-handle').count(), 0)
       await modal.locator('.modal-close').click()
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       assert.equal(await stepReads(page), 0)
       assert.deepEqual(errors, [])
@@ -301,7 +317,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       await modal.locator('.modal-close').click()
       await modal.waitFor({ state: 'detached' })
 
-      // У объекта нет кода — договор остался без номера (миграция 20270431), строка говорит об этом.
+      // У объекта нет кода — договор остался без номера, строка говорит об этом.
       await page.evaluate(() => { window.__fakeDb.contracts.find((c) => c.id === 'k-dcr-2').contract_number = null })
       modal = await openCard(page, 'dcr-2')
       await modal.locator('.dc-detail-registry').waitFor()
@@ -480,7 +496,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
   const setForeignStyles = (page, mode) => page.evaluate((mode) => {
     let touched = 0
     for (const s of [...document.querySelectorAll('style[data-vite-dev-id]')]) {
-      if (/\/(DocCheckRequestsPage|workUi|mobile)\.css$/.test(s.dataset.viteDevId) || !/\.modal\b/.test(s.textContent)) continue
+      if (/\/(DocCheckRequestsPage|DocCheckFormModal|requestWindow|discussion|workUi|mobile)\.css$/.test(s.dataset.viteDevId) || !/\.modal\b/.test(s.textContent)) continue
       touched += 1
       if (mode === 'нет') s.remove()
       if (mode === 'позже страницы') document.head.appendChild(s)
@@ -905,7 +921,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       const c = card(page, 'dcr-2')
       assert.deepEqual(await c.locator('.dc-avatar').allTextContents(), ['ЮМ'], 'поля 20261113 на месте')
       const modal = await openCard(page, 'dcr-3')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.equal(await modal.locator('.dc-general-talk').count(), 0)
       assert.equal(await modal.locator('.dc-assign').count(), 1, 'назначать можно — это поля 20261113')
       await modal.getByRole('button', { name: 'Изменить' }).click()
@@ -930,7 +946,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     try {
       assert.match(await page.locator('.dc-note').textContent(), /20261113_doc_check_board/)
       const modal = await openCard(page, 'dcr-3')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.equal(await modal.locator('.dc-assign, .dc-general-talk').count(), 0)
       await modal.locator('.rq-part').nth(1).waitFor()
       assert.deepEqual(errors, [])
@@ -944,7 +960,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     try {
       const modal = await openCard(page, 'dcr-2')
       await modal.locator('.dcr-doc-chip').first().waitFor()
-      const tabs = await modal.locator('.dc-detail-tab').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
+      const tabs = await modal.getByRole('tab').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
       assert.equal(new Set(tabs.map(Math.round)).size, 1, 'вкладки — в один ряд')
       const close1 = await modal.locator('.modal-close').boundingBox()
       const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.modal-close') != null, { x: close1.x + close1.width / 2, y: close1.y + close1.height / 2 })
@@ -959,11 +975,11 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
 
       // Длинная переписка: ряд вкладок не сжимается по высоте, поле ввода — 16 px (иначе Safari увеличивает страницу).
       const talk = await openCard(page, 'dcr-3')
-      const tabHeight = (await talk.locator('.dc-detail-tabs').boundingBox()).height
+      const tabHeight = (await talk.locator('.sh-tabs').boundingBox()).height
       await talk.locator('.dc-talk-msg').nth(31).waitFor()
       const field = talk.getByRole('textbox', { name: 'Новое сообщение' })
       await field.scrollIntoViewIfNeeded()
-      assert.equal((await talk.locator('.dc-detail-tabs').boundingBox()).height, tabHeight)
+      assert.equal((await talk.locator('.sh-tabs').boundingBox()).height, tabHeight)
       const fb = await field.boundingBox()
       assert.ok(fb.y + fb.height <= 780, 'поле ввода на экране')
       assert.equal(await field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)), 16)

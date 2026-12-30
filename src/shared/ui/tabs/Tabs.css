@@ -1,0 +1,56 @@
+/* Строка вкладок. Нижняя линия — у корня, прокрутка на телефоне — у внутренней полосы: черта выбранной вкладки лежит
+   поверх линии и не обрезается. */
+.sh-tabs {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.sh-tabs__bar { display: flex; padding: 0 1.25rem; }
+.sh-tabs.has-aside .sh-tabs__bar { align-items: center; justify-content: space-between; gap: 0.75rem; }
+.sh-tabs__list { display: flex; align-self: flex-end; gap: 0.25rem; min-width: 0; }
+.sh-tabs__aside { display: flex; flex: 0 0 auto; align-items: center; }
+
+/* --sh-tab-min-h задаёт хозяин, если вкладкам нужна высота под палец. */
+.sh-tabs__tab {
+  min-height: var(--sh-tab-min-h, auto);
+  margin: 0 0 -1px;
+  padding: 0.5rem 0.75rem;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+  font-weight: var(--ui-medium);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sh-tabs__tab:hover { color: var(--text-primary); }
+}
+
+.sh-tabs__tab.is-active {
+  border-bottom-color: var(--primary-color);
+  color: var(--text-primary);
+  font-weight: var(--ui-semibold);
+}
+
+.sh-tabs__tab:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 2px; }
+
+/* Телефон: одна строка с прокруткой вбок без видимой полосы прокрутки. По ширине окна, а не контейнера (README слоя). */
+@media (max-width: 640px) {
+  /* flow-root: иначе отрицательный отступ полосы «провалился» бы сквозь корень и увёл всю строку вверх. */
+  .sh-tabs { position: relative; display: flow-root; }
+
+  /* Поля сверху и снизу — запас под кольцо фокуса; отрицательные отступы возвращают прежнюю высоту строки. */
+  .sh-tabs__bar {
+    margin: -4px 0 -5px;
+    padding: 4px 0.75rem 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .sh-tabs__bar::-webkit-scrollbar { display: none; }
+  .sh-tabs__list { flex: 0 0 auto; }
+  .sh-tabs__tab { flex: 0 0 auto; scroll-margin-inline: 0.75rem; white-space: nowrap; }
+}

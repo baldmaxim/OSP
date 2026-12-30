@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Discussion from '../../../components/discussion/Discussion'
 import { blockStrayDrop } from '../../../components/discussion/blockStrayDrop'
+import { confirmDropDraft, draftKey } from '../../../components/discussion/draftStore'
 import useDiscussion from '../../../components/discussion/useDiscussion'
 import { IconPencil } from '../../../components/icons/ActionIcons'
+import { Tabs, tabPanelProps } from '../../../shared/ui/tabs'
 import { dcRequestTalk } from '../../../services/dcRequestTalk'
 import { postedChatFiles } from '../../../utils/discussion'
+import '../../../components/requests/requestWindow.css'
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-// Что лежит поверх окна и закрывается по Escape и щелчку мимо раньше него.
-const ABOVE = '.fdrop-panel, .doc-md-menu'
+// Списки и меню поверх окна (список фильтра, меню «.md», ActionMenu): Escape и щелчок мимо раньше закрывают их. Метка — data-popup.
+const ABOVE = '[data-popup]'
 
 export function WinBox({ title, aside, children }) {
   return <section className="dc-box"><h4 className="dc-box-head">{title}{aside != null && <span className="dc-box-aside">{aside}</span>}</h4>{children}</section>
@@ -37,15 +40,16 @@ function keepTab(e, node) {
 // колонок); history — список изменений, строится только на своей вкладке; initialTab — с какой вкладки открыть. layer — какие окна страницы
 // открыты поверх (правка, итог проверки, файл): пока они есть, это окно выключено (inert), а клавиши и фокус — у верхнего. cardId — заявка
 // окна: закрытое, оно возвращает фокус на карточку.
-// talk — обсуждение на «Общей» справа: { currentUserId, readMark, refreshKey, onCounts, onSeen, onOpenFile, onFilesSent }; null — его
+// talk — обсуждение на «Общей» справа: { currentUserId, readMark, refreshKey, onCounts, onSeen, onOpenFile }; null — его
 // нет в базе, и окно прежней ширины. left({ chatFiles, talkReady }) получает файлы, отправленные в обсуждении, и прочитано ли оно.
 // Обсуждение на других вкладках спрятано, но не снято: набранное и выбранные файлы остаются. Пока в нём есть неотправленное (текст,
 // выбранные файлы, идёт отправка), «×» переспрашивает; щелчок мимо и Escape на «Общей» окно не закрывают (набранное на виду), на других
-// вкладках спрашивают так же, как «×».
+// вкладках спрашивают так же, как «×». Согласие стирает черновик; прочий уход из окна его хранит (discussion/draftStore.js).
 export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onClose, left, right, oks = null, history, initialTab = 'general', talk = null }) {
   const ref = useRef(null)
   const titleId = useId()
-  const tabs = [{ key: 'general', label: 'Общая' }, oks && { key: 'oks', label: 'ОКС' }, { key: 'history', label: 'История' }].filter(Boolean)
+  // «Общая» остаётся в DOM скрытой (mounted): в ней переписка с набранным.
+  const tabs = [{ key: 'general', label: 'Общая', mounted: true }, oks && { key: 'oks', label: 'ОКС' }, { key: 'history', label: 'История' }].filter(Boolean)
   const [picked, setPicked] = useState(initialTab)
   const tab = picked === 'oks' && !oks ? 'general' : picked
   const onGeneral = tab === 'general'
@@ -78,7 +82,7 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
   const hasDraft = useRef(false)
   const onDraftChange = useCallback((value) => { hasDraft.current = value }, [])
   const closeAsking = () => {
-    if (hasDraft.current && !window.confirm('Сообщение в обсуждении не отправлено. Закрыть окно без него?')) return
+    if (hasDraft.current && !confirmDropDraft(draftKey(talk?.currentUserId, cardId))) return
     onClose()
   }
   // Щелчок мимо и Escape (при раскрытом списке или меню они — их, ABOVE). На «Общей» неотправленное на виду — окно молча остаётся;
@@ -140,16 +144,6 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
     else if (onGeneral && talkShown) awayCount.current = comments.length
     setPicked(key)
   }
-  // Стрелки, Home и End переходят между вкладками.
-  const onTabKey = (e) => {
-    const at = tabs.findIndex(t => t.key === tab)
-    const next = { ArrowRight: (at + 1) % tabs.length, ArrowLeft: (at + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key]
-    if (next === undefined) return
-    e.preventDefault()
-    select(tabs[next].key)
-    e.currentTarget.children[next].focus()
-  }
-  const panel = key => ({ id: `${titleId}-${key}`, role: 'tabpanel', 'aria-labelledby': `${titleId}-${key}-tab` })
 
   return (
     <div className="doc-check-page dcb-window-host">
@@ -165,16 +159,8 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
               <button type="button" className="modal-close" aria-label="Закрыть" onClick={closeAsking}>×</button>
             </div>
           </div>
-          <div className="dc-detail-tabs" role="tablist" aria-label="Разделы заявки" onKeyDown={onTabKey}>
-            {tabs.map(t => (
-              <button
-                key={t.key} type="button" role="tab" id={`${titleId}-${t.key}-tab`} aria-selected={tab === t.key}
-                aria-controls={tab === t.key || t.key === 'general' ? `${titleId}-${t.key}` : undefined}
-                className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`} onClick={() => select(t.key)}
-              >{t.label}</button>
-            ))}
-          </div>
-          <div {...panel('general')} className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`} hidden={!onGeneral}>
+          <Tabs className="dcb-tabs" tabs={tabs} value={tab} onChange={select} label="Разделы заявки" idPrefix={titleId} />
+          <div {...tabPanelProps(titleId, 'general')} className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`} hidden={!onGeneral}>
             <div className={talk ? 'dc-general-main' : undefined}>
               <div className="dc-info"><div className="dc-info-col">{left({ chatFiles, talkReady: !!talk && state === 'ready' })}</div><div className="dc-info-col">{right}</div></div>
             </div>
@@ -182,15 +168,15 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
               <aside className="dc-general-talk">
                 <Discussion
                   service={dcRequestTalk} requestId={cardId} comments={comments} onCommentsChange={change} currentUserId={talk.currentUserId}
-                  unreadAfter={unreadAfter} canWrite state={state} onRetry={retry} chatFiles onFilesSent={talk.onFilesSent}
+                  unreadAfter={unreadAfter} canWrite state={state} onRetry={retry} chatFiles
                   onOpenFile={talk.onOpenFile} active={!layer && onGeneral} onDraftChange={onDraftChange}
                 />
               </aside>
             )}
           </div>
           {/* На этих вкладках может не быть ни одного элемента под Tab — фокус берёт сама вкладка: тогда её листают клавишами. */}
-          {tab === 'oks' && <div {...panel('oks')} className="dc-detail-body" tabIndex={0}>{oks}</div>}
-          {tab === 'history' && <div {...panel('history')} className="dc-detail-body" tabIndex={0}>{history}</div>}
+          {tab === 'oks' && <div {...tabPanelProps(titleId, 'oks')} className="dc-detail-body" tabIndex={0}>{oks}</div>}
+          {tab === 'history' && <div {...tabPanelProps(titleId, 'history')} className="dc-detail-body" tabIndex={0}>{history}</div>}
         </div>
       </div>
     </div>

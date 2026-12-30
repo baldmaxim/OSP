@@ -128,7 +128,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       const column = page.locator('.dc-column', { has: page.locator('.dc-column-title', { hasText: 'Новые заявки' }) })
       await column.locator('.dc-card[data-id="dcr-dpc-1"]').waitFor()
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       const row = page.locator('tr.dc-row', { hasText: 'Бизнес-центр «Нурлы»' }).filter({ hasText: 'Заключение ДП' })
       await row.waitFor()
       assert.match(await row.getAttribute('class'), /\bis-dp-conclusion\b/)
@@ -197,6 +197,37 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       assert.equal(await note.getByRole('link', { name: 'Открыть заявку' }).getAttribute('href'), `/doc-check-requests?request=${row.id}`)
       assert.equal(await page.locator('.dpa-dialog').count(), 0, 'не получатель — окна нет')
       assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('окно заявки из реестра оформлено само: стилей страницы досок на реестре договоров нет', async () => {
+    const { page, errors, close } = await open('/stand/dp-create', `${CREATOR}&dpRecipient=0`, { ready: '.cr-dp-add' })
+    try {
+      await page.locator('.cr-dp-add').click()
+      await form(page).waitFor()
+      await page.locator('[data-testid="dc-files"] input[type=file]').setInputFiles(PDF('Проект договора.pdf'))
+      // Стенд заранее грузит стили других разделов: их .modal скрыли бы нехватку своих.
+      const loaded = await page.evaluate(() => {
+        const own = /\/(DocCheckFormModal|requestWindow|DpRequestCreateButton|workUi|mobile)\.css$/
+        const styles = [...document.querySelectorAll('style[data-vite-dev-id]')]
+        for (const s of styles) if (!own.test(s.dataset.viteDevId) && /\.modal\b/.test(s.textContent)) s.remove()
+        return styles.map((s) => s.dataset.viteDevId.split('/').pop())
+      })
+      assert.ok(loaded.includes('requestWindow.css') && loaded.includes('DocCheckFormModal.css'), loaded.join(', '))
+      assert.ok(!loaded.includes('DocCheckRequestsPage.css'), 'стили страницы досок не подключены')
+      const css = (selector, ...props) => page.locator(selector).first().evaluate((el, names) => {
+        const style = getComputedStyle(el)
+        return names.map((n) => style[n])
+      }, props)
+      assert.deepEqual(await css('.dpr-portal .modal-overlay', 'position', 'zIndex', 'backgroundColor'), ['fixed', '1000', 'rgba(0, 0, 0, 0.5)'])
+      assert.deepEqual(await css('.dc-form-modal', 'width', 'display', 'borderTopLeftRadius'), ['640px', 'flex', '16px'])
+      assert.deepEqual(await css('.dc-form-modal .modal-close', 'width', 'borderTopStyle'), ['32px', 'none'])
+      assert.deepEqual(await css('.dc-form', 'paddingTop', 'overflowY'), ['32px', 'auto'])
+      assert.deepEqual(await css('.dc-form-grid', 'display'), ['grid'])
+      assert.deepEqual(await css('.dc-drop', 'display', 'borderTopStyle'), ['flex', 'dashed'])
+      assert.deepEqual(await css('.dc-drop-file .dc-icon-btn', 'width', 'borderTopLeftRadius'), ['24px', '6px'])
+      assert.deepEqual(await css('.dc-form-actions', 'display', 'justifyContent'), ['flex', 'flex-end'])
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

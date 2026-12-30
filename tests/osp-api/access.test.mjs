@@ -203,6 +203,8 @@ describe('osp-api: права объявлены на маршруте, закр
       'POST /api/auth/password/reset': { method: 'POST', url: '/api/auth/password/reset', payload: { token: 'a'.repeat(43), newPassword: 'x' } },
       'GET /api/admin/contractor-signups': { method: 'GET', url: '/api/admin/contractor-signups' },
       'POST /api/admin/contractor-signups/:id/decision': { method: 'POST', url: '/api/admin/contractor-signups/0f0e0d0c-0b0a-4908-8706-050403020100/decision', payload: { decision: 'approve' } },
+      // Следующий номер договора подряда — только сотрудник; своей базы здесь нет — 503 после проверки прав. Работа — tests/osp-api/contract-numbers.test.mjs.
+      'GET /api/contract-numbers/next': { method: 'GET', url: '/api/contract-numbers/next?object_id=0f0e0d0c-0b0a-4908-8706-050403020100' },
       // Ключи API — только администратор. Здесь своей базы нет: пропущенный правами получает 503 (ключи хранятся в
       // ней) или 400 (тело не по схеме). Работа на настоящей базе — tests/osp-api/api-keys.test.mjs.
       'GET /api/admin/api-keys': { method: 'GET', url: '/api/admin/api-keys' },

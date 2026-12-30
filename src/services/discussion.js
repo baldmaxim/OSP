@@ -7,8 +7,9 @@ import { deleteDocument } from './s3'
 // (services/docCheckCard.js, services/dcRequestTalk.js). Автора и время сообщения ставит база (триггер), клиент их не шлёт.
 //   table — таблица сообщений; stateRpc, markRpc — функции «прочитано»; upload(id, file) — черновик вложения: строка s3_documents заявки
 //   категории «обсуждение». Пока сообщение не ушло, автор может его убрать (removeDraft); отправленный не меняется и не удаляется.
-//   noteColumn — в таблице бывает отметка «Примечание» (is_note): её читаем и для чисел на карточках.
-export function createDiscussionService({ table, stateRpc, markRpc, upload, noteColumn = false }) {
+//   noteColumn — в таблице бывает отметка «Примечание» (is_note): её читаем и для чисел на карточках;
+//   afterSend(id) — сообщение записано: у раздела мог остаться прочитанный заранее список без него.
+export function createDiscussionService({ table, stateRpc, markRpc, upload, noteColumn = false, afterSend = null }) {
   // Колонки отметки в базе ещё нет (портал новее неё, миграция 20270427) — узнаём по первому отказу и больше не спрашиваем.
   let askNote = noteColumn
   const readCounted = (columns) => fetchAllRows((from, to) => db.from(table).select(columns)
@@ -43,6 +44,7 @@ export function createDiscussionService({ table, stateRpc, markRpc, upload, note
       if (fileIds.length) row.attachments = fileIds
       const { data, error } = await db.from(table).insert(row).select('*').single()
       if (error) throw error
+      afterSend?.(requestId)
       return data
     },
 

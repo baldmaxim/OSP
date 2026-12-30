@@ -1,19 +1,16 @@
 import { useState } from 'react'
+import { Segmented } from '../../../shared/ui/segmented'
 import IconTile from '../../../components/IconTile'
 import { IconDcRequest } from '../../../components/icons/NavIcons'
 import { IconFilter, IconSearch } from '../../../components/icons/ToolbarIcons'
 import { IconEyeOff } from '../../../components/icons/ActionIcons'
 import { BOARD_SETS } from '../model/board'
 
+const VIEW_OPTIONS = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Реестр' }]
+
 // «Доска | Реестр» — в шапке обоих видов.
 export function ViewSwitch({ view, onChange }) {
-  return (
-    <div className="dc-view-switch" role="group" aria-label="Вид">
-      {[['board', 'Доска'], ['list', 'Реестр']].map(([key, label]) => (
-        <button key={key} type="button" aria-pressed={view === key} className={`dc-view-btn${view === key ? ' is-active' : ''}`} onClick={() => onChange(key)}>{label}</button>
-      ))}
-    </div>
-  )
+  return <Segmented className="dc-views" label="Вид" options={VIEW_OPTIONS} value={view} onChange={onChange} />
 }
 
 // Шапка доски — две низкие строки, как у «Заявок на проверку ДП/ДС»; на телефоне фильтры и редкие кнопки — под «Фильтры».
@@ -51,11 +48,10 @@ export default function DcBoardHeader({
           {!deleted && (
             <div className="dcb-by">
               <span id="dcb-by-label">Колонки:</span>
-              <div className="dc-view-switch" role="group" aria-labelledby="dcb-by-label">
-                {sets.map(key => (
-                  <button key={key} type="button" aria-pressed={setKey === key} className={`dc-view-btn${setKey === key ? ' is-active' : ''}`} onClick={() => onSet(key)}>{BOARD_SETS[key].label}</button>
-                ))}
-              </div>
+              <Segmented
+                size="sm" stretch={isPhone} labelledBy="dcb-by-label" value={setKey} onChange={onSet}
+                options={sets.map(key => ({ value: key, label: BOARD_SETS[key].label }))}
+              />
             </div>
           )}
           {filters}

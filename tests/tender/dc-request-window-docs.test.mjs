@@ -107,10 +107,11 @@ describe('Документы окна заявки на ДС: .md и перен�
       await section(win, 'final').locator('.dcr-doc-chip', { hasText: 'Пояснение.docx' }).waitFor()
       // Escape закрывает меню переноса, а не окно; фокус возвращается на кнопку.
       await chip(win, 'Расчёт.xlsx').locator('.rq-doc-move').press('Enter')
-      await page.locator('.doc-md-menu').waitFor()
+      const menu = page.getByRole('menu', { name: 'Перенести: Расчёт.xlsx' })
+      await menu.waitFor()
       await page.keyboard.press('ArrowDown')
       await page.keyboard.press('Escape')
-      await page.locator('.doc-md-menu').waitFor({ state: 'detached' })
+      await menu.waitFor({ state: 'detached' })
       assert.equal(await win.count(), 1)
       assert.ok(await chip(win, 'Расчёт.xlsx').locator('.rq-doc-move').evaluate(el => el === document.activeElement))
       // Перенос с клавиатуры: фокус — на том же файле уже в новом разделе, рамка — внутрь кнопки (край строки её не обрезает).

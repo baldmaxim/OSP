@@ -1,11 +1,15 @@
 /* Раздел «Заявки на проверку ДП/ДС»: канбан-доска + реестр, на рабочем стиле (src/styles/workUi.css).
    Доска — по образцу той, на которой отдел вёл проверку до сайта: колонки с цветной полосой сверху и
-   счётчиком, карточки с заливкой цветом, метками, сроком и кружками исполнителей. */
+   счётчиком, карточки с заливкой цветом, метками, сроком и кружками исполнителей.
+
+   Здесь — доска, реестр и содержимое окна заявки. Основа окна (затемнение, рамка, кнопки, плашки) —
+   components/requests/requestWindow.css, форма — components/doccheck/DocCheckFormModal.css, переписка —
+   components/discussion/discussion.css. */
 
 .doc-check-page { padding: 0 0 2rem; }
 .doc-check-page code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.9em; }
 
-/* Цвет статуса — переменная: ею красятся полоса колонки, плашка статуса и пункт меню. От «новой» к
+/* Цвет статуса — переменная: ею красятся полоса колонки, плашка статуса и точка пункта меню. От «новой» к
    «завершено» — от серого к зелёному; «ожидаем скан» янтарный (работа формально закрыта, но не совсем); «нет визы ИВ» (перед
    «новыми») — красный: заявка стоит, пока нет визы; «отмена заявки» (самая левая) — тёплый серый: работы по ней нет. */
 .dcs-cancelled { --dcs: #a8a29e; }
@@ -30,30 +34,6 @@
   white-space: nowrap;
 }
 .doc-check-page.ui-work.ui-work .dc-head h2 .ic-tile { width: 24px; height: 24px; }
-
-/* Переключатель «Доска / Реестр» */
-.dc-view-switch {
-  display: inline-flex;
-  height: var(--ui-control-h);
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  overflow: hidden;
-}
-.dc-view-btn {
-  padding: 0 0.875rem;
-  border: none;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: var(--ui-text);
-  font-weight: var(--ui-medium);
-  cursor: pointer;
-}
-.dc-view-btn + .dc-view-btn { border-left: 1px solid var(--border-color); }
-.dc-view-btn:hover { background: var(--hover-bg); color: var(--text-primary); }
-.dc-view-btn.is-active {
-  background: color-mix(in srgb, var(--primary-color) 14%, var(--bg-secondary));
-  color: var(--text-primary);
-}
 
 /* ── Панель фильтров ────────────────────────────────────────────────────── */
 .dc-toolbar {
@@ -144,7 +124,6 @@
 .dc-error { border: 1px solid var(--danger-color); color: var(--danger-color); }
 .dc-note { border-style: solid; border-color: color-mix(in srgb, var(--warning-color) 45%, var(--border-color)); }
 .dc-mode-banner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-style: solid; }
-.dc-muted { color: var(--text-tertiary); font-size: var(--ui-th); }
 
 /* ── Доска ──────────────────────────────────────────────────────────────── */
 /* Девять колонок в ряд на экран не влезают — прокручиваем по горизонтали, а не сжимаем карточки до
@@ -209,21 +188,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
 }
-.dc-icon-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: none;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-.dc-icon-btn:hover, .dc-icon-btn.is-active { border-color: var(--border-color); background: var(--bg-secondary); color: var(--text-primary); }
 .dc-column-add { color: var(--ui-link); font-size: 1.125rem; line-height: 1; font-weight: var(--ui-medium); }
 
 /* Свёрнутая колонка («Отмена заявки», «Нет визы ИВ»): узкая полоса той же высоты, что соседние. Вся полоса — кнопка
@@ -425,26 +389,7 @@
 .dc-card .dc-chip--object { display: inline-block; max-width: 9rem; }
 .dc-card .dc-avatar { width: 1.375rem; height: 1.375rem; font-size: 0.5625rem; }
 .dc-card-chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
-.dc-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 100%;
-  padding: 0 0.375rem;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  font-size: 0.6875rem;
-  line-height: 1.125rem;
-  font-weight: var(--ui-medium);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dc-chip > svg { flex-shrink: 0; color: var(--text-tertiary); }
 .dc-chip--object { color: var(--text-primary); }
-.dc-chip--label { background: color-mix(in srgb, var(--text-tertiary) 12%, var(--bg-secondary)); }
 /* Объект и дата добавления — одной строкой: не хватает места, сокращается название объекта, карточка не растёт. */
 .dc-card-where { display: flex; align-items: center; gap: 0.25rem; min-width: 0; max-width: 100%; }
 /* Номер заявки (ID): первым в строке, не сокращается; рамкой, без подложки — не спутать с датой рядом. */
@@ -523,54 +468,6 @@
 .dc-avatar--t8 { background: #475569; }
 .dc-avatar--more { background: var(--bg-tertiary); color: var(--text-secondary); }
 
-/* ── Меню карточки (в <body>, поверх доски) ─────────────────────────────── */
-.dc-menu {
-  position: fixed;
-  z-index: 1300;
-  width: 17.5rem;
-  max-height: calc(100vh - 16px);
-  overflow-y: auto;
-  padding: 0.25rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
-  font-family: var(--ui-font);
-  font-size: var(--ui-text);
-  line-height: var(--ui-text-lh);
-}
-.dc-menu-group { padding: 0.25rem 0; border-top: 1px solid var(--border-color); }
-.dc-menu-caption { padding: 0.25rem 0.5rem; font-size: var(--ui-hint); color: var(--text-tertiary); }
-.dc-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.375rem 0.5rem;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.dc-menu-item:hover:not(:disabled) { background: var(--hover-bg); }
-.dc-menu-item:disabled { cursor: default; color: var(--text-tertiary); }
-.dc-menu-item.is-danger { color: var(--danger-color); }
-.dc-menu-item > svg { flex-shrink: 0; color: var(--text-tertiary); }
-.dc-menu-item.is-danger > svg { color: inherit; }
-.dc-menu-status { font-size: var(--ui-th); line-height: var(--ui-th-lh); }
-.dc-menu-status::before {
-  content: '';
-  flex-shrink: 0;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--dcs, var(--text-tertiary));
-}
-.dc-menu-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
-
 /* ── Реестр ─────────────────────────────────────────────────────────────── */
 .doc-check-page .dc-table-wrap { margin: 0.5rem 0.625rem 0; padding: 0; border: 1px solid var(--border-color); border-radius: 8px; }
 .dc-table { width: 100%; min-width: 62rem; }
@@ -620,190 +517,6 @@
 .dc-table .dc-col-id { width: 3.5rem; white-space: nowrap; color: var(--text-secondary); font-weight: var(--ui-semibold); }
 .dc-mcard .dc-chip--id { vertical-align: 0.0625rem; }
 
-/* ── Основа окон раздела ────────────────────────────────────────────────── */
-/* Свои правила, не из стилей других разделов. Те есть, только если раздел открывали раньше: по ссылке или после F5 окно
-   заявки вставало снизу, под доской, без фона; открытые после доски — сужали его (они позже, вес тот же). Поэтому вес здесь
-   выше, а имена окон ниже — с .doc-check-page: `.modal form` других разделов важнее одного класса. */
-.doc-check-page .modal-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  background-color: rgba(0, 0, 0, 0.5);
-  z-index: 1000;
-  overflow: hidden;
-}
-.doc-check-page .modal {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  contain: paint;
-}
-.doc-check-page .modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-shrink: 0;
-  padding: 1.5rem 2rem;
-  border: 0;
-  border-bottom: 1px solid var(--border-color);
-}
-.doc-check-page .modal-header h3 { margin: 0; color: var(--text-primary); }
-.doc-check-page .modal-close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text-tertiary);
-  font-size: 2rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.doc-check-page .modal-close:hover { color: var(--text-secondary); }
-.doc-check-page :is(.btn-primary, .btn-secondary) { cursor: pointer; transition: all 0.2s; }
-
-/* ── Форма ──────────────────────────────────────────────────────────────── */
-.doc-check-page .dc-form-modal { width: min(40rem, calc(100vw - 2rem)); max-width: none; max-height: calc(100vh - 3rem); display: flex; flex-direction: column; }
-.doc-check-page .dc-form { padding: 2rem; overflow-y: auto; }
-.dc-form-row { margin-bottom: 0.875rem; min-width: 0; }
-.dc-form-row > label, .dc-form-label {
-  display: block;
-  margin-bottom: 0.3rem;
-  font-size: var(--ui-hint);
-  font-weight: var(--ui-semibold);
-  color: var(--text-secondary);
-}
-.dc-form-row input[type='text'],
-.dc-form-row input[type='date'],
-.dc-form-row input[type='datetime-local'],
-.dc-form-row textarea {
-  width: 100%;
-  padding: 0.4375rem 0.625rem;
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-size: var(--ui-text);
-  font-family: inherit;
-}
-.dc-form-row .fdrop, .dc-form-row .fdrop-trigger { width: 100%; max-width: 100%; }
-/* Объект сотрудника с привязкой к объектам (20270102): один — серым, без выбора; несколько — выбор обязателен. */
-.dc-form-select {
-  width: 100%;
-  min-height: var(--ui-control-h, 2.25rem);
-  padding: 0.4375rem 0.625rem;
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-size: var(--ui-text);
-  font-family: inherit;
-}
-.dc-form-select:disabled { background: var(--bg-tertiary); color: var(--text-secondary); cursor: default; opacity: 1; }
-.dc-form-req { color: var(--danger-color); font-weight: var(--ui-semibold); }
-/* Файлы новой заявки создателя: список, «Выбрать файл», перетаскивание. */
-.dc-drop {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.25rem;
-  padding: 0.5rem 0.625rem;
-  border: 1px dashed var(--border-color-dark, var(--border-color));
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-}
-.dc-drop.is-over { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 6%, var(--bg-secondary)); }
-.dc-drop-file { display: flex; align-items: center; gap: 0.375rem; max-width: 100%; color: var(--text-primary); font-size: var(--ui-th); }
-.dc-drop-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dc-drop-add { padding: 0; border: 0; background: none; color: var(--ui-link); font: inherit; font-size: var(--ui-text); cursor: pointer; }
-.dc-drop-add:hover { text-decoration: underline; }
-.dc-drop-hint { color: var(--text-tertiary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh, 1rem); }
-.dc-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; }
-.dc-form-error { margin: 0 0 0.5rem; color: var(--danger-color); font-size: var(--ui-th); }
-
-/* Две группы рядом, в каждой три типа столбиком; на телефоне группы одна под другой. */
-.dc-type-groups { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
-.dc-type-group { display: flex; flex-direction: column; gap: 0.375rem; min-width: 0; }
-.dc-type-group-name { font-size: var(--ui-hint); color: var(--text-secondary); }
-.dc-type-archived { margin: 0.5rem 0 0; font-size: var(--ui-hint); color: var(--text-secondary); }
-.dc-type-opt {
-  text-align: left;
-  padding: 0.375rem 0.625rem;
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: var(--ui-th);
-  cursor: pointer;
-}
-.dc-type-opt.is-active {
-  border-color: var(--primary-color);
-  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
-  color: var(--text-primary);
-  font-weight: var(--ui-semibold);
-}
-.dc-type-opt small { font-size: var(--ui-hint); font-weight: 400; color: var(--text-secondary); }
-/* Выбрано заключение договора — тем же фиолетовым, что карточка на доске. */
-.dc-type-group.is-conclude .dc-type-opt.is-active {
-  border-color: #8b5cf6;
-  background: color-mix(in srgb, #8b5cf6 14%, transparent);
-}
-/* Обязательная часть без файла (понятийное соглашение договора подряда). */
-.dc-drop.is-required { border-color: color-mix(in srgb, var(--danger-color) 45%, var(--border-color)); }
-
-.dc-labels-input {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem;
-  min-height: var(--ui-control-h);
-  padding: 0.25rem 0.375rem;
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-}
-.dc-labels-input:focus-within { border-color: var(--primary-color); }
-.dc-labels-input .dc-chip { overflow: visible; }
-.dc-labels-input input[type='text'] {
-  flex: 1 1 10rem;
-  min-width: 8rem;
-  padding: 0.125rem 0.25rem;
-  border: 0;
-  background: none;
-}
-.dc-labels-input input[type='text']:focus { outline: none; }
-/* Поля администратора в форме заявки: отделены чертой от того, что правят все. */
-.dc-form-admin { margin-bottom: 0.875rem; padding-top: 0.75rem; border-top: 1px solid var(--border-color); }
-.dc-form-admin .dc-form-row { margin-bottom: 0; }
-.dc-form-admin-title { margin: 0 0 0.5rem; font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
-.dc-chip-x {
-  display: inline-flex;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-.dc-chip-x:hover { color: var(--danger-color); }
-
-.dc-form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-  margin-top: 1rem;
-  padding-top: 0.875rem;
-  border-top: 1px solid var(--border-color);
-}
-
 /* ── Карточка заявки ────────────────────────────────────────────────────── */
 /* Постоянная высота: вкладки разной длины не дёргают окно. Фон тела чуть темнее разделов — так они читаются блоками.
    Шире прежних 60rem (11.11.2026): справа на «Общей» — переписка. 12.11.2026 (решение пользователя: «окно больше, в том
@@ -834,16 +547,6 @@
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
-.dc-detail-sub {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.625rem;
-  margin: 0.25rem 0 0;
-  font-size: var(--ui-th);
-  line-height: var(--ui-th-lh);
-  color: var(--text-secondary);
-}
 .dc-detail-flag {
   padding: 0 0.375rem;
   border-radius: 4px;
@@ -855,32 +558,6 @@
 .dc-detail-flag.is-deleted {
   background: color-mix(in srgb, var(--danger-color) 12%, transparent);
   color: var(--danger-color);
-}
-
-/* flex-shrink: иначе при длинной переписке и прокрутке вкладок (телефон) ряд сжимается по высоте. */
-.dc-detail-tabs { flex-shrink: 0; display: flex; gap: 0.25rem; padding: 0 1.25rem; border-bottom: 1px solid var(--border-color); }
-.dc-detail-tab {
-  padding: 0.5rem 0.75rem;
-  border: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  background: none;
-  color: var(--text-secondary);
-  font-size: var(--ui-text);
-  line-height: var(--ui-text-lh);
-  font-weight: var(--ui-medium);
-  cursor: pointer;
-}
-.dc-detail-tab:hover { color: var(--text-primary); }
-.dc-detail-tab.is-active { border-bottom-color: var(--primary-color); color: var(--text-primary); font-weight: var(--ui-semibold); }
-.dc-tab-count {
-  margin-left: 0.375rem;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: var(--ui-hint);
-  font-variant-numeric: tabular-nums;
 }
 
 .dc-detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem 1.25rem; background: var(--bg-primary); }
@@ -977,14 +654,14 @@
 .dc-assign .fdrop.is-active .fdrop-value, .dc-assign .fdrop.is-active .fdrop-icon { color: var(--text-primary); }
 
 /* Раздел «Документы»: файлы тремя частями — общий блок RequestDocs (components/requestDocs), тот же, что в окне «Заявок на ДС».
-   Строки .dc-file ниже — список исходников в окне AI-анализа, кнопки .dc-file-btn — ещё у обсуждения и ссылок Larix. */
+   Строки .dc-file ниже — список исходников в окне AI-анализа. Значок и кнопка строки (.dc-file-icon, .dc-file-btn — ещё у
+   обсуждения и ссылок Larix) — в components/requests/requestWindow.css. */
 .dc-files { border-top: 1px solid var(--border-color); }
 .dc-files .rq-docs { padding: 0.5rem 0.75rem 0.625rem; }
 .dc-files-note { margin: 0; padding: 0.5rem 0.75rem; color: var(--text-secondary); font-size: var(--ui-th); }
 .dc-files-list { margin: 0.375rem 0 0; padding: 0; list-style: none; }
 .dc-file { display: flex; align-items: flex-start; gap: 0.375rem; padding: 0.3125rem 0 0.3125rem 0.25rem; border-top: 1px solid var(--border-color); }
 .dc-file:first-child { border-top: 0; }
-.dc-file-icon { flex: 0 0 auto; display: inline-flex; margin-top: 0.1875rem; color: var(--text-tertiary); }
 .dc-file-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .dc-file-name {
   align-self: flex-start;
@@ -1002,7 +679,6 @@
 }
 .dc-file-name:hover { text-decoration: underline; }
 .dc-file-meta { color: var(--text-secondary); font-size: var(--ui-hint); line-height: var(--ui-hint-lh); font-variant-numeric: tabular-nums; }
-.dc-file-btn { width: 1.75rem; height: 1.75rem; }
 .dc-file-del:hover { color: var(--danger-color); }
 .dc-file-actions { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 0.375rem; }
 /* «.md» (распознанный текст) к PDF: пунктир — файла нет, зелёная заливка — есть (различаются не только цветом). */
@@ -1074,262 +750,6 @@ span.dc-file-md { cursor: progress; }
 .dc-history-old { color: var(--text-secondary); }
 .dc-history-who { margin-top: 0.125rem; font-size: var(--ui-th); line-height: var(--ui-th-lh); color: var(--text-secondary); }
 
-.dc-retry {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ui-link);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-/* Поле с кнопкой: новое сообщение. Поле растёт по строкам (высоту ставит компонент). */
-.dc-inline-add { display: flex; align-items: flex-start; gap: 0.5rem; }
-.dc-inline-add textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: var(--ui-control-h);
-  max-height: 12rem;
-  padding: 0.4375rem 0.625rem;
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: var(--ui-text);
-  line-height: var(--ui-text-lh);
-  resize: none;
-  overflow-y: auto;
-  box-sizing: border-box;
-}
-.dc-inline-add textarea:focus { outline: none; border-color: var(--primary-color); }
-.dc-inline-add .btn-primary, .dc-inline-add .btn-secondary { flex: 0 0 auto; white-space: nowrap; }
-
-/* Обсуждение — панель справа на «Общей»: заголовок, переписка со своей прокруткой, поле ввода у нижнего края. Свои сообщения
-   прижаты вправо — переписку видно с одного взгляда. */
-.dc-talk { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.dc-talk-title {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  margin: 0;
-  padding: 0.5rem 0.875rem;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-tertiary);
-  font-size: var(--ui-th);
-  line-height: var(--ui-th-lh);
-  font-weight: var(--ui-semibold);
-  color: var(--text-primary);
-}
-.dc-talk-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.625rem; padding: 0.75rem 0.875rem; background: var(--bg-primary); }
-.dc-talk-msg {
-  align-self: flex-start;
-  max-width: 85%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  border-top-left-radius: 3px;
-  background: var(--bg-secondary);
-}
-.dc-talk-msg.is-mine {
-  align-self: flex-end;
-  border-color: color-mix(in srgb, var(--primary-color) 25%, transparent);
-  border-top-left-radius: 10px;
-  border-top-right-radius: 3px;
-  background: color-mix(in srgb, var(--primary-color) 8%, var(--bg-secondary));
-}
-/* Непрочитанное сообщение коллеги — синей подложкой и полосой слева, пометка «новое»; перед первым — черта. */
-.dc-talk-msg.is-unread {
-  border-color: #93c5fd;
-  box-shadow: inset 3px 0 0 #2563eb;
-  background: #eff6ff;
-}
-[data-theme='dark'] .dc-talk-msg.is-unread {
-  border-color: #3b82f6;
-  box-shadow: inset 3px 0 0 #93c5fd;
-  background: color-mix(in srgb, #2563eb 20%, var(--bg-secondary));
-}
-.dc-talk-new {
-  margin-right: auto;
-  padding: 0 0.375rem;
-  border-radius: 999px;
-  background: #2563eb;
-  color: #fff;
-  font-size: var(--ui-hint);
-  line-height: 1.125rem;
-  font-weight: var(--ui-semibold);
-}
-[data-theme='dark'] .dc-talk-new { background: #93c5fd; color: #0b1220; }
-.dc-talk-new-mark {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: #1d4ed8;
-  font-size: var(--ui-hint);
-  font-weight: var(--ui-semibold);
-}
-.dc-talk-new-mark::before, .dc-talk-new-mark::after { content: ''; flex: 1; border-top: 1px solid currentColor; opacity: 0.5; }
-[data-theme='dark'] .dc-talk-new-mark { color: #93c5fd; }
-.dc-talk-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.75rem; margin-bottom: 0.1875rem; font-size: var(--ui-th); line-height: var(--ui-th-lh); color: var(--text-primary); }
-.dc-talk-time { flex-shrink: 0; color: var(--text-secondary); font-size: var(--ui-hint); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dc-talk-body { margin: 0; font-size: var(--ui-text); line-height: 1.375rem; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Поле ввода — у нижнего края панели, даже когда переписка длинная. */
-.dc-talk-add {
-  flex-shrink: 0;
-  padding: 0.625rem 0.875rem 0.75rem;
-  border-top: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-}
-
-/* Файлы в обсуждении (20270216): в сообщении — строкой на файл (открыть, скачать); у поля ввода — выбранные к отправке, скрепка
-   слева от поля; файл, который несут над перепиской, — пунктирная рамка и подсказка поверх (события — у панели под ней). */
-.dc-talk { position: relative; }
-.dc-talk-title-files {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.1875rem;
-  margin-left: 0.5rem;
-  color: var(--text-secondary);
-  font-size: var(--ui-hint);
-  font-weight: var(--ui-regular);
-  font-variant-numeric: tabular-nums;
-}
-.dc-talk-files { display: flex; flex-direction: column; gap: 0.25rem; margin: 0.375rem 0 0; padding: 0; list-style: none; }
-.dc-talk-file {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  padding: 0.25rem 0.25rem 0.25rem 0.5rem;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-primary);
-}
-.dc-talk-file .dc-file-icon { margin-top: 0; }
-.dc-talk-file-name {
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ui-link, var(--primary-color));
-  font: inherit;
-  font-size: var(--ui-text);
-  line-height: var(--ui-text-lh);
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.dc-talk-file-name:hover { text-decoration: underline; }
-.dc-talk-file-size { flex-shrink: 0; color: var(--text-secondary); font-size: var(--ui-hint); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dc-talk-pending { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0 0 0.5rem; padding: 0; list-style: none; }
-.dc-talk-pending-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3125rem;
-  max-width: 100%;
-  padding: 0.125rem 0.125rem 0.125rem 0.5rem;
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-size: var(--ui-th);
-}
-.dc-talk-pending-name { min-width: 0; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dc-talk-pending-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--text-secondary);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
-}
-.dc-talk-pending-remove:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
-.dc-talk-attach {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--ui-control-h);
-  height: var(--ui-control-h);
-  border: 1px solid var(--border-color);
-  border-radius: var(--ui-radius);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.dc-talk-attach:hover:not(:disabled) { border-color: var(--primary-color); color: var(--primary-color); }
-.dc-talk-attach:disabled { opacity: 0.5; cursor: default; }
-.dc-talk-progress { margin: 0.375rem 0 0; color: var(--text-secondary); font-size: var(--ui-hint); }
-/* Скриншоты (13.11.2026): в сообщении — миниатюры постоянного размера (переписка не прыгает, пока картинки грузятся), нажатие —
-   во весь экран, «скачать» — в углу; у поля ввода — маленькая миниатюра выбранной картинки. */
-.dc-talk-shots { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-top: 0.375rem; }
-.dc-talk-shot { position: relative; width: 13rem; max-width: 100%; height: 8.5rem; }
-.dc-talk-shot-open {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: var(--bg-primary);
-  cursor: zoom-in;
-}
-.dc-talk-shot-open img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.dc-talk-shot-open:hover, .dc-talk-shot-open:focus-visible { border-color: var(--primary-color); }
-.dc-talk-shot-ph { padding: 0.5rem; color: var(--text-secondary); font-size: var(--ui-hint); text-align: center; }
-.dc-talk-shot-dl {
-  position: absolute;
-  top: 0.25rem;
-  right: 0.25rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
-  color: var(--text-secondary);
-  opacity: 0;
-  cursor: pointer;
-  transition: opacity 0.12s;
-}
-.dc-talk-shot:hover .dc-talk-shot-dl, .dc-talk-shot-dl:focus-visible { opacity: 1; }
-.dc-talk-shot-dl:hover { color: var(--primary-color); }
-@media (hover: none) { .dc-talk-shot-dl { opacity: 1; } }
-.dc-talk-pending-item.is-picture { padding-left: 0.1875rem; border-radius: 8px; }
-.dc-talk-pending-thumb { width: 2rem; height: 2rem; border-radius: 4px; object-fit: cover; background: var(--bg-tertiary); }
-/* Переписка — своя область раскладки и отрисовки: строка ввода и новые сообщения не пересчитывают остальное окно. */
-.dc-talk-list, .dc-talk-add { contain: layout paint; }
-.dc-talk-drop {
-  position: absolute;
-  inset: 0.375rem;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  border: 2px dashed var(--primary-color);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-secondary) 88%, transparent);
-  color: var(--primary-color);
-  font-size: var(--ui-text);
-  font-weight: var(--ui-semibold);
-  pointer-events: none;
-}
-
 .dc-detail-actions {
   display: flex;
   justify-content: flex-end;
@@ -1355,18 +775,6 @@ span.dc-file-md { cursor: progress; }
   background: color-mix(in srgb, var(--danger-color) 8%, transparent);
   color: var(--danger-color);
 }
-
-/* Список контрагентов в форме: название и под ним «№ · ИНН». Список рисуется в document.body — без корня страницы. */
-.dc-cp-option { display: flex; flex-direction: column; min-width: 0; }
-.dc-cp-option-name, .dc-cp-option-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dc-cp-option-meta {
-  font-size: var(--ui-hint, 0.75rem);
-  line-height: var(--ui-hint-lh, 1rem);
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
-}
-.fdrop-option.is-current .dc-cp-option-meta { color: inherit; opacity: 0.75; }
 
 /* Порядок карточек колонки (кнопка в шапке, сразу за названием): по дате — заметно, свой порядок — тихим значком.
    Название сжимается до многоточия, кнопка не уезжает; счётчик и остальные кнопки — у правого края. */
@@ -1397,13 +805,6 @@ span.dc-file-md { cursor: progress; }
   .doc-check-page.is-board .dc-column { min-height: 0; max-height: none; }
 }
 
-/* Полоса меню телефона (1250) лежит поверх окна (1000) и закрывала бы шапку с «×»; выпадающие списки (1300) — выше окна. */
-@media (max-width: 768px) {
-  .doc-check-page .modal-overlay { z-index: 1260; }
-  .doc-check-page .dc-form-modal { border-radius: 0; }
-  .doc-check-page .dc-form { padding: 1.5rem; }
-}
-
 @media (max-width: 640px) {
   .dc-toolbar { padding-left: 0.75rem; padding-right: 0.75rem; }
   /* Шапка — три низкие строки (06.11.2026, было около 290 px над доской): название; «Доска / Реестр» и «Фильтры»; поиск и
@@ -1419,7 +820,7 @@ span.dc-file-md { cursor: progress; }
   }
   .doc-check-page.ui-work.ui-work .dc-head h2 { flex: 1 1 100%; white-space: normal; }
   .doc-check-page .dc-head .dc-header-actions { display: contents; }
-  .doc-check-page .dc-head .dc-view-switch { order: 1; }
+  .doc-check-page .dc-head .dc-views { order: 1; }
   .doc-check-page .dc-head .dc-filters-btn { order: 2; margin-left: auto; }
   .dc-search-wrap { order: 3; flex: 1 1 10rem; min-width: 0; max-width: none; }
   .doc-check-page .dc-head .dc-new-btn { order: 4; height: var(--ui-control-h); }
@@ -1432,18 +833,9 @@ span.dc-file-md { cursor: progress; }
   .dc-mcard .dc-status-chip { flex: none; white-space: nowrap; }
   .dc-mcard .mcard-foot:empty { display: none; }
   .dc-mcard .dc-restore { min-height: 2.25rem; }
-  .dc-form-select { min-height: 2.5rem; font-size: 16px; }
-  .dc-drop-add { min-height: 2.25rem; }
   .dc-board { padding: 0.75rem; scroll-snap-type: x mandatory; }
   .dc-column { flex-basis: 85vw; max-height: none; scroll-snap-align: start; }
   .dc-table-wrap, .dc-empty, .dc-error, .dc-note, .dc-mode-banner { margin-left: 0.75rem; margin-right: 0.75rem; }
-  .dc-form-grid,
-  .dc-type-groups { grid-template-columns: 1fr; }
-  .dc-type-opt { min-height: 2.5rem; }
-  .dc-form-row input[type='text'],
-  .dc-form-row input[type='date'],
-  .dc-form-row input[type='datetime-local'],
-  .dc-form-row textarea { font-size: 16px; }
   /* Окно — на весь экран, разделы — столбцом. */
   .doc-check-page .dc-detail-modal { width: 100%; height: 100%; border-radius: 0; }
   .doc-check-page .modal-overlay:has(.dc-detail-modal) { padding: 0; }
@@ -1453,26 +845,9 @@ span.dc-file-md { cursor: progress; }
   .dc-detail-body.dc-general, .dc-detail-body.dc-general.has-talk { display: block; padding: 0; overflow-y: auto; }
   .dc-general-main { overflow: visible; padding: 0.75rem; gap: 0.75rem; }
   .dc-general-talk { border-left: 0; border-top: 1px solid var(--border-color); }
-  .dc-talk-list { overflow: visible; padding: 0.75rem; }
-  .dc-talk-add { padding: 0.625rem 0.75rem 0.75rem; }
   .dc-info { grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
   .dc-info-col { display: contents; }
   .dc-row-kv { grid-template-columns: 7rem minmax(0, 1fr); }
   .dc-detail-actions { padding: 0.625rem 0.75rem; }
-  /* Вкладок две, но ряд остаётся одной строкой с прокруткой, без переноса. */
-  .dc-detail-tabs { flex-wrap: nowrap; overflow-x: auto; padding: 0 0.75rem; scrollbar-width: none; }
-  .dc-detail-tabs::-webkit-scrollbar { display: none; }
-  .dc-detail-tab { flex: 0 0 auto; white-space: nowrap; }
-  .dc-file-btn { width: 2.5rem; height: 2.5rem; }
   .dc-assign .fdrop-trigger { min-height: 2.5rem; }
-  /* Палец и поля ввода: цель не меньше 40px, 16px — иначе Safari увеличивает страницу при фокусе. */
-  .dc-inline-add { flex-wrap: wrap; }
-  .dc-inline-add textarea { flex-basis: 100%; font-size: 16px; }
-  .dc-inline-add .btn-primary, .dc-inline-add .btn-secondary { flex: 1 1 100%; height: 40px; }
-  /* Скрепка — рядом с кнопкой «Отправить», под полем. */
-  .dc-talk-attach { width: 2.5rem; height: 40px; order: 2; }
-  .dc-talk-shot { width: 100%; height: 11rem; }
-  .dc-inline-add:has(.dc-talk-attach) .btn-primary { flex: 1 1 0; order: 3; }
-  .dc-talk-pending-remove { width: 2.25rem; height: 2.25rem; }
-  .dc-talk-file .dc-file-btn { width: 2.5rem; height: 2.5rem; }
 }

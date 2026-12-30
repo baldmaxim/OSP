@@ -60,6 +60,10 @@ export default defineConfig({
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
           'vendor-supabase': ['@supabase/supabase-js'],
           'vendor-xlsx': ['xlsx'],
+          // Стили досок заявок — отдельным CSS-куском: он подключается после стилей зависимостей страницы (workUi.css, общая
+          // основа окна и др.), и правила страницы той же силы остаются последними. Без этого Vite складывал их в общий кусок с
+          // перепиской, раньше workUi.css и основы окна.
+          'doc-check-page-styles': ['./src/pages/DocCheckRequestsPage.css'],
         }
       }
     }

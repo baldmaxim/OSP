@@ -1,0 +1,39 @@
+/* Переключатель: кнопки в общей рамке. */
+.sh-segmented {
+  display: inline-flex;
+  box-sizing: border-box;
+  height: var(--ui-control-h);
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: var(--ui-radius);
+}
+
+.sh-segmented__btn {
+  padding: 0 0.875rem;
+  border: none;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: var(--ui-text);
+  font-weight: var(--ui-medium);
+  cursor: pointer;
+}
+
+.sh-segmented__btn + .sh-segmented__btn { border-left: 1px solid var(--border-color); }
+
+@media (hover: hover) {
+  .sh-segmented__btn:hover { background: var(--hover-bg); color: var(--text-primary); }
+}
+
+.sh-segmented__btn.is-active {
+  background: color-mix(in srgb, var(--primary-color) 14%, var(--bg-secondary));
+  color: var(--text-primary);
+}
+
+.sh-segmented--sm .sh-segmented__btn { padding: 0 0.625rem; font-size: var(--ui-th); }
+
+.sh-segmented--stretch { display: flex; width: 100%; }
+.sh-segmented--stretch .sh-segmented__btn { flex: 1; min-width: 0; padding: 0 0.25rem; }
+
+/* Кольцо фокуса — внутрь: снаружи его срезала бы рамка с overflow: hidden. Селектор тяжелее общего правила фокуса
+   рабочего слоя, которое отодвигает кольцо наружу. */
+.sh-segmented.sh-segmented > button.sh-segmented__btn:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }

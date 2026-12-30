@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { db, signal } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
 import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 import FilterDropdown from '../FilterDropdown'
+import { Tabs, tabPanelProps } from '../../shared/ui/tabs'
 import { blockStrayDrop } from '../discussion/blockStrayDrop'
+import { confirmDropDraft, draftKey, isUnsent, readDraft } from '../discussion/draftStore'
 import useDiscussion from '../discussion/useDiscussion'
 import DocCheckDiscussion from './DocCheckDiscussion'
 import DocCheckFiles from './DocCheckFiles'
@@ -41,6 +43,7 @@ import {
   shownAssigneeIds,
   shownPsdcResponsible,
 } from '../../utils/docCheckHelpers'
+import '../requests/requestWindow.css'
 import { useRole } from '../../contexts/RoleContext'
 import { Link } from 'react-router-dom'
 import { CONTRACTS_REGISTRY_PATH } from '../../utils/contractsHub'
@@ -65,7 +68,8 @@ import { docIdText } from '../../utils/contractDocId'
 // доска и карточка не разойдутся.
 //
 // Закрывается только «×» и «Закрыть», как карточка задачи: щелчок мимо окна (или
-// выделение текста, отпущенное за его краем) уносил бы недописанное сообщение.
+// выделение текста, отпущенное за его краем) уносил бы недописанное сообщение. С неотправленным сообщением «×» и «Закрыть»
+// переспрашивают; прочий уход из окна черновик не стирает (discussion/draftStore.js).
 //
 // 12.11.2026 (решения пользователя; миграция 20270216, hasChatFields): окно больше, переписка шире; файлы в переписке
 // (DocCheckDiscussion); под исполнителями — «Согласование ПСДЦ»: ответственный — один из экономистов ОСП, необязателен,
@@ -93,6 +97,11 @@ const EVENT_LABEL = {
   registry_party_kept: 'Контрагент в реестре не сменился',
 }
 const FILE_EVENTS = new Set(['file_attached', 'file_removed', 'file_renamed', 'file_moved', 'file_replaced'])
+
+const TABS = [
+  { key: 'general', label: 'Общая' },
+  { key: 'history', label: 'История' },
+]
 
 // Строка истории о файле: что и где (описание пишет база), размер — если он есть.
 function fileHistoryText(h) {
@@ -150,10 +159,10 @@ export default function DocCheckDetailModal({
   // «ИИ-анализ» — юристу и администратору; сам доступ проверяет сервер.
   const canAi = isAdmin || isSuperAdmin || role === 'lawyer'
   const [tab, setTab] = useState('general')
+  const tabId = useId()
   // Файлы меняли — после закрытия окна перечитать, сколько их у заявки (скрепка на карточке доски).
   const filesChanged = useRef(false)
   const markFilesChanged = useCallback(() => { filesChanged.current = true }, [])
-  const close = () => onClose(filesChanged.current)
 
   // Автор своей заявки в «Новых» (право создания без права правки) меняет её файлы. Чья заявка — спрашиваем у базы: на доске
   // автора нет. Не узнали (нет колонки, сбой) — только просмотр, как раньше. Заявку взяли в работу при открытом окне — база
@@ -212,8 +221,16 @@ export default function DocCheckDetailModal({
   const loadComments = useCallback(() => takePrefetched(request.id, 'comments') || docCheckTalk.fetchComments(request.id), [request.id])
   const { comments, state: cardState, retry: retryCard, change: changeComments, unreadAfter } = useDiscussion({
     requestId: request.id, currentUserId, load: loadComments, enabled: hasCardFields, refreshKey, shown: tab === 'general',
-    readMark: talkReadMark, onCounts: onCardCounts, onSeen: onTalkSeen,
+    readMark: talkReadMark, onCounts: onCardCounts, onSeen: onTalkSeen, onFilesSent: markFilesChanged,
   })
+
+  // Спрашиваем, только когда поле сообщения есть: у удалённой и у не загрузившейся переписки черновик просто ждёт.
+  const close = () => {
+    const key = draftKey(currentUserId, request.id)
+    const hasField = hasCardFields && !request.deleted_at && cardState === 'ready'
+    if (hasField && isUnsent(readDraft(key)) && !confirmDropDraft(key)) return
+    onClose(filesChanged.current)
+  }
 
   // История — при каждом переходе на свою вкладку (и при возврате на вкладку браузера): её пишет база (20270216), и сделанное
   // в окне — файлы, исполнители, ответственный за ПСДЦ — видно сразу. Пока читается — прежний список. Постранично: потолок
@@ -262,11 +279,6 @@ export default function DocCheckDetailModal({
   const postedIds = useMemo(() => postedChatFileIds(comments), [comments])
   const [fileCount, setFileCount] = useState(null)
 
-  const tabs = [
-    { key: 'general', label: 'Общая' },
-    { key: 'history', label: 'История' },
-  ]
-
   return (
     <div className="modal-overlay">
       <div className="modal dc-detail-modal" role="dialog" aria-modal="true" aria-label={cardTitle(request)} {...blockStrayDrop}>
@@ -288,22 +300,9 @@ export default function DocCheckDetailModal({
           <button className="modal-close" onClick={close} aria-label="Закрыть">×</button>
         </div>
 
-        <div className={`dc-detail-tabs${canAi ? ' has-ai' : ''}`}>
-          <div className="dc-detail-tablist" role="tablist">
-            {tabs.map(t => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.key}
-                className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`}
-                onClick={() => setTab(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          {canAi && (
+        <Tabs
+          tabs={TABS} value={tab} onChange={setTab} label="Разделы заявки" idPrefix={tabId}
+          aside={canAi && (
             <DocCheckAiAnalysis
               requestId={request.id}
               title={[requestIdLabel(request), cardTitle(request)].filter(Boolean).join(' · ')}
@@ -311,9 +310,10 @@ export default function DocCheckDetailModal({
               refreshKey={refreshKey}
             />
           )}
-        </div>
+        />
 
-        <div className={`dc-detail-body${tab === 'general' ? ` dc-general${hasCardFields ? ' has-talk' : ''}` : ''}`}>
+        {/* Панель одна на обе вкладки: id и подпись — от выбранной. */}
+        <div {...tabPanelProps(tabId, tab)} className={`dc-detail-body${tab === 'general' ? ` dc-general${hasCardFields ? ' has-talk' : ''}` : ''}`}>
           {tab === 'general' && (
             <div className="dc-general-main">
               <div className="dc-info">

@@ -27,7 +27,7 @@
     border-radius: 0 !important;
   }
   /* max-width:100% !important перебивает именованные модалки (cp-detail 1080px,
-     dcr-tasks 1180px, calc(100vw-48px) и т.п.). Скоуп-модалки (.counterparties-page
+     calc(100vw-48px) и т.п.). Скоуп-модалки (.counterparties-page
      .modal, .object-detail-page .modal) имеют бОльшую специфичность — перечислены ниже. */
   .modal-overlay > .modal,
   .modal {
@@ -176,9 +176,6 @@
     width: calc(100vw - 1.5rem) !important;
     max-width: calc(100vw - 1.5rem) !important;
   }
-
-  /* Заявка на ДС: строка задачи (чекбокс + задача + ответ + кнопка) — в столбик. */
-  .dcr-task-row { grid-template-columns: 1fr !important; }
 
   /* ── Двухколоночные раскладки «список + содержимое» → в столбик ─────────
      На экране 360-400px колонка-список в 260-340px съедала почти всё место,

@@ -67,11 +67,13 @@ describe('Окно заявки 12.11: правила без браузера', 
     assert.equal(withSeen(null, 'a', 1), null)
   })
 
-  it('стили новых частей окна — у самой страницы; окно — до 104 × 64 rem', () => {
-    const css = fs.readFileSync(path.join(REPO, 'src', 'pages', 'DocCheckRequestsPage.css'), 'utf8')
-    for (const cls of ['.dc-talk-files', '.dc-talk-file-name', '.dc-talk-pending', '.dc-talk-attach', '.dc-talk-drop', '.dc-person-role']) {
-      assert.ok(css.includes(cls), cls)
+  it('стили новых частей окна — у переписки и страницы; окно — до 104 × 64 rem', () => {
+    const talk = fs.readFileSync(path.join(REPO, 'src', 'components', 'discussion', 'discussion.css'), 'utf8')
+    for (const cls of ['.dc-talk-files', '.dc-talk-file-name', '.dc-talk-pending', '.dc-talk-attach', '.dc-talk-drop']) {
+      assert.ok(talk.includes(cls), cls)
     }
+    const css = fs.readFileSync(path.join(REPO, 'src', 'pages', 'DocCheckRequestsPage.css'), 'utf8')
+    assert.ok(css.includes('.dc-person-role'))
     assert.match(css, /width: min\(104rem, calc\(100vw - 2rem\)\)/)
     assert.match(css, /height: min\(64rem, calc\(100vh - 2rem\)\)/)
   })

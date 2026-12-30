@@ -746,8 +746,10 @@ function DcRequestsPage() {
   const [savedSet, setSavedSet] = useState(() => readStored(KEYS.set, 'stage'))
   const [hideDone, setHideDone] = useState(() => readStored(KEYS.hide, false) === true)
   const [detailId, setDetailId] = useState(null)
+  // Ушли файлы сообщения обсуждения: они и в документах заявки, и в «Истории».
+  const rereadTalkFiles = () => { fetchAllDocs(); setHistoryRev(n => n + 1) }
   // Обсуждение заявок — на доске и в её окне; в реестре окна заявки нет.
-  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId })
+  const talk = useDcRequestTalk({ myId: user?.id || null, enabled: isBoard, openId: detailId, onFilesSent: rereadTalkFiles })
   const chooseView = (next) => { setView(next); setBoardDeleted(false); setDetailId(null); writeStored(KEYS.view, next) }
   const chooseSet = (key) => { setSavedSet(key); writeStored(KEYS.set, key) }
   const toggleHideDone = () => { setHideDone(!hideDone); writeStored(KEYS.hide, !hideDone) }
@@ -869,6 +871,8 @@ function DcRequestsPage() {
   // затёр бы только что приложенный файл.
   const docsEpochRef = useRef(0)
   const docsReadAtRef = useRef(0)
+  // Чтения файлов пронумерованы: опоздавший за более поздним ответ не применяется.
+  const docsReadsRef = useRef({ started: 0, applied: 0 })
   const [expandedDocs, setExpandedDocs] = useState(() => new Set(savedView.expanded))
   // Модалка загрузки документа: { requestId, file, description } | null
   const [docUpload, setDocUpload] = useState(null)
@@ -1172,6 +1176,7 @@ function DcRequestsPage() {
       for (let attempt = 0; attempt < 3; attempt++) {
         const epoch = docsEpochRef.current
         const startedAt = Date.now()
+        const mine = ++docsReadsRef.current.started
         // Хронологический порядок: первый загруженный — наверху, новые — снизу.
         const rows = await fetchAllRowsParallel((from, to, withCount) => db
           .from('s3_documents')
@@ -1181,6 +1186,8 @@ function DcRequestsPage() {
           .order('id', { ascending: true })
           .range(from, to))
         if (docsEpochRef.current !== epoch) continue
+        if (mine < docsReadsRef.current.applied) return
+        docsReadsRef.current.applied = mine
         docsReadAtRef.current = startedAt
         const { docs, chatCounts } = splitChatFiles(rows)
         setDocsByReq(groupDocsByRequest(docs))
@@ -3365,7 +3372,7 @@ function DcRequestsPage() {
         history={<DcHistory requestId={req.id} revision={historyRev} />}
         talk={talk.ready ? {
           currentUserId: user?.id, readMark: talk.markOf(req.id), refreshKey: talk.refreshKey, onCounts: talk.onCounts, onSeen: talk.onSeen,
-          onOpenFile: setPreviewDoc, onFilesSent: () => { fetchAllDocs(); setHistoryRev(n => n + 1) },
+          onOpenFile: setPreviewDoc,
         } : null}
         left={({ chatFiles, talkReady }) => (
           <>
@@ -4228,7 +4235,8 @@ function DcRequestsPage() {
         const reportDocs = (docsByReq.get(req.id) || []).filter(d => d.doc_category === 'check_report')
         const readOnly = !canEditDc || !!req.deleted_at
         return (
-          <div className="modal-overlay" onClick={() => !verdictSaving && setVerdictModal(null)}>
+          // Щелчок мимо не закрывает ни это окно, ни окна ссылки и загрузки файла: введённое пропало бы.
+          <div className="modal-overlay">
             <div className="modal dcr-verdict-modal" onClick={(e) => e.stopPropagation()}>
               <div className="modal-header">
                 <div>
@@ -4397,7 +4405,7 @@ function DcRequestsPage() {
 
       {/* task 324: модалка редактирования ссылки на общую таблицу с отделами */}
       {showLinkModal && (
-        <div className="modal-overlay" onClick={() => setShowLinkModal(false)}>
+        <div className="modal-overlay">
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-header">
               <h3>{externalLink ? 'Изменить ссылку на общую таблицу' : 'Указать ссылку на общую таблицу'}</h3>
@@ -4432,10 +4440,7 @@ function DcRequestsPage() {
 
       {/* Модалка загрузки документа */}
       {docUpload && (
-        <div
-          className="modal-overlay"
-          onClick={() => !docUploadBusy && setDocUpload(null)}
-        >
+        <div className="modal-overlay">
           <div className="modal dcr-doc-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>{docUpload.category === 'final'

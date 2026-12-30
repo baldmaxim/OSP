@@ -39,6 +39,9 @@
 // права — карта разделов по правилам ключа (только разделы его профиля, справочное чтение — короткий список, всегда enforce). Ключ и вход
 // пользователя одновременно — отказ. Вызов пишется в журнал ключа.
 //
+// Номера договоров (src/lib/contractNumbers.js): перед записью договора или заявки на заключение с номером шлюз спрашивает, не занят ли он,
+// и держит номер за этим запросом, пока PostgREST не ответит. Проверка стоит после прав; прав она не даёт.
+//
 // Отказы шлюза имеют тот же вид и коды, что отказы PostgREST: портал уже умеет их показывать.
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
@@ -54,6 +57,7 @@ import { bodyColumnsProblem, decideSections, loadSectionMap } from '../lib/dbSec
 import { guardBody, guardQuery, loadProtectedColumns } from '../lib/dbProtectedColumns.js'
 import { columnNames, listValue, logicFields, logicPath, selectSyntax, treePath } from '../lib/postgrestSyntax.js'
 import { hasKeyHeader, TEXT as SERVICE_TEXT } from '../lib/serviceApi.js'
+import { writesContractNumber } from '../lib/contractNumbers.js'
 
 export const GATEWAY_METHODS = ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE']
 export const GATEWAY_URL = '/api/db/*'
@@ -593,18 +597,42 @@ export function registerDbGateway(app, ctx) {
       if (stop) return send(reply, stop.status, stop.body)
     }
 
+    // Номер договора: занятый не записывается. Дальше до ответа PostgREST номер держится за этим запросом (numberHold).
+    let numberHold = null
+    if (ctx.contractNumbers && kind === 'table' && !who.contractor && writesContractNumber(name, method)) {
+      let rights = who.apiProfile?.rights || null
+      if (who.user) {
+        try {
+          rights = await ctx.sectionRights.get(who.user.id)
+        } catch (err) {
+          request.log.error({ code: err?.code || err?.name }, 'db gateway rights')
+          return send(reply, 503, pgError('OSP_RIGHTS_UNAVAILABLE', 'Проверка прав недоступна — повторите позже'))
+        }
+      }
+      const checked = await ctx.contractNumbers.guard({
+        who: who.user ? { userId: who.user.id, email: who.user.email || '' } : null, rights,
+        name, method, params: new URLSearchParams(rawQuery), body: request.body, log: request.log,
+        contentType: request.headers['content-type'] || '', prefer: String(request.headers.prefer || ''),
+      })
+      if (checked?.refusal) return send(reply, checked.refusal.status, checked.refusal.body)
+      numberHold = checked?.release || null
+    }
+
     // 3. Запрос в PostgREST — со своим токеном.
-    const headers = { authorization: `Bearer ${await mint(who)}` }
-    for (const h of REQUEST_HEADERS) if (request.headers[h]) headers[h] = request.headers[h]
     const hasBody = method !== 'GET' && method !== 'HEAD' && request.body && request.body.length > 0
     let res
     try {
+      const headers = { authorization: `Bearer ${await mint(who)}` }
+      for (const h of REQUEST_HEADERS) if (request.headers[h]) headers[h] = request.headers[h]
       res = await fetchImpl(`${upstream}/${kind === 'rpc' ? 'rpc/' : ''}${name}${rawQuery ? `?${rawQuery}` : ''}`, {
         method, headers, body: hasBody ? request.body : undefined, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       })
     } catch (err) {
       request.log.error({ route: GATEWAY_URL, msg: String(err?.cause?.code || err?.name || err).slice(0, 80) }, 'db gateway upstream')
       return send(reply, 503, pgError('PGRST000', 'Сервис данных временно недоступен, повторите запрос'))
+    } finally {
+      // Ответ пришёл — запись закончена (или её не было), номер свободен для следующего запроса.
+      numberHold?.()
     }
     reply.code(res.status)
     for (const h of RESPONSE_HEADERS) {

@@ -11,10 +11,10 @@ import {
 } from '../../services/docCheckRequests'
 import { counterpartyNumbers } from '../../utils/counterpartyFilters'
 import { counterpartyPickerOptions, isPickableCounterparty } from '../../utils/counterpartyPicker'
+import { renumberedText } from '../../utils/contractNumberSave'
 import { CONCLUDE_DP } from '../../utils/docCheckHelpers'
 import { DP_CREATED_EVENT } from '../../utils/dpRequests'
 import '../../styles/workUi.css'
-import '../../pages/DocCheckRequestsPage.css'
 import './DpRequestCreateButton.css'
 
 // «+ Заявка на заключение ДП» в «Реестре по договорам» (10.11.2026 — плюсиком у вкладок, с 11.11.2026 — среди действий шапки).
@@ -29,7 +29,7 @@ import './DpRequestCreateButton.css'
 const NOTE_MS = 15000
 
 export default function DpRequestCreateButton() {
-  const { userProfile, user, canEdit, canView, scopedObjectIds } = useRole()
+  const { userProfile, user, canEdit, canView, scopedObjectIds, isAdmin, isSuperAdmin } = useRole()
   const canCreate = canEdit('doc_check_requests_create')
   const scopeKey = (scopedObjectIds || []).join(',')
 
@@ -38,7 +38,7 @@ export default function DpRequestCreateButton() {
   const [objectsFailed, setObjectsFailed] = useState(false)
   const [counterparties, setCounterparties] = useState([])
   const [loadError, setLoadError] = useState('')
-  const [created, setCreated] = useState(null) // { id }
+  const [created, setCreated] = useState(null) // { id, number }
   const [hasTender, setHasTender] = useState(false)
   const [tenders, setTenders] = useState(null)
   const [tendersFailed, setTendersFailed] = useState(false)
@@ -87,23 +87,27 @@ export default function DpRequestCreateButton() {
 
   if (!canCreate) return null
 
-  const onSave = async (payload, files = []) => {
+  const onSave = async (payload, files = [], { autoNumber = false } = {}) => {
     try {
       const sortOrder = await topSortOrder('new').catch(() => 1)
-      const { id, failed } = await createDocCheckRequest({
+      const { id, number, renumbered, failed } = await createDocCheckRequest({
         payload: { ...payload, doc_type: CONCLUDE_DP },
         status: 'new',
         sortOrder,
         author: userProfile?.full_name || user?.email || 'Пользователь',
         files,
+        autoNumber,
       })
       setOpen(false)
-      setCreated({ id })
+      setCreated({ id, number })
       window.dispatchEvent(new CustomEvent(DP_CREATED_EVENT, { detail: { id } }))
-      if (failed.length) alert(failedFilesText(failed))
+      const notes = [renumberedText(renumbered, 'договору по этой заявке'), failedFilesText(failed)].filter(Boolean)
+      if (notes.length) alert(notes.join('\n\n'))
     } catch (err) {
       alert('Заявка не подана: ' + (err?.message || err))
+      return false
     }
+    return true
   }
 
   return (
@@ -118,7 +122,8 @@ export default function DpRequestCreateButton() {
         Заявка на заключение ДП
       </button>
       {(open || created) && createPortal(
-        // Окно — форма доски: её стили — под корнем страницы доски (doc-check-page). Обёртка без своего бокса: оверлей — fixed.
+        // Окно — форма доски: стили она приносит сама (DocCheckFormModal.css, requestWindow.css), правила окна — под корнем
+        // doc-check-page. Обёртка без своего бокса: оверлей — fixed.
         <div className="ui-work doc-check-page dpr-portal" style={{ display: 'contents' }}>
           {open && (
             <DocCheckFormModal
@@ -131,6 +136,7 @@ export default function DpRequestCreateButton() {
               hasBoardFields
               hasCardFields={false}
               canEditCreated={false}
+              canEditNumber={isAdmin || isSuperAdmin}
               creatorOnly
               ownObjects={scopeKey ? objects : undefined}
               ownObjectsFailed={objectsFailed}
@@ -146,7 +152,7 @@ export default function DpRequestCreateButton() {
           {created && (
             <div className="cr-dp-created" role="status">
               <span>
-                Заявка на заключение ДП подана: «Заявки на проверку ДП/ДС», колонка «Новые заявки».
+                Заявка на заключение ДП подана{created.number ? `, номер договора ${created.number}` : ''}: «Заявки на проверку ДП/ДС», колонка «Новые заявки».
               </span>
               {canView('doc_check_requests') && (
                 <Link to={`/doc-check-requests?request=${encodeURIComponent(created.id)}`} onClick={() => setCreated(null)}>

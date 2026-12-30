@@ -10,12 +10,13 @@ const NO_TALK = Object.freeze({ messages: 0, unread: 0 })
 //   enabled — доска на экране (в реестре обсуждения нет, лишнего не читаем); openId — заявка открытого окна.
 //   ready — в базе есть обсуждение (миграция 20270424): числа хоть раз прочитались. Пока нет — карточка и окно как без него; не удалось
 //   (сбой, а не отсутствие таблицы) — ещё раз при открытии окна и при возврате на вкладку.
+//   onFilesSent() — ушли файлы сообщения (и при открытом окне, и при закрытом);
 //   talkOf(req) — { messages, unread }; markOf(id) — граница «прочитано», null — отметки ещё не прочитаны; refreshKey растёт, когда
 //   открытому окну пора перечитать сообщения.
-export default function useDcRequestTalk({ myId, enabled, openId }) {
+export default function useDcRequestTalk({ myId, enabled, openId, onFilesSent }) {
   const [ready, setReady] = useState(false)
   const { cardCounts, readCounts, onCounts, reads, loadReads, onSeen } = useDiscussionBoard({
-    service: dcRequestTalk, myId, source: ready ? 'db' : null,
+    service: dcRequestTalk, myId, source: ready ? 'db' : null, onFilesSent,
   })
   const [refreshKey, setRefreshKey] = useState(0)
   const lastRead = useRef(0)

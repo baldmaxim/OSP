@@ -2,9 +2,10 @@
 // следующий номер выбранного объекта, меняет его при смене объекта, пока человек не набрал свой; «Подставить» возвращает его;
 // ручной номер не по порядку — подтверждение; подставленный номер, который успел взять коллега, — следующий по свежему
 // счётчику; занятый ручной номер — понятный отказ. «Документы» → «Нумерация договоров»: коды, последний и следующий номер,
-// код меняет только администратор. Стенд: contracts=24&contractNumbering=1 (у obj-1 код СЕВ, выдано 004; у obj-2 кода нет),
-// contractNumbering=legacy — миграции нет. С миграции 20270431 (contractNumbering=auto) номер присваивает база: форма показывает
-// предварительный, свой вписывает только администратор, у внесённого договора — «Присвоить». Правила — tests/contracts/contract-numbering.test.mjs, база — contract-numbering-db.test.mjs.
+// код меняет только администратор. Стенд: contracts=24&contractNumbering=1 (у obj-1 код СЕВ, выдано 004; у obj-2 кода нет) — прежний
+// портал, номер считает страница; contractNumbering=server — своя база, номер называет и повтор не принимает сервер
+// (tests/tender/ui/fake-contract-numbers.js; настоящий — tests/osp-api/contract-numbers.test.mjs); legacy — миграции нет. Правила —
+// tests/contracts/contract-numbering.test.mjs, база — contract-numbering-db.test.mjs.
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
@@ -17,7 +18,7 @@ const YY = String(Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Mo
 const NO = (seq, code = 'СЕВ') => `${code}-ДП-${YY}-${String(seq).padStart(3, '0')}`
 const NUMBER = '#contract-form-number'
 
-describe('Договоры: номер по схеме объекта', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 600000 }, () => {
+describe('Договоры: номер по схеме объекта', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 300000 }, () => {
   let stand
   let browser
 
@@ -33,6 +34,7 @@ describe('Договоры: номер по схеме объекта', { skip: 
   const open = async (query) => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1600, height: 1000 } })
     const page = await context.newPage()
+    page.setDefaultTimeout(15000)
     const errors = []
     const dialogs = []
     page.on('pageerror', (e) => errors.push(e.message))
@@ -200,177 +202,6 @@ describe('Договоры: номер по схеме объекта', { skip: 
     } finally { await close() }
   })
 
-  // ── Номер присваивает база (миграция 20270431, решения владельца 29.12.2026) ──
-  const AUTO = `${BASE}&contractNumbering=auto`
-  const inserted = (page) => page.evaluate(() => { const c = window.__fakeDb.contracts.at(-1); return { number: c.contract_number, source: c.number_source } })
-  const saved = (page) => page.locator(NUMBER).waitFor({ state: 'detached' })
-  // Договор стенда по номеру строки: предмет «Работы N».
-  const openEdit = async (page, id) => {
-    // По точному тексту ячейки: hasText склеивает соседние ячейки, и «Работы 5» сливается с суммой «1 000 004,00».
-    await page.locator('tr.contract-row').filter({ has: page.getByText(`Работы ${id}`, { exact: true }) }).locator('button[aria-label="Редактировать"]').click()
-    await page.locator(NUMBER).waitFor()
-  }
-
-  it('база присваивает, юрист: поле закрыто, номер предварительный; коллега успел раньше — следующий, человеку сказано; в «Истории» — присвоенный', async () => {
-    const { page, errors, dialogs, close } = await open(`${AUTO}&asRole=lawyer`)
-    try {
-      await openForm(page)
-      assert.match(await hint(page), /Выберите объект — номер присвоится по схеме/)
-      await pickObject(page, 'Северный квартал')
-      await page.waitForFunction((n) => document.querySelector('#contract-form-number').value === n, NO(5))
-      assert.equal(await page.locator(NUMBER).evaluate((el) => el.readOnly), true)
-      assert.match(await hint(page), new RegExp(`Предварительный номер: присвоится при сохранении по счётчику 20${YY} года \\(код СЕВ\\)\\.$`))
-      assert.equal(await page.locator('.cnum-apply').count(), 0)
-      await pickCounterparty(page)
-      await page.evaluate(() => { window.__fakeDb.contract_number_counters.find((c) => c.last_number === 4).last_number = 5 })
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await inserted(page), { number: NO(6), source: 'scheme' })
-      assert.match(dialogs.at(-1).text, new RegExp(`Номер ${NO(5)} успел получить другой договор — этому договору присвоен ${NO(6)}`))
-      assert.equal(await page.evaluate(() => window.__fakeDb.contract_audit_log.at(-1).description), `Создан договор № ${NO(6)}`)
-
-      // У объекта нет кода — договор сохраняется без номера.
-      await openForm(page)
-      await pickObject(page, 'Нурлы')
-      assert.match(await hint(page), /У объекта нет кода — договор сохранится без номера\. Код задаёт администратор/)
-      await pickCounterparty(page)
-      const shown = dialogs.length
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await inserted(page), { number: null, source: 'scheme' })
-      assert.equal(dialogs.length, shown, 'лишних окон нет')
-      assert.deepEqual(errors, [])
-    } finally { await close() }
-  })
-
-  it('база присваивает, администратор: может вписать свой; повтор — отказ с ID договора; «По схеме» возвращает автоматический', async () => {
-    const { page, errors, dialogs, close } = await open(AUTO)
-    try {
-      await openForm(page)
-      await pickObject(page, 'Северный квартал')
-      await page.waitForFunction((n) => document.querySelector('#contract-form-number').value === n, NO(5))
-      await pickCounterparty(page)
-      await page.locator(NUMBER).fill('№ 1/26')
-      assert.match(await hint(page), /Свой номер — не по схеме объекта/)
-      await submit(page)
-      await until(() => dialogs.length === 1)
-      assert.match(dialogs[0].text, new RegExp(`Номер «№ 1/26» уже есть у договора ID 1\\. Номера договоров не повторяются\\. Следующий номер по схеме: ${NO(5)}`))
-      assert.equal(await page.locator(NUMBER).count(), 1, 'форма открыта')
-
-      await page.locator(NUMBER).fill('СВОЙ-77')
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await inserted(page), { number: 'СВОЙ-77', source: 'manual' })
-
-      await openForm(page)
-      await pickObject(page, 'Северный квартал')
-      await pickCounterparty(page)
-      await page.locator(NUMBER).fill('передумал')
-      await page.locator('.cnum-apply', { hasText: `По схеме ${NO(5)}` }).click()
-      assert.equal(await page.locator(NUMBER).inputValue(), NO(5))
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await inserted(page), { number: NO(5), source: 'scheme' })
-
-      // Номер стёрли — присвоит база; в «Истории» он тоже есть.
-      await openForm(page)
-      await pickObject(page, 'Северный квартал')
-      await pickCounterparty(page)
-      await page.locator(NUMBER).fill('')
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await inserted(page), { number: NO(6), source: 'scheme' })
-      await page.waitForFunction((n) => (window.__fakeDb.contract_audit_log || []).some((e) => e.event_type === 'created' && e.description.includes(n)), NO(6))
-      assert.equal(dialogs.length, 1)
-      assert.deepEqual(errors, [])
-    } finally { await close() }
-  })
-
-  it('внесённый договор, юрист: без номера — «Присвоить»; номер, присвоенный базой, закрыт; сменили объект — «Присвоить по новому объекту»', async () => {
-    const { page, errors, dialogs, close } = await open(`${AUTO}&asRole=lawyer`)
-    const row = (id) => page.evaluate((x) => { const c = window.__fakeDb.contracts.find((k) => k.id === x); return { number: c.contract_number, source: c.number_source } }, id)
-    try {
-      // Внесён раньше, без номера: поле открыто, номер выдаёт база по кнопке — после выбора вида (contract-kinds.test.mjs).
-      await openEdit(page, 5)
-      assert.equal(await page.locator(NUMBER).evaluate((el) => el.readOnly), false)
-      await page.locator('#contract-form-kind').selectOption('podryad')
-      await page.locator('.cnum-apply', { hasText: `Присвоить ${NO(5)}` }).click()
-      assert.equal(await page.locator(NUMBER).inputValue(), NO(5))
-      assert.match(await hint(page), /Номер присвоится при сохранении/)
-      await page.locator('.cnum-apply', { hasText: 'Не присваивать' }).click()
-      assert.equal(await page.locator(NUMBER).inputValue(), '')
-      await page.locator('.cnum-apply').click()
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await row('ctr-5'), { number: NO(5), source: 'scheme' })
-      assert.match(await page.evaluate(() => window.__fakeDb.contract_audit_log.at(-1).description), new RegExp(`Номер: — → ${NO(5)} \\(присвоен по схеме объекта\\)`))
-
-      // Номер присвоила база: юристу закрыт, остальное правится.
-      await openEdit(page, 7)
-      assert.equal(await page.locator(NUMBER).evaluate((el) => el.readOnly), true)
-      assert.match(await hint(page), /Номер присвоен по схеме объекта — меняет администратор/)
-      assert.equal(await page.locator('.cnum-apply').count(), 0)
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await row('ctr-7'), { number: NO(4), source: 'scheme' })
-
-      // Объект сменили: номер сам не меняется, рядом — кнопка.
-      await openEdit(page, 4)
-      assert.equal(await page.locator('.cnum-apply').count(), 0, 'у объекта нет кода')
-      await pickObject(page, 'Северный квартал')
-      assert.equal(await page.locator(NUMBER).inputValue(), NO(2, 'ЮГ'))
-      await page.locator('.cnum-apply', { hasText: `Присвоить по новому объекту: ${NO(6)}` }).click()
-      await submit(page)
-      await saved(page)
-      assert.deepEqual(await row('ctr-4'), { number: NO(6), source: 'scheme' })
-      assert.deepEqual(dialogs, [])
-      assert.deepEqual(errors, [])
-    } finally { await close() }
-  })
-
-  it('внесённый договор: номер присвоен базой, администратор может вписать свой; прежний номер правит юрист', async () => {
-    const admin = await open(AUTO)
-    try {
-      await openEdit(admin.page, 7)
-      assert.equal(await admin.page.locator(NUMBER).evaluate((el) => el.readOnly), false)
-      await admin.page.locator(NUMBER).fill('СВОЙ-7')
-      await submit(admin.page)
-      await saved(admin.page)
-      assert.deepEqual(await admin.page.evaluate(() => { const c = window.__fakeDb.contracts.find((k) => k.id === 'ctr-7'); return [c.contract_number, c.number_source] }), ['СВОЙ-7', 'manual'])
-      assert.deepEqual(admin.errors, [])
-    } finally { await admin.close() }
-    const lawyer = await open(`${AUTO}&asRole=lawyer`)
-    try {
-      await openEdit(lawyer.page, 1)
-      await lawyer.page.locator(NUMBER).fill('1/26-испр')
-      await submit(lawyer.page)
-      await saved(lawyer.page)
-      assert.deepEqual(await lawyer.page.evaluate(() => { const c = window.__fakeDb.contracts.find((k) => k.id === 'ctr-1'); return [c.contract_number, c.number_source] }), ['1/26-испр', null])
-      assert.deepEqual(lawyer.errors, [])
-    } finally { await lawyer.close() }
-  })
-
-  it('окно «Нумерация договоров» говорит по новым правилам; телефон 390 px: поле и кнопка помещаются', async () => {
-    const { page, errors, close } = await open(`${AUTO}&asRole=lawyer`)
-    try {
-      await page.locator('.cr-header-actions button', { hasText: 'Документы' }).click()
-      await page.locator('.tdm-card', { hasText: 'Нумерация договоров' }).click()
-      const rules = await page.locator('.cnum-modal .cnum-rules').innerText()
-      assert.match(rules, /договору из заявки на заключение — при подаче/)
-      assert.match(rules, /Свой номер вписывает\s+администратор/)
-      assert.doesNotMatch(rules, /можно заменить своим/)
-      await page.locator('.cnum-modal .modal-close').click()
-
-      await openEdit(page, 4)
-      await pickObject(page, 'Северный квартал')
-      await page.setViewportSize({ width: 390, height: 844 })
-      const box = await page.locator('.cnum-field').evaluate((el) => ({ over: el.scrollWidth - el.clientWidth,
-        inside: [...el.children].every((c) => c.getBoundingClientRect().right <= window.innerWidth) }))
-      assert.ok(box.over <= 1 && box.inside, JSON.stringify(box))
-      assert.deepEqual(errors, [])
-    } finally { await close() }
-  })
-
   it('«Документы» → «Нумерация договоров»: коды и номера; администратор задаёт код, повтор — отказ', async () => {
     const { page, errors, close } = await open(NUMBERING)
     try {
@@ -449,6 +280,152 @@ describe('Договоры: номер по схеме объекта', { skip: 
       await page.locator('.tdm-card', { hasText: 'Нумерация договоров' }).click()
       assert.match(await page.locator('.cnum-modal .cnum-note').innerText(), /ещё не включена: в базе нет кодов объектов и счётчика \(миграция 20270110\)/)
       assert.equal(await page.locator('.cnum-modal .cnum-table').count(), 0)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  // ── Номер называет сервер (своя база, решения владельца 30.12.2026) ──
+  const SERVER = `${BASE}&contractNumbering=server`
+  const closed = (page) => page.locator(NUMBER).waitFor({ state: 'detached' })
+  const value = (page, v) => page.waitForFunction((n) => document.querySelector('#contract-form-number').value === n, v)
+  const contract = (page, id) => page.evaluate((x) => window.__fakeDb.contracts.find((c) => c.id === x).contract_number, id)
+  // Договор стенда по номеру строки: предмет «Работы N» — по точному тексту ячейки (hasText склеивает соседние).
+  const openEdit = async (page, id) => {
+    await page.locator('tr.contract-row').filter({ has: page.getByText(`Работы ${id}`, { exact: true }) }).locator('button[aria-label="Редактировать"]').click()
+    await page.locator(NUMBER).waitFor()
+  }
+  const colleague = (page, number, id = 777) => page.evaluate(([n, x]) => {
+    const fdb = window.__fakeDb
+    fdb.contracts.push({ ...fdb.contracts[0], id: `ctr-colleague-${x}`, display_id: x, contract_number: n, record_type: 'dp' })
+    window.__fakeAfter.contracts('insert', fdb.contracts.at(-1), null)
+    window.__fakeTouch('contracts')
+  }, [number, id])
+
+  it('сервер: номер по объекту, у объекта без кода — пусто; «Сохранить» дожидается номера; коллега успел раньше — следующий', async () => {
+    const { page, errors, dialogs, close } = await open(`${SERVER}&asRole=lawyer`)
+    try {
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await value(page, NO(5))
+      assert.match(await hint(page), new RegExp(`Следующий номер объекта по счётчику 20${YY} года \\(код СЕВ\\)\\. Можно заменить своим`))
+      await pickObject(page, 'Нурлы')
+      await value(page, '')
+      await page.locator('.cnum-hint[data-state="no-code"]').waitFor()
+
+      // Ответ ещё в пути, а договор уже сохраняют.
+      await pickCounterparty(page)
+      await page.locator(NUMBER).focus() // список контрагентов закрывается и не мешает выбрать объект
+      await page.evaluate(() => { window.__contractNumbers.next.push({ wait: new Promise((r) => { window.__letNumber = r }) }) })
+      await pickObject(page, 'Северный квартал')
+      await page.locator('.cnum-hint[data-state="loading"]').waitFor()
+      const rows = await page.evaluate(() => window.__fakeDb.contracts.length)
+      await submit(page)
+      // Пока номер в пути, окно не закрыть, а вторая отправка (Enter в поле) второго договора не создаёт.
+      await page.locator('.modal-footer button[type=submit]', { hasText: 'Сохранение…' }).waitFor()
+      const inert = await page.evaluate(() => {
+        document.querySelector('.modal form').requestSubmit()
+        return [...document.querySelectorAll('.modal .modal-close, .modal .modal-footer button')].map((b) => b.disabled)
+      })
+      assert.deepEqual(inert, [true, true, true])
+      await page.evaluate(() => window.__letNumber())
+      await savedWith(page, NO(5))
+      await closed(page)
+      assert.equal(await page.evaluate(() => window.__fakeDb.contracts.length), rows + 1)
+      assert.deepEqual(dialogs, [])
+
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await value(page, NO(6))
+      await pickCounterparty(page)
+      await colleague(page, NO(6))
+      await submit(page)
+      await savedWith(page, NO(7))
+      assert.match(dialogs.at(-1).text, new RegExp(`Номер ${NO(6)} успел получить другой договор — этому договору присвоен ${NO(7)}`))
+      await page.waitForFunction((n) => (window.__fakeDb.contract_audit_log || []).some((e) => e.description === `Создан договор № ${n}`), NO(7))
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сервер: свой номер вписывает любой, кто правит реестр; занятый, в том числе не по схеме, — отказ с ID договора и следующим номером', async () => {
+    const { page, errors, dialogs, close } = await open(`${SERVER}&asRole=lawyer`)
+    try {
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await value(page, NO(5))
+      await pickCounterparty(page)
+      await page.locator(NUMBER).fill('№ 1/26')
+      await submit(page)
+      await until(() => dialogs.length === 1)
+      assert.match(dialogs[0].text, new RegExp(`Номер «№ 1/26» уже есть у договора ID 1\\. Номера договоров не повторяются\\. Укажите другой номер или подставьте следующий: ${NO(5)}`))
+      assert.equal(await page.locator(NUMBER).count(), 1, 'форма открыта')
+      await page.locator(NUMBER).fill('СВОЙ-77')
+      await submit(page)
+      await savedWith(page, 'СВОЙ-77')
+      await closed(page)
+      assert.equal(dialogs.length, 1)
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('сервер не ответил: «Повторить»; сохранить без номера — только с согласия', async () => {
+    const { page, dialogs, close } = await open(SERVER)
+    const fail = (n) => page.evaluate((k) => { for (let i = 0; i < k; i += 1) window.__contractNumbers.next.push({ status: 503, body: { error: 'База недоступна' } }) }, n)
+    try {
+      await openForm(page)
+      await fail(1)
+      await pickObject(page, 'Северный квартал')
+      await page.locator('.cnum-hint[data-state="failed"]').waitFor()
+      assert.match(await hint(page), /Следующий номер не получен: База недоступна\./)
+      await page.locator('.cnum-hint button', { hasText: 'Повторить' }).click()
+      await value(page, NO(5))
+
+      await pickObject(page, 'Нурлы')
+      await value(page, '')
+      await pickCounterparty(page)
+      await page.locator(NUMBER).focus()
+      await fail(3)
+      await pickObject(page, 'Северный квартал')
+      await page.locator('.cnum-hint[data-state="failed"]').waitFor()
+      page.__answer = false
+      await submit(page)
+      await until(() => dialogs.length === 1)
+      assert.match(dialogs[0].text, /Номер договора получить не удалось: База недоступна\.\s+Сохранить договор без номера\?/)
+      assert.equal(await page.locator(NUMBER).count(), 1, 'форма открыта')
+      page.__answer = true
+      const before = await page.evaluate(() => window.__fakeDb.contracts.length)
+      await submit(page)
+      await closed(page)
+      const made = await page.evaluate((n) => window.__fakeDb.contracts.slice(n).map((c) => c.contract_number), before)
+      assert.deepEqual(made, [null])
+    } finally { await close() }
+  })
+
+  it('сервер, правка: договору с номером не по схеме — «Подставить»; номер ушёл — предложен следующий; неизменённый номер не пишется', async () => {
+    const { page, errors, dialogs, close } = await open(`${SERVER}&asRole=lawyer`)
+    try {
+      await page.evaluate(() => { window.__patches = []; const prev = window.__fakeHold; window.__fakeHold = (q) => { if (q.table === 'contracts' && q.op === 'update') window.__patches.push(q.patch); return prev(q) } })
+      await openEdit(page, 7)
+      const own = await page.locator(NUMBER).inputValue()
+      await colleague(page, NO(5))
+      await page.locator('.cnum-apply', { hasText: 'Подставить' }).click()
+      await submit(page)
+      await until(() => dialogs.length === 1)
+      assert.match(dialogs[0].text, new RegExp(`Номер «${NO(5)}» уже есть у договора ID 777\\..*подставьте следующий: ${NO(6)}`))
+      await page.locator('.cnum-apply', { hasText: `Подставить ${NO(6)}` }).click()
+      await submit(page)
+      await closed(page)
+      assert.equal(await contract(page, 'ctr-7'), NO(6))
+      assert.notEqual(own, NO(6))
+
+      // Номер по схеме уже есть — «Подставить» не предлагается, а без правки номера он не уходит в запись.
+      await openEdit(page, 7)
+      await page.waitForFunction(() => window.__contractNumbers.calls.length > 0)
+      assert.equal(await page.locator('.cnum-apply').count(), 0)
+      await page.evaluate(() => { window.__patches.length = 0 })
+      await submit(page)
+      await closed(page)
+      const [patch] = await page.evaluate(() => window.__patches)
+      assert.equal('contract_number' in patch, false)
       assert.deepEqual(errors, [])
     } finally { await close() }
   })

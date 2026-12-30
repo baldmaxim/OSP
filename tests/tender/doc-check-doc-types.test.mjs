@@ -144,6 +144,9 @@ describe('Типы документа заявки: форма и доска', {
       assert.deepEqual([row.doc_type, row.status, row.tender_id ?? null], ['conclude_other', 'new', null])
       const card = page.locator(`.dc-card.is-dp-conclusion[data-id="${row.id}"]`)
       await card.waitFor()
+      // Карточка за краем экрана не отрисована (content-visibility) и innerText у неё пустой: доезжаем и ждём текст.
+      await card.scrollIntoViewIfNeeded()
+      await page.waitForFunction(id => document.querySelector(`.dc-card[data-id="${id}"] .dc-card-doc`)?.innerText, row.id)
       assert.equal(await card.locator('.dc-card-doc').innerText(), 'Заключение: прочий договор')
       assert.deepEqual(dialogs, [])
       assert.deepEqual(errors, [])

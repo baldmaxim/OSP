@@ -13,6 +13,8 @@ import * as XLSX from 'xlsx'
 import * as esbuild from 'esbuild'
 import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
 
+// Счётчики стенда — за текущий год по Москве (seed.js).
+const YEAR = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Moscow', year: 'numeric' }).format(new Date()))
 const launch = browserLaunchOptions()
 const QUERY = 'route=/contracts/registry&contracts=24&latency=0'
 const FILE = 'Импорт проверка.xlsx'
@@ -101,16 +103,16 @@ describe('Импорт договоров из Excel пишет «Создани
     }
   })
 
-  // Миграция 20270431: повтор полного номера — ошибка строки (раньше — предупреждение), номер файла принимается от любого, кто
-  // правит реестр, пустой остаётся пустым.
-  it('номер следит база: повтор в реестре и в самом файле — ошибки строк; номер файла и пустой создаются как есть', async () => {
+  // Своя база: повтор полного номера не примет сервер, поэтому это ошибка строки (на прежнем портале — предупреждение); номер файла
+  // принимается от любого, кто правит реестр, пустой остаётся пустым, номер далеко впереди счётчика — предупреждение.
+  it('номера проверяет сервер: повтор в реестре и в самом файле — ошибки строк; номер файла и пустой создаются как есть; занятый в последний момент — причина в итоге', async () => {
     const context = await browser.newContext({ locale: 'ru-RU', viewport: { width: 1600, height: 1000 } })
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     try {
       await page.addInitScript(() => { try { localStorage.clear() } catch { /* нет */ } })
-      await page.goto(`${stand.url}?${QUERY}&contractNumbering=auto&asRole=lawyer`)
+      await page.goto(`${stand.url}?${QUERY}&contractNumbering=server&asRole=lawyer`)
       await page.locator('.contracts-table tbody tr.contract-row').first().waitFor({ timeout: 120000 })
       await page.locator('.contracts-docs-btn').click()
       await page.locator('.tdm-card', { hasText: 'Импорт из Excel' }).click()
@@ -118,20 +120,29 @@ describe('Импорт договоров из Excel пишет «Создани
       const dp = (contract_number, counterparty_name) => ({ record_type: 'Договор', contract_number, contract_date: '01.11.2026', counterparty_name,
         object_name: 'ЖК «Северный квартал»', handled_by_us: 'Нет' })
       await page.locator('.cim-modal input[type="file"]').setInputFiles({ name: FILE, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        buffer: workbook(tpl, [dp('№ 1/26', 'Подрядчик 02'), dp('ИМП-78', 'Подрядчик 03'), dp('имп - 78', 'Подрядчик 04'), dp('', 'Подрядчик 05')]) })
+        buffer: workbook(tpl, [dp('№ 1/26', 'Подрядчик 02'), dp('ИМП-78', 'Подрядчик 03'), dp('имп - 78', 'Подрядчик 04'), dp('', 'Подрядчик 05'),
+          dp(`СЕВ-ДП-${String(YEAR % 100).padStart(2, '0')}-900`, 'Подрядчик 02'), dp('ИМП-79', 'Подрядчик 03')]) })
       const confirm = page.locator('.cim-footer .btn-primary', { hasText: 'Завершить импорт' })
       await confirm.waitFor({ timeout: 60000 })
       const text = await page.locator('.cim-modal').innerText()
       assert.match(text, /Номер «№ 1\/26» уже есть у договора ID 1(?!\d)/)
       assert.match(text, /Номер «имп - 78» уже есть в строке 3 этого файла/)
-      // Пустой номер, как и раньше, требует подтверждения.
-      assert.match(text, /Пустой номер останется пустым/)
+      // Пустой номер, как и раньше, требует подтверждения; номер далеко впереди — тоже.
+      assert.match(text, new RegExp(`Номер далеко впереди счётчика ${YEAR} года \\(последний — 004\\): номера между ними не выдадут`))
+      assert.doesNotMatch(text, /Повторный номер создаёт/)
       await page.locator('.cim-modal button', { hasText: 'Отметить все' }).click()
-      assert.equal((await confirm.innerText()).trim(), 'Завершить импорт (2)', text)
+      assert.equal((await confirm.innerText()).trim(), 'Завершить импорт (4)', text)
+      // Пока файл смотрели, номер занял коллега: строка не загружена, причина — с ID договора, остальные созданы.
+      const before = await page.evaluate(() => {
+        window.__fakeDb.contracts.push({ ...window.__fakeDb.contracts[0], id: 'ctr-colleague', display_id: 777, contract_number: 'ИМП-79' })
+        window.__fakeTouch('contracts')
+        return window.__fakeDb.contracts.length
+      })
       await confirm.click()
-      await page.locator('.cim-result-big', { hasText: 'Создано договоров: 2' }).waitFor({ timeout: 60000 })
-      const made = await page.evaluate(() => window.__fakeDb.contracts.filter((c) => c.number_source === 'import').map((c) => c.contract_number))
-      assert.deepEqual(made, ['ИМП-78', null])
+      await page.locator('.cim-result-big', { hasText: 'Создано договоров: 3' }).waitFor({ timeout: 60000 })
+      assert.match(await page.locator('.cim-modal').innerText(), /Номер «ИМП-79» уже есть у договора ID 777/)
+      const made = await page.evaluate((n) => window.__fakeDb.contracts.slice(n).map((c) => c.contract_number), before)
+      assert.deepEqual(made.sort(), ['ИМП-78', `СЕВ-ДП-${String(YEAR % 100).padStart(2, '0')}-900`, null].sort())
       assert.deepEqual(errors, [])
     } finally {
       await context.close().catch(() => {})

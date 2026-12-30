@@ -73,7 +73,7 @@ function DocCheckCard({ request, employees, canEdit, onOpen, onToggleDone, onMen
             className="dc-card-more"
             aria-label="Действия с заявкой"
             title="Действия"
-            onClick={(e) => { e.stopPropagation(); onMenu(request, e.currentTarget.getBoundingClientRect()) }}
+            onClick={(e) => { e.stopPropagation(); onMenu(request, e.currentTarget) }}
           ><IconMore size={16} /></button>
         )}
       </div>

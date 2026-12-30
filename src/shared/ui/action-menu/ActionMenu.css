@@ -1,0 +1,102 @@
+/* Меню действий у кнопки: в <body>, слоем окна слоя и выше него по порядку в DOM. Виды: md (17.5rem) и sm (11rem). */
+.sh-action-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1300;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  /* Колесо в конце длинного меню не прокручивает страницу — иначе меню закрылось бы. */
+  overscroll-behavior: contain;
+  padding: 0.25rem;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+
+.sh-action-menu--md {
+  width: 17.5rem;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
+  font-family: var(--ui-font);
+  font-size: var(--ui-text);
+  line-height: var(--ui-text-lh);
+}
+
+/* Шрифт и интерлиньяж — страницы. */
+.sh-action-menu--sm {
+  width: 11rem;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.16);
+  font-size: var(--ui-th);
+}
+
+.sh-action-menu__group + .sh-action-menu__group { padding: 0.25rem 0; border-top: 1px solid var(--border-color); }
+
+.sh-action-menu__caption,
+.sh-action-menu__note { padding: 0.25rem 0.5rem; font-size: var(--ui-hint); color: var(--text-tertiary); }
+
+.sh-action-menu__note { max-width: 15rem; }
+
+.sh-action-menu--sm .sh-action-menu__caption {
+  overflow: hidden;
+  padding-bottom: 0.375rem;
+  line-height: var(--ui-hint-lh);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sh-action-menu--sm .sh-action-menu__note {
+  padding: 0 0.5rem 0.375rem;
+  line-height: var(--ui-hint-lh);
+  overflow-wrap: anywhere;
+}
+
+.sh-action-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.375rem 0.5rem;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sh-action-menu--sm .sh-action-menu__item { border-radius: 4px; }
+
+@media (hover: hover) {
+  .sh-action-menu__item:hover:not(:disabled) { background: var(--hover-bg); }
+  .sh-action-menu--sm .sh-action-menu__item:hover:not(:disabled) { background: var(--bg-tertiary); }
+}
+
+.sh-action-menu__item:disabled { cursor: default; color: var(--text-tertiary); }
+.sh-action-menu__item.is-danger { color: var(--danger-color); }
+.sh-action-menu__item > svg { flex-shrink: 0; color: var(--text-tertiary); }
+.sh-action-menu__item.is-danger > svg { color: inherit; }
+
+.sh-action-menu__item.has-mark { font-size: var(--ui-th); line-height: var(--ui-th-lh); }
+
+.sh-action-menu__item.has-mark::before {
+  content: '';
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--sh-action-mark, var(--text-tertiary));
+}
+
+/* Само меню в фокусе — когда доступных пунктов нет. */
+.sh-action-menu:focus-visible,
+.sh-action-menu__item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+
+.sh-action-menu--sm .sh-action-menu__item:focus-visible { outline-color: var(--ui-link, #2563eb); outline-offset: 1px; }
+
+@media (pointer: coarse) {
+  .sh-action-menu--sm .sh-action-menu__item { min-height: 2.5rem; }
+}

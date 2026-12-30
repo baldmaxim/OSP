@@ -3,6 +3,7 @@ import DcBoardColumn, { SLOT_AT_END } from './DcBoardColumn'
 import DcBoardMenu from './DcBoardMenu'
 import { dragCard, panByDrag, pressedScrollbar } from '../../../components/doccheck/boardGestures'
 import { CLOSED_PAGE, COLUMN_SORTS, KEYS, firstHidden, nextSort, readStored, sortKey, sortOf, writeStored } from '../model/board'
+import '../../../components/requests/requestWindow.css'
 import '../../DocCheckRequestsPage.css'
 import './dcBoard.css'
 
@@ -24,7 +25,8 @@ function DcBoard({
   const boardRef = useRef(null)
   const stopGesture = useRef(null)
   const closeMenu = useCallback(() => setMenu(null), [])
-  const openMenu = useCallback((req, anchor) => setMenu({ req, anchor }), [])
+  // Повторное нажатие на ту же «⋮» меню закрывает.
+  const openMenu = useCallback((req, anchor) => setMenu(prev => (prev?.anchor === anchor ? null : { req, anchor })), [])
   useEffect(() => { writeStored(KEYS.sorts, sorts) }, [sorts])
   const changeSort = useCallback(column => setSorts(prev => {
     const key = sortKey(set, column)

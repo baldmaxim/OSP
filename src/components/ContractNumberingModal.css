@@ -66,19 +66,6 @@
 .cnum-table tbody tr:last-child td { border-bottom: none; }
 .cnum-table tr.is-editing td { background: color-mix(in srgb, var(--primary-color, #2563eb) 5%, transparent); }
 
-/* Виды договоров (20270431): у объекта своя группа строк — по строке на вид; между строками видов линий нет. Телефон — ниже. */
-@media (min-width: 641px) {
-  .cnum-table.is-kinds { min-width: 46rem; }
-  .cnum-table.is-kinds .cnum-col-code { width: 13rem; }
-  .cnum-col-kind { width: 7rem; }
-  .cnum-table.is-kinds tbody tr td:not([rowspan]) { padding-top: 0.2rem; padding-bottom: 0.2rem; border-bottom: none; }
-  .cnum-table.is-kinds tbody tr:first-child td:not([rowspan]) { padding-top: 0.45rem; }
-  .cnum-table.is-kinds tbody tr:last-child td:not([rowspan]) { padding-bottom: 0.45rem; }
-  .cnum-table.is-kinds tbody:not(:last-of-type) tr:last-child td,
-  .cnum-table.is-kinds tbody:not(:last-of-type) td[rowspan] { border-bottom: 1px solid var(--border-color); }
-  .cnum-table.is-kinds tbody:last-of-type td[rowspan] { border-bottom: none; }
-}
-
 .cnum-obj { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
 .cnum-obj-name { min-width: 0; overflow-wrap: break-word; color: var(--text-primary); }
 .cnum-dept {
@@ -146,14 +133,10 @@
 
 /* Поле «№ договора» в форме договора (ContractsPage): номер по схеме и кнопка «Подставить …» справа от поля. */
 /* Номер не обрезается: не помещается рядом — кнопка уходит под поле. */
-/* Почему договор пока не сохранить — в ширину полей формы. */
-.ds-frozen-note.cnum-block { margin: 1rem 0 0; }
 .cnum-field { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0.4rem; }
 .cnum-field input { flex: 1 1 10rem; min-width: 10rem; font-variant-numeric: tabular-nums; }
-.cnum-field input.is-preview { background: var(--bg-secondary); color: var(--text-secondary); cursor: default; }
 .cnum-apply {
   flex: none;
-  max-width: 100%;
   min-height: 2.25rem;
   padding: 0 0.6rem;
   border: 1px solid color-mix(in srgb, var(--primary-color, #2563eb) 45%, var(--border-color));
@@ -163,6 +146,7 @@
   font: inherit;
   font-size: 0.75rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 .cnum-apply:hover, .cnum-apply:focus-visible { background: color-mix(in srgb, var(--primary-color, #2563eb) 14%, var(--bg-primary)); }
@@ -182,22 +166,13 @@
   .cnum-table tr.is-editing td.cnum-code { display: block; }
   .cnum-table tr.is-editing td.cnum-code::before { display: block; margin-bottom: 0.25rem; }
   .cnum-table td.cnum-cell-obj { padding-bottom: 0.35rem; font-weight: 600; }
-  /* Виды: карточка — объект целиком, внутри по блоку на вид (название, «Последний», «Следующий»). */
-  .cnum-table.is-kinds tbody { margin-bottom: 0.5rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border-color); border-radius: 10px; }
-  .cnum-table.is-kinds tbody tr { margin: 0; padding: 0; border: none; border-radius: 0; }
-  .cnum-table.is-kinds tbody tr td { padding: 0.15rem 0; border: none; }
-  .cnum-table.is-kinds tbody tr td.cnum-cell-obj { padding-bottom: 0.35rem; }
-  .cnum-table.is-kinds tbody tr td.cnum-kind { margin-top: 0.35rem; padding-top: 0.35rem; border-top: 1px solid var(--border-color); font-weight: 600; }
-  /* У объекта без кода видов нет — строка с прочерком в карточке лишняя. */
-  .cnum-table.is-kinds tbody tr td.cnum-kind.is-none { display: none; }
   .cnum-edit input { font-size: 16px; height: 36px; }
   .cnum-btn { height: 36px; }
 }
 
 /* Карточки телефона (до 640px) — без линий: правило действует только на широком экране. */
 @media (min-width: 641px) {
-  .cnum-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td),
-  .cnum-table.is-kinds > tbody > tr > td.cnum-kind {
+  .cnum-table > :is(thead, tbody) > tr > :is(th, td) + :is(th, td) {
     border-left: 1px solid var(--table-divider);
   }
 }
