@@ -202,12 +202,12 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await column(page, 'awaiting_scan').getAttribute('data-droppable'), 'true')
       // Ни в меню карточки, ни в окне заявки убранного статуса среди колонок нет.
       await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-status').first().waitFor()
-      const moves = await page.locator('.dc-menu .dc-menu-status').allTextContents()
+      await page.locator('.sh-action-menu__item.has-mark').first().waitFor()
+      const moves = await page.locator('.sh-action-menu__item.has-mark').allTextContents()
       assert.ok(moves.some((t) => t.includes('Ожидаем скан')), moves.join())
       assert.ok(!moves.some((t) => /Проверка документов|Сводка/.test(t)), moves.join())
       await page.keyboard.press('Escape')
-      await page.locator('.dc-menu').waitFor({ state: 'detached' })
+      await page.locator('.sh-action-menu').waitFor({ state: 'detached' })
 
       const card = column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"]')
       assert.equal(await card.locator('.dc-card-name').textContent(), 'Подрядчик 02')
@@ -266,10 +266,10 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await column(page, 'in_progress').locator('.dc-card[data-id="dcr-3"]').waitFor()
 
       await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-status').first().waitFor()
-      assert.equal(await page.locator('.dc-menu .dc-swatch, .dc-menu .dc-menu-colors').count(), 0, 'цвета карточки в меню нет')
-      assert.equal(await page.locator('.dc-menu', { hasText: 'Цвет' }).count(), 0)
-      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Загрузка в 1С' }).click()
+      await page.locator('.sh-action-menu__item.has-mark').first().waitFor()
+      assert.equal(await page.locator('.sh-action-menu .dc-swatch, .sh-action-menu .dc-menu-colors').count(), 0, 'цвета карточки в меню нет')
+      assert.equal(await page.locator('.sh-action-menu', { hasText: 'Цвет' }).count(), 0)
+      await page.locator('.sh-action-menu__item.has-mark', { hasText: 'Загрузка в 1С' }).click()
       await column(page, 'accounting').locator('.dc-card[data-id="dcr-1"]').waitFor()
       await page.waitForFunction(() => window.__fakeDb.doc_check_request_audit_log.length === 3)
       assert.equal((await row(page, 'dcr-1')).status, 'accounting')
@@ -331,7 +331,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       // Перенос из меню карточки в свёрнутую колонку: число на полосе растёт.
       await column(page, 'cancelled').getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).click()
       await column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-status', { hasText: 'Отмена заявки' }).click()
+      await page.locator('.sh-action-menu__item.has-mark', { hasText: 'Отмена заявки' }).click()
       await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find((r) => r.id === 'dcr-2').status === 'cancelled')
       assert.equal(await strip(page, 'cancelled').locator('.dc-column-count').textContent(), '3')
       assert.equal(await page.locator('.dc-card[data-id="dcr-2"]').count(), 0)
@@ -1181,7 +1181,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
     try {
       // Удалить с доски: кто вошёл, тот и записан. Раньше её уже удаляли и восстанавливали: важна последняя запись.
       await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      await page.locator('.dc-menu .dc-menu-item.is-danger').click()
+      await page.locator('.sh-action-menu__item.is-danger').click()
       await page.waitForFunction(() => window.__fakeDb.doc_check_request_audit_log.some((l) => l.request_id === 'dcr-1' && l.event_type === 'soft_deleted'))
       await page.evaluate(() => {
         // Время записи ставит база (значение колонки по умолчанию), стенд их не знает.
@@ -1243,8 +1243,9 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await page.locator('.dc-card .dc-avatar, .dc-card .dc-due').count(), 0)
       assert.match(await page.locator('.dc-note').textContent(), /20261113_doc_check_board/)
       await column(page, 'new').locator('.dc-card[data-id="dcr-1"] .dc-card-more').click()
-      assert.equal(await page.locator('.dc-menu .dc-swatch').count(), 0)
-      assert.equal(await page.locator('.dc-menu', { hasText: 'В архив' }).count(), 0)
+      await page.locator('.sh-action-menu', { hasText: 'Удалить' }).waitFor()
+      assert.equal(await page.locator('.sh-action-menu .dc-swatch').count(), 0)
+      assert.equal(await page.locator('.sh-action-menu', { hasText: 'В архив' }).count(), 0)
       await page.keyboard.press('Escape')
       await column(page, 'new').locator('.dc-column-add').click()
       assert.equal(await page.locator('.dc-form-modal', { hasText: 'Исполнители' }).count(), 0)

@@ -805,7 +805,7 @@ describe('Доска «Заявок на ДС»', { skip: !launch && 'Нет Chr
       assert.deepEqual(await ids(page, 'contract_check'), ['d1'])
       assert.deepEqual(await writes(page), [])
       await card(page, 'd1').locator('.dc-card-more').click()
-      assert.match(await page.locator('.dcb-menu-note').innerText(), /юрист ОСП или администратор/)
+      assert.match(await page.locator('.sh-action-menu__note').innerText(), /юрист ОСП или администратор/)
       await page.keyboard.press('Escape')
       await drag(page, 'd3', card(page, 'd2'))
       await settle(page)

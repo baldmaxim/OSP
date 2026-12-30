@@ -160,7 +160,7 @@ describe('Окно «Заявки на ДС»: вкладки и «Расчёт�
           await modal.locator('.dcb-oks .dcr-resp-fdrop .fdrop-trigger').click()
         } },
       // Меню «Перенести в…» блока «Документы» на «Общей».
-      { name: 'Общая', extra: TALK, over: '.doc-md-menu', show: (page, modal) => modal.locator('.rq-doc-move').first().press('Enter') },
+      { name: 'Общая', extra: TALK, over: '.sh-action-menu', show: (page, modal) => modal.locator('.rq-doc-move').first().press('Enter') },
     ]
     for (const { name, extra, over, show } of places) {
       for (const draft of [true, false]) {

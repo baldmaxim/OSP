@@ -77,7 +77,8 @@ function DocCheckBoard({
   const [drag, setDrag] = useState(null)
   const [menu, setMenu] = useState(null)             // { request, anchor }
   const closeMenu = useCallback(() => setMenu(null), [])
-  const openMenu = useCallback((r, anchor) => setMenu({ request: r, anchor }), [])
+  // Повторное нажатие на ту же «⋮» меню закрывает.
+  const openMenu = useCallback((r, anchor) => setMenu(prev => (prev?.anchor === anchor ? null : { request: r, anchor })), [])
   const boardRef = useRef(null)
   const stopGesture = useRef(null)
   const [sorts, setSorts] = useState(readSorts)
