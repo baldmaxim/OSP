@@ -68,6 +68,8 @@ function menuSets({ tick, dropTrigger, addField }) {
           // Фокус уходит прямо из onSelect или сразу после отрисовки (autoFocus нового поля).
           { key: 'field', label: 'В готовое поле', onSelect: () => { log('select:field'); document.querySelector('[data-outside-field]').focus() } },
           { key: 'fresh', label: 'С новым полем', onSelect: () => { log('select:fresh'); addField() } },
+          // Фокус на кнопку меню пункт не возвращает.
+          item('stay', 'Без возврата на кнопку', { returnFocus: false }),
         ],
       }],
     },

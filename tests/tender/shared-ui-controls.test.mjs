@@ -429,6 +429,29 @@ describe('Меню действий, переключатель и вкладк�
       } finally { await close() }
     })
 
+    it('пункт с returnFocus: false — фокус на кнопку не ставится и после выбора остаётся на странице; Escape возвращает его на кнопку', async () => {
+      const { page, errors, menu, openMenu, gone, focused, log, clearLog, close } = await open()
+      try {
+        for (const way of ['мышь', 'Enter']) {
+          await openMenu('focus')
+          await clearLog()
+          const item = menu.getByRole('menuitem', { name: 'Без возврата на кнопку' })
+          if (way === 'мышь') await item.click()
+          else await item.press('Enter')
+          await gone()
+          await frames(page)
+          // К onSelect фокус ещё на пункте меню (у кнопки меню в журнале было бы её имя).
+          assert.deepEqual(await log(), ['close', 'select:stay:focus=BUTTON'], way)
+          assert.equal(await focused(), 'body', way)
+        }
+        await openMenu('focus')
+        await page.keyboard.press('Escape')
+        await gone()
+        assert.equal(await focused(), 'trigger:focus')
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+
     it('действие само переводит фокус — onClose зовётся один раз, фокус остаётся у действия', async () => {
       const { page, errors, menu, openMenu, gone, log, clearLog, close } = await open()
       try {

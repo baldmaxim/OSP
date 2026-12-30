@@ -331,7 +331,7 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
 
   // Пункт меню открывает окно, форму или подтверждение, а они фокус себе не берут: он не должен остаться на «⋮» под ними —
   // иначе пробел открывает меню поверх окна, а «пробел, вниз, Enter» пишет новый статус.
-  async function keysAfterItem(view, { table, id, label, shown }) {
+  async function keysAfterItem(view, { table, id, label, shown, noFocus }) {
     const { page } = view
     const status = () => page.evaluate(([t, i]) => window.__fakeDb[t].find(r => r.id === i).status, [table, id])
     for (const by of ['мышь', 'клавиатура']) {
@@ -359,11 +359,16 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
       }
       if (shown) assert.equal(await page.locator(shown).count(), 1, `${label} (${by}): окно открыто`)
       assert.equal(await status(), before, `${label} (${by}): статус не тронут`)
+      // Окно фокус себе не берёт: Shift+Tab всё равно входит в него, а не ходит по доске под ним.
+      if (noFocus) {
+        await page.keyboard.press('Shift+Tab')
+        assert.equal(await page.evaluate(selector => !!document.activeElement.closest(selector), shown), true, `${label} (${by}): Shift+Tab — в окно`)
+      }
     }
   }
 
   const DP_ITEMS = [
-    { label: 'Открыть заявку', shown: '.dc-detail-modal' },
+    { label: 'Открыть заявку', shown: '.dc-detail-modal', noFocus: true },
     { label: 'Удалить' },
   ]
   for (const item of DP_ITEMS) {
@@ -378,7 +383,7 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
   const DC_ITEMS = [
     { label: 'Открыть заявку', shown: '.dcb-window', id: 'd2' },
     { label: 'История', shown: '.dcb-window', id: 'd2' },
-    { label: 'Изменить', shown: '.modal-overlay .modal', id: 'd2' },
+    { label: 'Изменить', shown: '.modal-overlay .modal', id: 'd2', noFocus: true },
     { label: 'Удалить', id: 'd2' },
     // Уйти со сверки без исхода нельзя: перенос открывает «Результат проверки».
     { label: 'В работе', shown: '.dcr-verdict-modal', id: 'd1' },

@@ -26,7 +26,8 @@ function place(menu, anchor) {
  * @param {HTMLElement} props.anchor Кнопка, у которой открыто меню.
  * @param {string} props.label Доступное имя меню.
  * @param {Array<object>} props.groups `{ key, caption?, note?, items }`; пункт —
- *   `{ key, label, icon?, tone?: 'danger', mark?, className?, current?, disabled?, onSelect }`, `mark` — цвет точки.
+ *   `{ key, label, icon?, tone?: 'danger', mark?, className?, current?, disabled?, returnFocus?, onSelect }`,
+ *   `mark` — цвет точки; `returnFocus: false` — при выборе фокус на кнопку не ставится.
  *   Ложные группы и пункты пропускаются, группа без пунктов не рисуется.
  * @param {() => void} props.onClose Меню просит его убрать.
  * @param {'md' | 'sm'} [props.width] Ширина и вид: 17.5rem или 11rem.
@@ -104,7 +105,7 @@ export default function ActionMenu({ anchor, label, groups, onClose, width = 'md
 
   const choose = (item) => {
     closeRef.current()
-    anchor.focus({ preventScroll: true })
+    if (item.returnFocus !== false) anchor.focus({ preventScroll: true })
     choosing.current = true
     try { item.onSelect() } finally { choosing.current = false }
   }
