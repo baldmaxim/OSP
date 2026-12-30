@@ -213,6 +213,7 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
     ['пункт', async () => { await trigger.click(); await list(page).locator('.fdrop-option').first().focus() }],
   ]
 
+  // «Окно остаётся» здесь начнёт что-то проверять, когда окно ДП/ДС само станет слушать Escape (этап 5а).
   it('ДП/ДС: Escape и щелчок мимо при раскрытом списке, меню «.md» и «Перенести в…» окно заявки не трогают', async () => {
     await run(DP, async ({ page }) => {
       await card(page, 'dcr-2').locator('.dc-card-title').click()
