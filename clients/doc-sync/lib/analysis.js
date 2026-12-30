@@ -31,6 +31,7 @@ import path from 'node:path'
 import { ApiAuthError, ApiError, TRANSIENT_KINDS } from './api.js'
 import { collectFiles, inspectRequest, requestPaths, unchangedFiles } from './analysis-job.js'
 import { checkAnswer, readAnswer } from './analysis-result.js'
+import { writeTexts } from './analysis-texts.js'
 import { AbortedError, CorruptFileError, HASH_RE, UUID_RE, atomicWriteFile, isPlainObject, readJsonFile, sleep as defaultSleep } from './util.js'
 import { WORK_FORMAT, sidecarState, workPaths } from './workdir.js'
 
@@ -314,6 +315,12 @@ export function createAnalysisService({
     }
   }
 
+  // Тексты Word и Excel — в папку задания. Имена документов в журнал не пишутся.
+  const textsFor = (job, files) => writeTexts({
+    folder: work.job(job.number).folder, files, fsp,
+    onError: (file, err) => log.warn('analysis_text_failed', { number: job.number, file: file.id, message: String(err?.message ?? err) }),
+  })
+
   async function prepare() {
     const job = state.job
     // Ответ на действующую передачу, лежащий после простоя (в том числе пришедший, пока задание бралось у портала или ждало
@@ -347,6 +354,7 @@ export function createAnalysisService({
     const answerFiles = first ? [folders.output] : [folders.resultFile, `${folders.resultFile}.tmp`]
     for (const stale of [folders.send, folders.folder, ...answerFiles]) await fsp.rm(stale, { recursive: true, force: true })
     for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
+    collected.files = await textsFor(job, collected.files)
     Object.assign(job, { task: taskOf(job, collected, collected.paths), stats: collected.stats, codeHash: null, stage: 'wait' })
     await save()
     await handOff()
@@ -363,6 +371,7 @@ export function createAnalysisService({
     const present = await readOwn(folders.jobFile)
     if (present?.jobId !== job.jobId || present.attempt !== job.attempt) {
       for (const dir of [folders.folder, folders.output]) await fsp.mkdir(dir, { recursive: true })
+      job.task.files = await textsFor(job, job.task.files)
       await atomicWriteFile(folders.jobFile, `${JSON.stringify(job.task, null, 2)}\n`, { fsp })
     }
     const sent = await readOwn(folders.sendFile)

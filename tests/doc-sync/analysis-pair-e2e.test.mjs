@@ -235,6 +235,32 @@ describe('«ИИ-анализ»: настоящий сервер, програм
     await done(1102)
   })
 
+  it('ДС без записи реестра: в задании файлы договора, выбранного юристом; сменили договор — в папке и задании другой', async () => {
+    const counterparty = stand.seed.counterparty({ name: 'ООО Выбор' })
+    const request = stand.seed.request({ number: 1110, type: 'ds', status: 'in_progress', object: stand.S.obj, counterparty, docNumber: 'ДС 1' })
+    const source = addFile(request, 'Соглашение 1110.pdf', pdf('соглашение 1110'))
+    const [first, second] = ['21/26', '22/26'].map((number) => {
+      const id = stand.seed.contract({ type: 'dp', number, object: stand.S.obj, counterparties: [counterparty] })
+      return { id, file: addFile(id, `Договор ${number.replace('/', '-')}.pdf`, pdf(`договор ${number}`), { ownerType: 'contract' }) }
+    })
+    const { contract } = await view(request)
+    assert.deepEqual([contract.state, contract.selected, contract.options.map((c) => c.id)], ['several', null, [first.id, second.id]])
+
+    for (const [mine, other, verdict] of [[first, second, 'Сверено с договором 21/26.'], [second, first, 'Сверено с договором 22/26.']]) {
+      await ask(request, { contractId: mine.id })
+      const task = await dispatched(1110)
+      assert.deepEqual(task.job.files.map((f) => `${f.section} ${f.id}`).sort(), [`registry ${mine.file}`, `uploads ${source}`].sort())
+      for (const file of task.job.files) assert.ok(fs.existsSync(file.path), file.name)
+      answer(task, { verdict, documentIds: [mine.file] })
+      await until(async () => (await view(request)).result?.verdict === verdict, verdict)
+      await until(() => analysisState().job === null, 'задание закрыто')
+      const state = await view(request)
+      assert.deepEqual(state.result.files.map((f) => [f.id, f.source]), [[mine.file, 'contract']])
+      assert.deepEqual([state.contract.selected.id, state.contract.source, state.outdated], [mine.id, 'lawyer', false])
+      assert.equal((await stand.keyApi('GET', `/contracts/${other.id}`)).statusCode, 404, 'другой договор ключу не виден')
+    }
+  })
+
   it('новый файл во время анализа: результат принят и помечен «outdated»; повторный запрос заменяет вывод, прежний объект — в уборку', async () => {
     const { request, source } = makeRequest(1103)
     await ask(request)

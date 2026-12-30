@@ -9,7 +9,7 @@ export const POLL_MS = 20000
 export const isActiveJob = (job) => job?.state === 'waiting' || job?.state === 'processing'
 
 export const fetchAnalysis = (requestId) => docCheckAi.get(requestId)
-export const requestAnalysis = (requestId, comment) => docCheckAi.request(requestId, comment)
+export const requestAnalysis = (requestId, options) => docCheckAi.request(requestId, options)
 export const cancelAnalysis = (requestId) => docCheckAi.cancel(requestId)
 export const saveAnalysisComment = (requestId, comment) => docCheckAi.saveComment(requestId, comment)
 export const fetchAnalysisFileLink = (fileId, options) => docCheckAi.link(fileId, options)

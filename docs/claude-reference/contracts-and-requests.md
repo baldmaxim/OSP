@@ -498,7 +498,12 @@
   `hash`, `corpusHash` и `ETag` индекса они не попадают. Переходы и аренда — функции базы, сервер — `server/osp-api/src/lib/docCheckAi.js`.
 - **Права.** Окно — только юрист и администратор в своём охвате объектов; ключ — раздел `doc_review`, комментарий юриста не меняет и ФИО не
   получает. Выключатель `OSP_DOC_CHECK_AI`.
-- Тесты — `tests/db/doc-check-ai-analysis-db.test.mjs`, `tests/osp-api/doc-check-ai.test.mjs`, `tests/osp-api/doc-check-ai-key.test.mjs`.
+- **Основной договор заявки на ДС** (миграция `20270433`; решение владельца 30.12.2026). У заявки нет своей записи реестра — договор для анализа ищет
+  портал тем же правилом, что `doc_check_registry_doc_create` (меняется одно — менять и `doc_check_main_contract_rule`; совпадение держит
+  `tests/db/doc-check-main-contract-db.test.mjs`); подходят несколько — выбирает юрист в окне. Строка `osp_private.doc_check_main_contracts` появляется
+  только по запросу анализа и расширяет охват ключа выгрузки на семью этого договора (`scopeOf` в `docReviewData.js`). В реестр ничего не пишется.
+- Тесты — `tests/db/doc-check-ai-analysis-db.test.mjs`, `tests/osp-api/doc-check-ai.test.mjs`, `tests/osp-api/doc-check-ai-key.test.mjs`,
+  `tests/osp-api/doc-check-main-contract.test.mjs`, `tests/tender/doc-check-ai.test.mjs`.
 
 ## Доска «Заявок на ДС» (миграция 20270423, обе базы; 29.12.2026)
 

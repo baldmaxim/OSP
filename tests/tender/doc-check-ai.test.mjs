@@ -6,6 +6,7 @@
 //   • поздний ответ не заменяет более новое состояние; второе нажатие, пока идёт запрос, ничего не шлёт;
 //   • комментарий: набранный текст опрос не трогает, чужая правка не затирается;
 //   • файлы анализа и портала открываются и скачиваются; Escape закрывает только верхнее окно;
+//   • основной договор заявки на ДС: строкой, когда выбирать не из чего, списком — когда подходят несколько;
 //   • шесть состояний на 1687, 1366, 390 и 320 px в обеих темах (снимки — в DOC_AI_SHOTS).
 // Сервер и база — tests/osp-api/doc-check-ai*.test.mjs, клиент — doc-check-ai-client.test.mjs. Люди и файлы вымышлены.
 import { describe, it, before, after } from 'node:test'
@@ -619,6 +620,148 @@ describe('«ИИ-анализ» в карточке заявки: браузер
       assert.deepEqual(errors, [])
     } finally { await close() }
   })
+
+  // Основной договор заявки на ДС. Договоры вымышлены.
+  const K = [
+    { id: 'k-50', displayId: 50, number: '14/26', date: '2026-03-02', subject: 'Устройство монолитных конструкций', files: 2 },
+    { id: 'k-219', displayId: 219, number: null, date: null, subject: 'Отделка мест общего пользования, секции 1–4, включая входные группы и лифтовые холлы', files: 0 },
+  ]
+  const setContract = (page, id, state, extra = {}) =>
+    page.evaluate(([i, s, e]) => window.__docAi.set(i, { contract: window.__docAi.contract(s, e) }), [id, state, extra])
+  const contractBox = (win) => win.locator('.dc-ai-contract')
+  const picker = (win) => win.getByLabel('Основной договор')
+
+  it('основной договор: выбирать не из чего — строка и подсказка; ДП и портал без миграции — ничего', async () => {
+    const { page, errors, close } = await openPage()
+    try {
+      const attach = 'Чтобы ИИ учёл договор, приложите его файл к заявке.'
+      const cases = [
+        ['auto', { selected: K[0], source: 'auto', options: [K[0]] }, ['Основной договор: ID 50 · № 14/26 от 02.03.2026 · Устройство монолитных конструкций']],
+        ['registry', { selected: K[0], source: 'registry' }, ['Основной договор: ID 50 · № 14/26 от 02.03.2026 · Устройство монолитных конструкций']],
+        ['auto', { selected: K[1], source: 'auto', options: [K[1]] }, [`Основной договор: ID 219 · ${K[1].subject}`, `У договора в реестре нет файлов. ${attach}`]],
+        ['none', {}, ['Основной договор: в реестре нет договора с этим контрагентом на объекте', attach]],
+        ['no_object', {}, ['Основной договор: в заявке не указан объект или контрагент', attach]],
+      ]
+      for (const [state, extra, lines] of cases) {
+        await setContract(page, 'dcr-1', state, extra)
+        const win = await openAi(page, 'dcr-1')
+        await contractBox(win).waitFor()
+        assert.deepEqual(await contractBox(win).locator('p').allTextContents(), lines, state)
+        assert.equal(await picker(win).count(), 0, state)
+        await button(win, 'Закрыть').first().click()
+        await page.locator('.dc-detail-modal .modal-close').click()
+      }
+      // Заявка уходит без contractId: договор решает портал.
+      let win = await openAi(page, 'dcr-1')
+      await button(win, 'Оставить заявку').click()
+      await win.getByText(/Заявка на анализ в очереди/).waitFor()
+      assert.equal((await calls(page, 'POST'))[0].body, '{}')
+      await button(win, 'Закрыть').first().click()
+      await page.locator('.dc-detail-modal .modal-close').click()
+
+      win = await openAi(page, 'dcr-6')
+      await button(win, 'Запросить повторно').waitFor()
+      assert.equal(await contractBox(win).count(), 0, 'contract: null')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('подходят несколько договоров: без выбора анализ не запрашивается; выбор и «Без договора» уходят на сервер', async () => {
+    const { page, errors, close } = await openPage()
+    try {
+      await setContract(page, 'dcr-1', 'several', { options: K })
+      const win = await openAi(page, 'dcr-1')
+      await picker(win).waitFor()
+      assert.deepEqual(await picker(win).locator('option').allTextContents(),
+        ['Выберите договор', 'ID 50 · № 14/26 от 02.03.2026 · Устройство монолитных конструкций', `ID 219 · ${K[1].subject}`, 'Без договора'])
+      assert.equal(await picker(win).inputValue(), '')
+
+      await button(win, 'Оставить заявку').click()
+      await win.getByRole('alert').filter({ hasText: 'Выберите основной договор или «Без договора»' }).waitFor()
+      await focused(page, '#dc-ai-contract')
+      assert.equal(await picker(win).getAttribute('aria-invalid'), 'true')
+      assert.equal(await page.evaluate(() => document.getElementById(document.activeElement.getAttribute('aria-describedby')).textContent),
+        'Выберите основной договор или «Без договора»')
+      assert.equal((await calls(page, 'POST')).length, 0)
+
+      // У договора нет файлов — сказано сразу при выборе, ошибка снята.
+      await picker(win).selectOption('k-219')
+      await contractBox(win).getByText('У договора в реестре нет файлов.').waitFor()
+      assert.equal(await win.getByRole('alert').count(), 0)
+      await picker(win).selectOption('k-50')
+      assert.equal(await contractBox(win).getByText('У договора в реестре нет файлов.').count(), 0)
+      await comment(win).fill('Аванс')
+      await button(win, 'Оставить заявку').click()
+      await win.getByText(/Заявка на анализ в очереди/).waitFor()
+      assert.deepEqual(JSON.parse((await calls(page, 'POST'))[0].body), { comment: 'Аванс', commentVersion: 0, contractId: 'k-50' })
+      // Пока анализ ждёт, договор — строкой: менять его поздно.
+      assert.equal(await picker(win).count(), 0)
+      assert.match(await contractBox(win).textContent(), /^Основной договор: ID 50 · № 14\/26/)
+
+      await button(win, 'Отозвать заявку').click()
+      await picker(win).waitFor()
+      assert.equal(await picker(win).inputValue(), 'k-50', 'прежний выбор на месте')
+      await picker(win).selectOption('none')
+      await button(win, 'Оставить заявку').click()
+      await win.getByText(/Заявка на анализ в очереди/).waitFor()
+      assert.deepEqual(JSON.parse((await calls(page, 'POST'))[1].body), { contractId: null })
+      assert.equal(await contractBox(win).textContent(), 'Основной договор: не выбран')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  it('договор найден по номеру среди нескольких: выбран сразу, без правки уходит без contractId; список изменился — выбирают заново', async () => {
+    const { page, errors, close } = await openPage()
+    try {
+      await setContract(page, 'dcr-1', 'auto', { selected: K[0], source: 'auto', options: K })
+      const win = await openAi(page, 'dcr-1')
+      await picker(win).waitFor()
+      assert.equal(await picker(win).inputValue(), 'k-50')
+      await button(win, 'Оставить заявку').click()
+      await win.getByText(/Заявка на анализ в очереди/).waitFor()
+      assert.equal((await calls(page, 'POST'))[0].body, '{}')
+      await button(win, 'Отозвать заявку').click()
+
+      // Выбранный договор тем временем удалили: сервер отказал, окно перечитало список.
+      await picker(win).selectOption('k-219')
+      const third = { ...K[0], id: 'k-7', displayId: 7 }
+      await setContract(page, 'dcr-1', 'several', { options: [third, K[0]] })
+      await button(win, 'Оставить заявку').click()
+      await win.getByRole('alert').filter({ hasText: 'Список договоров изменился — выберите договор ещё раз' }).waitFor()
+      await page.waitForFunction(() => [...document.querySelectorAll('#dc-ai-contract option')].some((o) => o.value === 'k-7'))
+      assert.equal(await picker(win).inputValue(), '')
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
+
+  for (const [width, theme] of [[1366, null], [390, 'dark'], [320, null]]) {
+    it(`основной договор, ${width}px${theme ? ', тёмная тема' : ''}: длинное название не раздвигает окно`, async () => {
+      const phone = width < 500
+      const { page, errors, close } = await openPage('&docCheckAi=1', { viewport: { width, height: 844 }, theme, touch: phone })
+      try {
+        await setContract(page, 'dcr-1', 'several', { options: K })
+        await setContract(page, 'dcr-2', 'auto', { selected: K[1], source: 'auto', options: [K[1]] })
+        for (const id of ['dcr-1', 'dcr-2']) {
+          const win = await openAi(page, id)
+          await contractBox(win).waitFor()
+          if (id === 'dcr-1') {
+            await picker(win).selectOption('k-219')
+            const [box, field] = [await contractBox(win).boundingBox(), await picker(win).boundingBox()]
+            assert.ok(field.x >= box.x - 0.5 && field.x + field.width <= box.x + box.width + 0.5, 'список по ширине блока')
+            if (phone) assert.ok(field.height >= 40, `список под палец: ${field.height}`)
+          }
+          if (SHOTS) await page.screenshot({ path: `${SHOTS}/${width}-${theme || 'light'}-contract-${id}.png` })
+          assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.dc-ai, .dc-ai *')]
+            .filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible' && !['TEXTAREA', 'SELECT'].includes(e.tagName))
+            .map((e) => e.className)), [], id)
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${id}: страница не уехала`)
+          await button(win, 'Закрыть').first().click()
+          await page.locator('.dc-detail-modal .modal-close').click()
+        }
+        assert.deepEqual(errors, [])
+      } finally { await close() }
+    })
+  }
 
   const STATES = [
     ['dcr-1', null, /Анализа пока нет/, 'Оставить заявку'],

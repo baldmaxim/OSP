@@ -209,6 +209,19 @@ describe('раздел «5. Основания и согласования»', (
     assert.ok(!/Удалён\.pdf/.test(card(1051).replace(/\| .*ID 5.*\n/g, '')), 'файл записи не попадает в перечень файлов заявки')
   })
 
+  it('основной договор, названный порталом для ДС без своей записи: файлы — в разделе 5, карточка не выдаёт его за запись заявки', async () => {
+    const { root } = family({ rootFiles: [storedFile(api, { n: 1, id: idN(1), name: 'Договор.pdf', content: 'ТЕКСТ ДОГОВОРА' })] })
+    const request = api.addRequest({ n: 1051, type: 'ds', contractId: root })
+    await env.cycle()
+    assert.equal(read(`${folderOf(1051)}/${SECTION}/${ROOT_NAME}/Договор.pdf`), 'ТЕКСТ ДОГОВОРА')
+    assert.match(card(1051), /Запись реестра из заявки не создана\. Основной договор, к которому относится ДС:\n\n- ДП № 15-26/)
+    // Договор сняли: из рабочей папки он уходит.
+    api.patchRequest(request, (pkg) => { pkg.request.contractId = null })
+    await env.cycle()
+    assert.deepEqual(sectionTree(1051), [])
+    assert.match(card(1051), /Запись реестра из заявки не создана\.\n/)
+  })
+
   it('запись реестра появилась позже заявки: раздел 5 строится в том же цикле, когда пакет записи принят', async () => {
     const f = storedFile(api, { n: 1, id: idN(1), name: 'Приложение.pdf', content: 'ПРИЛОЖЕНИЕ' })
     const contractId = uuid(0x2000 + 2168)
