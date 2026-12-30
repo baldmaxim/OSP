@@ -13,12 +13,14 @@ export function sidecarFile({ env = process.env, homedir = os.homedir() } = {}) 
 
 const hasControl = (text) => [...text].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
 
-// Путь в виде правила прав. На Windows приложение перед сравнением отбрасывает букву диска и меняет «\» на «/». Скобка «)»
+// Путь в правилах прав, от одного до двух видов. По документации приложение отбрасывает на Windows букву диска, а на деле (проверено
+// на ПК 30.12.2026) сравнивает путь вместе с ней: «D:/папка». Поэтому правило пишется в обоих видах. «\» — всегда «/». Скобка «)»
 // оборвала бы правило, поэтому такой путь не принимается.
-export function rulePath(file) {
+export function rulePaths(file) {
   const text = String(file)
   if (text.includes(')') || hasControl(text)) throw new Error(`Путь «${text}» нельзя записать в права Antigravity: в нём есть «)» или управляющий знак. Выберите папку без них.`)
-  return text.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+  const slashed = text.replaceAll('\\', '/')
+  return [...new Set([slashed, slashed.replace(/^[A-Za-z]:/, '')])]
 }
 
 export function folderUri(dir) {
@@ -40,7 +42,10 @@ export function sidecarConfig({ installDir, dir, root, paths: p = path }) {
     restart_policy: 'always',
     agent_permissions: {
       workspace_uris: [folderUri(output)],
-      access_grants: [...read.map((folder) => `read_file(${rulePath(folder)})`), `write_file(${rulePath(output)})`],
+      access_grants: [
+        ...read.flatMap((folder) => rulePaths(folder).map((rule) => `read_file(${rule})`)),
+        ...rulePaths(output).map((rule) => `write_file(${rule})`),
+      ],
     },
   }
 }

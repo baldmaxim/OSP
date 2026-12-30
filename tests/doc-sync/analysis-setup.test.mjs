@@ -4,7 +4,7 @@ import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { folderUri, rulePath, sidecarConfig } from '../../clients/doc-sync/lib/sidecar-config.js'
+import { folderUri, rulePaths, sidecarConfig } from '../../clients/doc-sync/lib/sidecar-config.js'
 import { ownsTaskXml } from '../../clients/doc-sync/lib/task.js'
 import { startFakeApi } from './lib/fake-api.mjs'
 import { KEY, makeSource, makeWorld, runCli } from './lib/win-env.mjs'
@@ -90,21 +90,25 @@ describe('Права сайдкара', () => {
       agent_permissions: {
         workspace_uris: ['file:///C:/Users/u/AppData/Local/osp-ai-analysis/output'],
         access_grants: [
+          'read_file(D:/Архив заявок)',
           'read_file(/Архив заявок)',
+          'read_file(C:/Users/u/AppData/Local/osp-ai-analysis/rules)',
           'read_file(/Users/u/AppData/Local/osp-ai-analysis/rules)',
+          'read_file(C:/Users/u/AppData/Local/osp-ai-analysis/jobs)',
           'read_file(/Users/u/AppData/Local/osp-ai-analysis/jobs)',
+          'write_file(C:/Users/u/AppData/Local/osp-ai-analysis/output)',
           'write_file(/Users/u/AppData/Local/osp-ai-analysis/output)',
         ],
       },
     })
   })
 
-  it('путь в правиле: без буквы диска, с «/»; «)» и управляющие знаки не принимаются', () => {
-    assert.equal(rulePath('D:\\a\\б в'), '/a/б в')
-    assert.equal(rulePath('\\\\сервер\\общая\\a'), '//сервер/общая/a')
-    assert.equal(rulePath('/home/u/a'), '/home/u/a')
-    assert.throws(() => rulePath('D:\\Архив (старый)'), /нельзя записать в права/)
-    assert.throws(() => rulePath('D:\\a\nwrite_file(/'), /управляющий знак/)
+  it('путь в правиле: с буквой диска и без неё, с «/»; «)» и управляющие знаки не принимаются', () => {
+    assert.deepEqual(rulePaths('D:\\a\\б в'), ['D:/a/б в', '/a/б в'])
+    assert.deepEqual(rulePaths('\\\\сервер\\общая\\a'), ['//сервер/общая/a'])
+    assert.deepEqual(rulePaths('/home/u/a'), ['/home/u/a'])
+    assert.throws(() => rulePaths('D:\\Архив (старый)'), /нельзя записать в права/)
+    assert.throws(() => rulePaths('D:\\a\nwrite_file(/'), /управляющий знак/)
     assert.equal(folderUri('C:\\a b\\в#'), 'file:///C:/a%20b/%D0%B2%23')
     assert.equal(folderUri('/home/u'), 'file:///home/u')
   })
@@ -272,8 +276,8 @@ describe('Обновление и описание сайдкара', () => {
     const config = readJson(sidecarJson())
     assert.equal(config.command, path.join(dir, 'node.exe'))
     assert.deepEqual(config.args, [path.join(dir, 'app', 'sidecar', 'main.js'), '--dir', workDir()])
-    assert.ok(config.agent_permissions.access_grants.includes(`read_file(${rulePath(root)})`))
-    assert.ok(!config.agent_permissions.access_grants.includes(`read_file(${rulePath(world.root)})`))
+    assert.ok(config.agent_permissions.access_grants.includes(`read_file(${rulePaths(root)[0]})`))
+    assert.ok(!config.agent_permissions.access_grants.includes(`read_file(${rulePaths(world.root)[0]})`))
     assert.match(result.out, /Выключите и снова включите сайдкар «ОСП — ИИ-анализ».*ИИ-анализ\.cmd/)
 
     const old = new Date('2020-01-01T00:00:00Z')
