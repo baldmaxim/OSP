@@ -421,4 +421,49 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
       await page.locator('.dc-column[data-status="in_work"] .dc-card[data-id="d2"]').waitFor()
     }, PHONE)
   })
+
+  // ── Раскладка, которую задают страницы: положение и размеры, а не классы ──
+  const view = page => page.getByRole('group', { name: 'Вид', exact: true })
+
+  it('ДП/ДС, телефон: в шапке «Доска / Реестр» — ниже кнопки окна «Заключение договора», рядом с «Фильтрами»', async () => {
+    await run(DP, async ({ page }) => {
+      const views = await view(page).boundingBox()
+      const recipients = await page.getByRole('button', { name: 'Окно «Заключение договора»' }).boundingBox()
+      const filters = await page.locator('.dc-filters-btn').boundingBox()
+      assert.ok(recipients.y + recipients.height <= views.y, JSON.stringify({ recipients, views }))
+      assert.ok(Math.abs(filters.y - views.y) < 2 && filters.x > views.x + views.width, JSON.stringify({ filters, views }))
+    }, PHONE)
+  })
+
+  it('ДС, реестр: «Доска / Реестр» — рядом с заголовком, с отступом шире промежутка шапки', async () => {
+    await run(DC, async ({ page }) => {
+      await view(page).getByRole('button', { name: 'Реестр', exact: true }).click()
+      const title = await page.locator('.registry-header h2').boundingBox()
+      const views = await view(page).boundingBox()
+      // Промежуток шапки 0.75rem и ещё 0.5rem своего отступа.
+      assert.equal(Math.round(views.x - (title.x + title.width)), 20)
+    })
+  })
+
+  it('ДС: меню «Перенести в…» — узкое, 11rem', async () => {
+    await run(DC, async ({ page }) => {
+      await card(page, 'd2').locator('.dc-card-title').click()
+      await openMove(page.locator('.dcb-window'))()
+      assert.equal((await moveMenu(page).boundingBox()).width, 176)
+    })
+  })
+
+  it('ДС, телефон: «Колонки» — во всю ширину равными частями, мельче «Вида»', async () => {
+    await run(DC, async ({ page }) => {
+      await page.locator('.dc-filters-btn').click()
+      const sets = page.getByRole('group', { name: 'Колонки:' })
+      const group = await sets.boundingBox()
+      const parts = await Promise.all((await sets.getByRole('button').all()).map(async button => (await button.boundingBox()).width))
+      assert.equal(parts.length, 3)
+      assert.ok(group.width >= 320, `ширина ${group.width}`)
+      assert.ok(Math.max(...parts) - Math.min(...parts) <= 2, `части ${parts}`)
+      const size = locator => locator.getByRole('button').first().evaluate(el => Number.parseFloat(getComputedStyle(el).fontSize))
+      assert.ok(await size(sets) < await size(view(page)))
+    }, PHONE)
+  })
 })
