@@ -130,7 +130,7 @@ export default function MdFileButton({
         </span>
       )}
       {menu && file && createPortal(
-        <div ref={menuRef} className={`doc-md-menu${menuClass ? ` ${menuClass}` : ''}`} role="menu" aria-label={`Файл .md: ${title}`} style={menu}>
+        <div ref={menuRef} className={`doc-md-menu${menuClass ? ` ${menuClass}` : ''}`} role="menu" aria-label={`Файл .md: ${title}`} style={menu} data-popup="">
           <div className="doc-md-menu-name" title={file.name}>{file.name}</div>
           {menuNote && <div className="doc-md-menu-note">{menuNote}</div>}
           {actions.map((a) => (
