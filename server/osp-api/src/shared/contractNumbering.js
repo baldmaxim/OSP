@@ -187,7 +187,7 @@ export function manualNumberWarnings({ number, object, counters, ownNumber = nul
     const skipped = p.seq - last - 1
     warnings.push(`номер идёт не по порядку: следующий по счётчику — ${pad(last + 1)}; `
       + `${skipped === 1 ? `номер ${pad(last + 1)} останется невыданным` : `номера ${pad(last + 1)}–${pad(p.seq - 1)} останутся невыданными`}, `
-      + `а счётчик ${p.year} года продолжится с ${pad(p.seq + 1)}`)
+      + `а счётчик ${p.year} года продолжится не раньше чем с ${pad(p.seq + 1)}`)
   } else if (p.seq <= last) {
     warnings.push(`номер ${pad(p.seq)} уже выдавался: по счётчику ${p.year} года выдано ${pad(1)}–${pad(last)}. `
       + 'Номера не выдаются повторно — проверьте, что это не номер удалённого договора')

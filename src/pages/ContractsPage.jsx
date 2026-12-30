@@ -1525,11 +1525,11 @@ function ContractRegistry() {
       alert(labelDocIds(contractLawyerSaveError(error), idIndex))
       // Кода у объекта уже нет (сняли, пока форма открыта): перечитываем объекты — «Присвоить» уходит, подпись называет причину.
       if (/^Номер не присвоен/.test(error.message)) { setNumberAssign(false); fetchObjects() }
-      // Номер изменили, пока форма открыта: перечитываем реестр, набранное в форме остаётся. Поле, стёртое ради «Присвоить», возвращаем
-      // к прежнему — иначе повторное сохранение стёрло бы чужой номер.
+      // Номер изменили, пока форма открыта: перечитываем реестр, набранное в форме остаётся, кроме номера. «Присвоить» нажимают,
+      // отказываясь от набранного в поле, поэтому оно возвращается к прежнему — и повторное сохранение чужой номер не трогает.
       if (/^Номер договора уже изменили/.test(error.message)) {
         setNumberAssign(false)
-        setFormData(prev => (fullNumberKey(prev.contract_number) ? prev : { ...prev, contract_number: editingContract?.contract_number || '' }))
+        setFormData(prev => ({ ...prev, contract_number: editingContract?.contract_number || '' }))
         fetchContracts()
       }
     }
@@ -1849,6 +1849,15 @@ function ContractRegistry() {
     if (!showModal || editingContract || isDsForm || !numbering.supported || numberManual) return
     if (formData.contract_number !== schemeNumber) setFormData(prev => ({ ...prev, contract_number: schemeNumber }))
   }, [showModal, editingContract, isDsForm, numbering.supported, numberManual, schemeNumber, formData.contract_number])
+  // Набранное в поле, пока колонки номера не были проверены (поле было открыто), у того, кто номер не вписывает, не остаётся: у нового
+  // договора там снова предварительный номер, у внесённого — прежний. У администратора набранное сохраняется.
+  useEffect(() => {
+    if (!showModal || isDsForm || numberTypable) return
+    const own = editingContract ? editingContract.contract_number || '' : ''
+    if (editingContract ? formData.contract_number === own : !numberManual) return
+    setNumberManual(!!editingContract)
+    setFormData(prev => ({ ...prev, contract_number: own }))
+  }, [showModal, editingContract, isDsForm, numberTypable, numberManual, formData.contract_number])
   // Подпись под номером, когда его присваивает база.
   const numberHint = (() => {
     const typed = formData.contract_number.trim()
@@ -1878,7 +1887,7 @@ function ContractRegistry() {
     if (!numbering.supported) return { state: 'auto', text: 'Номер присвоится при сохранении по схеме объекта.' }
     if (!schemeNext) return { state: 'no-code', text: 'У объекта нет кода — договор сохранится без номера. Код задаёт администратор: «Документы» → «Нумерация договоров».' }
     // «б/н», «без номера», прочерк — для базы пустой номер: она выдаст свой.
-    if (numberManual && typed) return { state: 'auto', text: `Это не номер — при сохранении присвоится по счётчику ${schemeNext.year} года (код ${schemeNext.code}): ${schemeNumber}.` }
+    if (numberManual && typed && !fullNumberKey(typed)) return { state: 'auto', text: `Это не номер — при сохранении присвоится по счётчику ${schemeNext.year} года (код ${schemeNext.code}): ${schemeNumber}.` }
     return { state: 'auto', text: `Предварительный номер: присвоится при сохранении по счётчику ${schemeNext.year} года (код ${schemeNext.code}).${numberTypable ? ' Можно вписать свой.' : ''}` }
   })()
   const handleNumberInput = (e) => {

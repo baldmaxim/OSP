@@ -438,14 +438,18 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
   const colleague = (page, id, over) => page.evaluate(([x, patch]) => Object.assign(window.__fakeDb.contracts.find((c) => c.id === x), patch), [id, over])
   const STALE = 'Ошибка: Номер договора уже изменили — откройте договор заново'
 
-  // «Присвоить» из открытой формы, а номер тем временем вписал коллега: база отказывает, набранное в форме остаётся, и повторное
-  // сохранение чужой номер не трогает — ни у договора без номера, ни там, где поле стёрли ради «Присвоить».
-  for (const [who, query, id, before] of [['юрист, номера не было', LAWYER, 5, ''], ['администратор, номер стёрт ради «Присвоить»', AUTO, 1, '1/26']]) {
+  // «Присвоить» из открытой формы, а номер тем временем вписал коллега: база отказывает, набранное в форме остаётся, кроме номера, и
+  // повторное сохранение чужой номер не трогает — ни у договора без номера, ни там, где поле стёрли или вписали в него другое.
+  for (const [who, query, id, before, typed] of [
+    ['юрист, номера не было', LAWYER, 5, '', null],
+    ['администратор, номер стёрт ради «Присвоить»', AUTO, 1, '1/26', ''],
+    ['юрист, вписан номер другого объекта', LAWYER, 1, '1/26', `ЮГ-ДП-${YY}-019`],
+  ]) {
     it(`«Присвоить» из старой формы, ${who}: отказ, набранное на месте, чужой номер цел`, async () => {
       const { page, errors, dialogs, close } = await open(query)
       try {
         await openEdit(page, id)
-        if (before) await page.locator(NUMBER).fill('')
+        if (typed !== null) await page.locator(NUMBER).fill(typed)
         await page.locator(KIND).selectOption('lease')
         await page.locator('.cnum-apply').click()
         await page.locator('.modal textarea[name="work_name"]').fill(`Работы ${id}, уточнённые`)
@@ -783,6 +787,62 @@ describe('Договоры: вид договора', { skip: !launch && 'Нет
       } finally { await close() }
     })
   }
+
+  // Пока колонки не проверены, поле номера открыто всем. После проверки у того, кто номер не вписывает, набранное не остаётся.
+  const retry = async (page) => {
+    await page.evaluate(() => { window.__probeFails = false })
+    await page.locator('.modal form .cnum-block button', { hasText: 'Повторить' }).click()
+    await page.locator(KIND).waitFor()
+  }
+  it('юрист набрал номер, пока колонки не были проверены: после проверки в поле — предварительный, у внесённого — прежний', async () => {
+    const { page, errors, dialogs, close } = await open(LAWYER, { init: probeFails })
+    try {
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await pickCounterparty(page)
+      await page.locator(NUMBER).fill('15/26')
+      await retry(page)
+      await preview(page, NO(5))
+      assert.equal(await page.locator(NUMBER).getAttribute('readonly'), '')
+      assert.equal(await hint(page), `Предварительный номер: присвоится при сохранении по счётчику 20${YY} года (код СЕВ).`)
+      await submit(page)
+      await saved(page)
+      assert.deepEqual(await inserted(page), { number: NO(5), source: 'scheme', kind: 'podryad' })
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+    const edit = await open(LAWYER, { init: probeFails })
+    try {
+      await openEdit(edit.page, 7)
+      await edit.page.locator(NUMBER).fill('15/26')
+      await retry(edit.page)
+      await preview(edit.page, NO(4))
+      assert.equal(await hint(edit.page), 'Номер присвоен по схеме объекта — меняет администратор.')
+      await submit(edit.page)
+      await saved(edit.page)
+      assert.deepEqual(await row(edit.page, 'ctr-7'), { number: NO(4), source: 'scheme', kind: 'podryad' })
+      assert.deepEqual(edit.dialogs, [])
+      assert.deepEqual(edit.errors, [])
+    } finally { await edit.close() }
+  })
+
+  it('администратор набрал номер, пока колонки не были проверены: после проверки он остаётся', async () => {
+    const { page, errors, dialogs, close } = await open(AUTO, { init: probeFails })
+    try {
+      await openForm(page)
+      await pickObject(page, 'Северный квартал')
+      await pickCounterparty(page)
+      await page.locator(NUMBER).fill('15/26')
+      await retry(page)
+      assert.equal(await page.locator(NUMBER).inputValue(), '15/26')
+      assert.equal(await hint(page), 'Свой номер — не по схеме объекта.')
+      await submit(page)
+      await saved(page)
+      assert.deepEqual(await inserted(page), { number: '15/26', source: 'manual', kind: 'podryad' })
+      assert.deepEqual(dialogs, [])
+      assert.deepEqual(errors, [])
+    } finally { await close() }
+  })
 
   it('колонки не проверены: «Повторить» в форме', async () => {
     const { page, errors, close } = await open(LAWYER, { init: probeFails })
