@@ -1,0 +1,319 @@
+// Управление на досках «Заявок на проверку ДП/ДС» и «Заявок на ДС» общими компонентами: меню карточки с клавиатуры и на телефоне,
+// повторное нажатие на «⋮», фокус после «Переместить» и «Удалить», списки и меню поверх окна заявки, вкладки окна ДП/ДС. Стенд
+// tests/tender/ui; сами компоненты — в shared-ui-controls.test.mjs, вкладки окна ДС — в dc-request-window-tabs.test.mjs.
+import { describe, it, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { chromium } from 'playwright'
+import { startStand, browserLaunchOptions, REPO } from './lib/stand.mjs'
+
+const launch = browserLaunchOptions()
+const DP = 'route=/doc-check-requests&docCheck=1&docCheckMd=1&latency=0'
+const DC = 'route=/dc-requests&dcStats=1&dcBoard=1&dcSto=1&dcSubmission=1&dcSubResp=1&dcTalk=1&docCheckMd=1&latency=0&shell=1'
+
+describe('Заявки ДП/ДС и ДС: меню, вкладки и списки поверх окна', { skip: !launch && 'Нет Chromium/Chrome/Edge', timeout: 900000 }, () => {
+  let stand
+  let browser
+  before(async () => {
+    stand = await startStand(REPO)
+    browser = await chromium.launch({ ...launch, headless: true })
+  })
+  after(async () => {
+    await browser?.close()
+    await stand?.server.close()
+  })
+
+  // confirm: что отвечать на вопрос браузера (view.answer).
+  const run = async (query, body, { width = 1600, height = 1000, phone = false } = {}) => {
+    const context = await browser.newContext({ locale: 'ru-RU', viewport: { width, height }, isMobile: phone, hasTouch: phone })
+    const page = await context.newPage()
+    page.setDefaultTimeout(15000)
+    page.setDefaultNavigationTimeout(120000)
+    const errors = []
+    const view = { page, answer: true }
+    page.on('pageerror', e => errors.push(e.message))
+    page.on('dialog', d => (view.answer ? d.accept() : d.dismiss()).catch(() => {}))
+    try {
+      await page.goto(`${stand.url}?${query}`)
+      await page.locator('.dc-board .dc-card').first().waitFor({ timeout: 120000 })
+      await body(view)
+      assert.deepEqual(errors, [])
+    } finally { await context.close().catch(() => {}) }
+  }
+
+  const card = (page, id) => page.locator(`.dc-board .dc-card[data-id="${id}"]`)
+  const more = (page, id) => card(page, id).locator('.dc-card-more')
+  const menu = page => page.getByRole('menu', { name: 'Действия с заявкой' })
+  const focusedText = page => page.evaluate(() => document.activeElement.textContent)
+  // Где фокус: «⋮» или название карточки, сама доска или что-то другое.
+  const focus = page => page.evaluate(() => {
+    const el = document.activeElement
+    const id = el.closest('.dc-card')?.dataset.id
+    if (id) return `${id}:${el.classList.contains('dc-card-more') ? 'more' : el.classList.contains('dc-card-title') ? 'title' : el.tagName}`
+    return el.classList.contains('dc-board') ? 'board' : el.tagName
+  })
+  const settle = page => page.waitForTimeout(150)
+
+  // Меню открыто с клавиатуры: ходим стрелками, Home и End; Escape и Tab возвращают на «⋮».
+  async function walkMenu(page, id, current) {
+    await more(page, id).focus()
+    await page.keyboard.press('Enter')
+    await menu(page).waitFor()
+    const all = await menu(page).getByRole('menuitem').allTextContents()
+    const enabled = await menu(page).locator('[role="menuitem"]:not(:disabled)').allTextContents()
+    assert.ok(all.includes(current) && !enabled.includes(current), `текущая колонка «${current}» выключена`)
+    assert.equal(await focusedText(page), 'Открыть заявку')
+    const seen = []
+    for (let i = 0; i < enabled.length; i++) {
+      seen.push(await focusedText(page))
+      await page.keyboard.press('ArrowDown')
+    }
+    assert.deepEqual(seen, enabled, 'стрелка вниз проходит все доступные пункты по порядку')
+    assert.equal(await focusedText(page), 'Открыть заявку', 'с последнего — на первый')
+    await page.keyboard.press('ArrowUp')
+    assert.equal(await focusedText(page), enabled.at(-1), 'с первого вверх — на последний')
+    await page.keyboard.press('Home')
+    assert.equal(await focusedText(page), enabled[0])
+    await page.keyboard.press('End')
+    assert.equal(await focusedText(page), enabled.at(-1))
+    for (const key of ['Escape', 'Tab', 'Shift+Tab']) {
+      if (!(await menu(page).count())) await page.keyboard.press('Enter')
+      await menu(page).waitFor()
+      await page.keyboard.press(key)
+      await menu(page).waitFor({ state: 'detached' })
+      assert.equal(await focus(page), `${id}:more`, key)
+    }
+    await page.keyboard.press('Enter')
+    await menu(page).waitFor()
+  }
+  // Дойти стрелками до пункта и выбрать его.
+  async function choose(page, label) {
+    for (let i = 0; i < 20 && (await focusedText(page)) !== label; i++) await page.keyboard.press('ArrowDown')
+    assert.equal(await focusedText(page), label)
+    await page.keyboard.press('Enter')
+    await menu(page).waitFor({ state: 'detached' })
+  }
+
+  async function toggleMenu(page, id, other) {
+    await more(page, id).click()
+    await menu(page).waitFor()
+    await more(page, id).click()
+    await settle(page)
+    assert.equal(await menu(page).count(), 0, 'повторное нажатие закрывает меню')
+    assert.equal(await focus(page), `${id}:more`)
+    await more(page, id).click()
+    await menu(page).waitFor()
+    // Нажали на «⋮» другой карточки — меню переезжает к ней.
+    await more(page, other).click()
+    await settle(page)
+    assert.equal(await menu(page).count(), 1)
+    await more(page, other).click()
+    await settle(page)
+    assert.equal(await menu(page).count(), 0, 'это было меню второй карточки')
+  }
+
+  it('ДП/ДС: меню карточки только с клавиатуры', async () => {
+    await run(DP, async ({ page }) => {
+      await walkMenu(page, 'dcr-1', 'Новые заявки')
+      await choose(page, 'Загрузка в 1С')
+      await page.waitForFunction(() => window.__fakeDb.doc_check_requests.find(r => r.id === 'dcr-1').status === 'accounting')
+      await page.locator('.dc-column[data-status="accounting"] .dc-card[data-id="dcr-1"]').waitFor()
+    })
+  })
+
+  it('ДС: меню карточки только с клавиатуры', async () => {
+    await run(DC, async ({ page }) => {
+      await walkMenu(page, 'd1', 'Проверка по договору')
+      await choose(page, 'Открыть заявку')
+      await page.locator('.dcb-window').waitFor()
+    })
+  })
+
+  it('ДП/ДС: повторное нажатие на «⋮» закрывает меню', async () => {
+    await run(DP, async ({ page }) => { await toggleMenu(page, 'dcr-1', 'dcr-2') })
+  })
+
+  it('ДС: повторное нажатие на «⋮» закрывает меню', async () => {
+    await run(DC, async ({ page }) => { await toggleMenu(page, 'd1', 'd2') })
+  })
+
+  it('ДС: после «Переместить» и «Удалить» фокус — на названии или на доске; перешли на «⋮» сами — там и остаётся', async () => {
+    await run(DC, async (view) => {
+      const { page } = view
+      // Заявки перечитали (возврат на вкладку браузера спустя минуту): доска перерисовывается, фокус она не трогает.
+      const reread = async (text) => {
+        await page.evaluate((value) => {
+          window.__fakeDb.dc_requests.find(r => r.id === 'd1').works_description = value
+          window.__fakeTouch('dc_requests')
+          const now = Date.now.bind(Date)
+          Date.now = () => now() + 61000
+          document.dispatchEvent(new Event('visibilitychange'))
+        }, text)
+        await card(page, 'd1').locator('.dc-card-notes', { hasText: text }).waitFor({ state: 'attached' })
+        await settle(page)
+      }
+      const openByKey = async (id) => {
+        await more(page, id).focus()
+        await page.keyboard.press('Enter')
+        await menu(page).waitFor()
+      }
+      // Удаление отменили: карточка та же, «⋮» та же.
+      view.answer = false
+      await openByKey('d2')
+      await choose(page, 'Удалить')
+      await settle(page)
+      assert.equal(await focus(page), 'd2:title', 'удаление отменили')
+      await page.keyboard.press('Tab')
+      assert.equal(await focus(page), 'd2:more')
+      await reread('Первая правка')
+      assert.equal(await focus(page), 'd2:more', 'ушли с названия сами')
+      // Перенос.
+      view.answer = true
+      await openByKey('d2')
+      await choose(page, 'В работе')
+      await page.locator('.dc-column[data-status="in_work"] .dc-card[data-id="d2"]').waitFor()
+      await settle(page)
+      assert.equal(await focus(page), 'd2:title', 'после переноса')
+      await openByKey('d2')
+      await choose(page, 'Удалить')
+      await card(page, 'd2').waitFor({ state: 'detached' })
+      await settle(page)
+      assert.equal(await focus(page), 'board', 'после удаления')
+    })
+  })
+
+  // Список или меню поверх окна: Escape и щелчок мимо закрывают только его. escapeCloses — окно само закрывается по Escape и
+  // щелчку мимо (ДС): тогда следующее нажатие закрывает и его.
+  async function above(page, window, name, { open, popup, escapeCloses, reopen }) {
+    for (const way of ['Escape', 'щелчок мимо']) {
+      const act = () => (way === 'Escape' ? page.keyboard.press('Escape') : page.mouse.click(3, 3))
+      await open()
+      await popup().waitFor()
+      await act()
+      await popup().waitFor({ state: 'detached' })
+      await settle(page)
+      assert.equal(await window.count(), 1, `${name}: ${way} закрывает только его`)
+      if (!escapeCloses) continue
+      await act()
+      await window.waitFor({ state: 'detached' })
+      await reopen()
+    }
+  }
+
+  const list = page => page.locator('.fdrop-panel')
+  const moveMenu = page => page.getByRole('menu', { name: /^Перенести: / })
+  const mdMenu = page => page.getByRole('menu', { name: /^Файл \.md: / })
+  // «⇅» с мышью видна только в фокусе — открываем с клавиатуры.
+  const openMove = window => () => window.locator('.rq-doc-move').first().press('Enter')
+
+  // Открытый список: фокус в поле поиска, на кнопке списка и на пункте.
+  const places = (page, trigger) => [
+    ['поиск', async () => { await trigger.click(); await page.locator('.fdrop-search').waitFor(); assert.equal(await page.evaluate(() => document.activeElement.className), 'fdrop-search') }],
+    ['кнопка', async () => { await trigger.click(); await list(page).waitFor(); await trigger.focus() }],
+    ['пункт', async () => { await trigger.click(); await list(page).locator('.fdrop-option').first().focus() }],
+  ]
+
+  it('ДП/ДС: Escape и щелчок мимо при раскрытом списке, меню «.md» и «Перенести в…» окно заявки не трогают', async () => {
+    await run(DP, async ({ page }) => {
+      await card(page, 'dcr-2').locator('.dc-card-title').click()
+      const window = page.locator('.dc-detail-modal')
+      await window.locator('.dcr-doc-chip').first().waitFor()
+      const status = window.locator('.dc-status-picker .fdrop-trigger')
+      await above(page, window, 'статус', { open: () => status.click(), popup: () => list(page) })
+      for (const [where, open] of places(page, window.locator('.dc-assign-picker .fdrop-trigger').first())) {
+        await above(page, window, `исполнители, фокус — ${where}`, { open, popup: () => list(page) })
+      }
+      await above(page, window, 'меню «.md»', { open: () => window.locator('.dc-file-md.is-on').first().click(), popup: () => mdMenu(page) })
+      await above(page, window, '«Перенести в…»', { open: openMove(window), popup: () => moveMenu(page) })
+    })
+  })
+
+  it('ДС: Escape и щелчок мимо при открытом меню «.md» и «Перенести в…» закрывают только их, следующий — окно', async () => {
+    await run(DC, async ({ page }) => {
+      const window = page.locator('.dcb-window')
+      const openWindow = async () => {
+        await card(page, 'd2').locator('.dc-card-title').click()
+        await window.locator('.dcr-doc-chip').first().waitFor()
+      }
+      await openWindow()
+      await window.locator('input[aria-label="Файл .md: Было-стало.pdf"]').setInputFiles({ name: 'расчёт.md', mimeType: 'text/markdown', buffer: Buffer.from('# Расчёт') })
+      const md = window.locator('.dc-file-md.is-on')
+      await md.waitFor()
+      await above(page, window, 'меню «.md»', { open: () => md.click(), popup: () => mdMenu(page), escapeCloses: true, reopen: openWindow })
+      await above(page, window, '«Перенести в…»', { open: openMove(window), popup: () => moveMenu(page), escapeCloses: true, reopen: openWindow })
+    })
+  })
+
+  // Список «Ответственный» на вкладке «ОКС» — с поиском; его правит отдел по удорожанию.
+  it('ДС: Escape и щелчок мимо при раскрытом списке на «ОКС» закрывают только его', async () => {
+    await run(`${DC}&asRole=udorojanie&asUser=ud-2&noEdit=dc_requests`, async ({ page }) => {
+      const window = page.locator('.dcb-window')
+      const toOks = async () => {
+        await card(page, 'd2').locator('.dc-card-title').click()
+        await window.getByRole('tab', { name: 'ОКС' }).click()
+      }
+      await toOks()
+      for (const [where, open] of places(page, window.locator('.dcb-oks .dcr-resp-fdrop .fdrop-trigger'))) {
+        await above(page, window, `ответственный ОКС, фокус — ${where}`, { open, popup: () => list(page), escapeCloses: true, reopen: toOks })
+      }
+    })
+  })
+
+  it('ДП/ДС: вкладки окна — стрелки, Home, End и панели', async () => {
+    await run(DP, async ({ page }) => {
+      await card(page, 'dcr-2').locator('.dc-card-title').click()
+      const window = page.locator('.dc-detail-modal')
+      await window.waitFor()
+      const tab = name => window.getByRole('tab', { name, exact: true })
+      const state = () => window.evaluate((root) => {
+        const selected = root.querySelector('[role="tab"][aria-selected="true"]')
+        const panels = [...root.querySelectorAll('[role="tabpanel"]')]
+        return {
+          selected: selected.textContent, focused: document.activeElement.textContent, panels: panels.length,
+          linked: panels[0].id === selected.getAttribute('aria-controls') && panels[0].getAttribute('aria-labelledby') === selected.id,
+          others: [...root.querySelectorAll('[role="tab"][aria-selected="false"]')].map(el => el.getAttribute('aria-controls')),
+        }
+      })
+      const at = name => ({ selected: name, focused: name, panels: 1, linked: true, others: [null] })
+      assert.equal(await window.getByRole('tablist', { name: 'Разделы заявки' }).count(), 1)
+      await tab('Общая').focus()
+      for (const [key, name] of [['ArrowRight', 'История'], ['ArrowRight', 'Общая'], ['ArrowLeft', 'История'], ['Home', 'Общая'], ['End', 'История']]) {
+        await page.keyboard.press(key)
+        assert.deepEqual(await state(), at(name), key)
+        assert.equal(await window.locator('.dc-info').count(), name === 'Общая' ? 1 : 0, key)
+      }
+      await window.locator('.dc-history, .dc-muted', { hasText: /./ }).first().waitFor()
+    })
+  })
+
+  // Телефон: меню целиком на экране, пункты под палец, перенос и закрытие повторным нажатием.
+  async function phoneMenu(page, id, label) {
+    await more(page, id).scrollIntoViewIfNeeded()
+    await page.waitForTimeout(400)
+    await more(page, id).tap()
+    await menu(page).waitFor()
+    const box = await menu(page).boundingBox()
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 390 && box.y + box.height <= 844, JSON.stringify(box))
+    await more(page, id).tap()
+    await settle(page)
+    assert.equal(await menu(page).count(), 0, 'повторное нажатие')
+    await more(page, id).tap()
+    await menu(page).getByRole('menuitem', { name: label, exact: true }).tap()
+    await menu(page).waitFor({ state: 'detached' })
+  }
+  const PHONE = { width: 390, height: 844, phone: true }
+
+  it('ДП/ДС: меню карточки на телефоне', async () => {
+    await run(DP, async ({ page }) => {
+      await phoneMenu(page, 'dcr-1', 'В работе')
+      await page.locator('.dc-column[data-status="in_progress"] .dc-card[data-id="dcr-1"]').waitFor()
+    }, PHONE)
+  })
+
+  it('ДС: меню карточки на телефоне', async () => {
+    await run(DC, async ({ page }) => {
+      await phoneMenu(page, 'd2', 'В работе')
+      await page.locator('.dc-column[data-status="in_work"] .dc-card[data-id="d2"]').waitFor()
+    }, PHONE)
+  })
+})
