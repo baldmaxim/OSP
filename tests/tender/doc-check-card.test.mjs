@@ -254,7 +254,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     const { page, errors, close } = await openPage()
     try {
       const modal = await openCard(page, 'dcr-2')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.deepEqual(await modal.locator('.dc-box-head').evaluateAll((els) => els.map((e) => e.firstChild.textContent)),
         ['Примечание', 'Документы', 'Срок и метки', 'Статус', 'Исполнители', 'Согласование ПСДЦ', 'Создание', 'Larix'])
       const cols = await modal.locator('.dc-info-col').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)))
@@ -921,7 +921,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       const c = card(page, 'dcr-2')
       assert.deepEqual(await c.locator('.dc-avatar').allTextContents(), ['ЮМ'], 'поля 20261113 на месте')
       const modal = await openCard(page, 'dcr-3')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.equal(await modal.locator('.dc-general-talk').count(), 0)
       assert.equal(await modal.locator('.dc-assign').count(), 1, 'назначать можно — это поля 20261113')
       await modal.getByRole('button', { name: 'Изменить' }).click()
@@ -946,7 +946,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     try {
       assert.match(await page.locator('.dc-note').textContent(), /20261113_doc_check_board/)
       const modal = await openCard(page, 'dcr-3')
-      assert.deepEqual(await modal.locator('.dc-detail-tab').allTextContents(), ['Общая', 'История'])
+      assert.deepEqual(await modal.getByRole('tab').allTextContents(), ['Общая', 'История'])
       assert.equal(await modal.locator('.dc-assign, .dc-general-talk').count(), 0)
       await modal.locator('.rq-part').nth(1).waitFor()
       assert.deepEqual(errors, [])
@@ -960,7 +960,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
     try {
       const modal = await openCard(page, 'dcr-2')
       await modal.locator('.dcr-doc-chip').first().waitFor()
-      const tabs = await modal.locator('.dc-detail-tab').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
+      const tabs = await modal.getByRole('tab').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top))
       assert.equal(new Set(tabs.map(Math.round)).size, 1, 'вкладки — в один ряд')
       const close1 = await modal.locator('.modal-close').boundingBox()
       const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.modal-close') != null, { x: close1.x + close1.width / 2, y: close1.y + close1.height / 2 })
@@ -975,11 +975,11 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
 
       // Длинная переписка: ряд вкладок не сжимается по высоте, поле ввода — 16 px (иначе Safari увеличивает страницу).
       const talk = await openCard(page, 'dcr-3')
-      const tabHeight = (await talk.locator('.dc-detail-tabs').boundingBox()).height
+      const tabHeight = (await talk.locator('.sh-tabs').boundingBox()).height
       await talk.locator('.dc-talk-msg').nth(31).waitFor()
       const field = talk.getByRole('textbox', { name: 'Новое сообщение' })
       await field.scrollIntoViewIfNeeded()
-      assert.equal((await talk.locator('.dc-detail-tabs').boundingBox()).height, tabHeight)
+      assert.equal((await talk.locator('.sh-tabs').boundingBox()).height, tabHeight)
       const fb = await field.boundingBox()
       assert.ok(fb.y + fb.height <= 780, 'поле ввода на экране')
       assert.equal(await field.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)), 16)

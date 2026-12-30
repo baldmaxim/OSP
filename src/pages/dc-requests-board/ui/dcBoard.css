@@ -102,6 +102,6 @@
   .dcb-window .dc-detail-head { flex-wrap: wrap; }
   .dcb-win-actions { width: 100%; --ui-control-h: 2.375rem; }
   .dcb-win-actions .modal-close { margin-left: auto; }
-  .dcb-window .dc-detail-tab { min-height: 2.5rem; }
+  .dcb-window .dcb-tabs { --sh-tab-min-h: 2.5rem; }
   .dcb-more { min-height: 2.5rem; }
 }

@@ -4,6 +4,7 @@ import { blockStrayDrop } from '../../../components/discussion/blockStrayDrop'
 import { confirmDropDraft, draftKey } from '../../../components/discussion/draftStore'
 import useDiscussion from '../../../components/discussion/useDiscussion'
 import { IconPencil } from '../../../components/icons/ActionIcons'
+import { Tabs, tabPanelProps } from '../../../shared/ui/tabs'
 import { dcRequestTalk } from '../../../services/dcRequestTalk'
 import { postedChatFiles } from '../../../utils/discussion'
 import '../../../components/requests/requestWindow.css'
@@ -47,7 +48,8 @@ function keepTab(e, node) {
 export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onClose, left, right, oks = null, history, initialTab = 'general', talk = null }) {
   const ref = useRef(null)
   const titleId = useId()
-  const tabs = [{ key: 'general', label: 'Общая' }, oks && { key: 'oks', label: 'ОКС' }, { key: 'history', label: 'История' }].filter(Boolean)
+  // «Общая» остаётся в DOM скрытой (mounted): в ней переписка с набранным.
+  const tabs = [{ key: 'general', label: 'Общая', mounted: true }, oks && { key: 'oks', label: 'ОКС' }, { key: 'history', label: 'История' }].filter(Boolean)
   const [picked, setPicked] = useState(initialTab)
   const tab = picked === 'oks' && !oks ? 'general' : picked
   const onGeneral = tab === 'general'
@@ -142,16 +144,6 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
     else if (onGeneral && talkShown) awayCount.current = comments.length
     setPicked(key)
   }
-  // Стрелки, Home и End переходят между вкладками.
-  const onTabKey = (e) => {
-    const at = tabs.findIndex(t => t.key === tab)
-    const next = { ArrowRight: (at + 1) % tabs.length, ArrowLeft: (at + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key]
-    if (next === undefined) return
-    e.preventDefault()
-    select(tabs[next].key)
-    e.currentTarget.children[next].focus()
-  }
-  const panel = key => ({ id: `${titleId}-${key}`, role: 'tabpanel', 'aria-labelledby': `${titleId}-${key}-tab` })
 
   return (
     <div className="doc-check-page dcb-window-host">
@@ -167,16 +159,8 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
               <button type="button" className="modal-close" aria-label="Закрыть" onClick={closeAsking}>×</button>
             </div>
           </div>
-          <div className="dc-detail-tabs" role="tablist" aria-label="Разделы заявки" onKeyDown={onTabKey}>
-            {tabs.map(t => (
-              <button
-                key={t.key} type="button" role="tab" id={`${titleId}-${t.key}-tab`} aria-selected={tab === t.key}
-                aria-controls={tab === t.key || t.key === 'general' ? `${titleId}-${t.key}` : undefined}
-                className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`} onClick={() => select(t.key)}
-              >{t.label}</button>
-            ))}
-          </div>
-          <div {...panel('general')} className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`} hidden={!onGeneral}>
+          <Tabs className="dcb-tabs" tabs={tabs} value={tab} onChange={select} label="Разделы заявки" idPrefix={titleId} />
+          <div {...tabPanelProps(titleId, 'general')} className={`dc-detail-body${talk ? ' dc-general has-talk' : ''}`} hidden={!onGeneral}>
             <div className={talk ? 'dc-general-main' : undefined}>
               <div className="dc-info"><div className="dc-info-col">{left({ chatFiles, talkReady: !!talk && state === 'ready' })}</div><div className="dc-info-col">{right}</div></div>
             </div>
@@ -191,8 +175,8 @@ export default function DcRequestWindow({ cardId, title, sub, layer, onEdit, onC
             )}
           </div>
           {/* На этих вкладках может не быть ни одного элемента под Tab — фокус берёт сама вкладка: тогда её листают клавишами. */}
-          {tab === 'oks' && <div {...panel('oks')} className="dc-detail-body" tabIndex={0}>{oks}</div>}
-          {tab === 'history' && <div {...panel('history')} className="dc-detail-body" tabIndex={0}>{history}</div>}
+          {tab === 'oks' && <div {...tabPanelProps(titleId, 'oks')} className="dc-detail-body" tabIndex={0}>{oks}</div>}
+          {tab === 'history' && <div {...tabPanelProps(titleId, 'history')} className="dc-detail-body" tabIndex={0}>{history}</div>}
         </div>
       </div>
     </div>

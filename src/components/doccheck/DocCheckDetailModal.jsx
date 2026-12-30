@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { db, signal } from '../../api'
 import { fetchAllRows } from '../../utils/fetchAllRows'
 import { counterpartyLabeler } from '../../utils/counterpartyIdentity'
 import FilterDropdown from '../FilterDropdown'
+import { Tabs, tabPanelProps } from '../../shared/ui/tabs'
 import { blockStrayDrop } from '../discussion/blockStrayDrop'
 import { confirmDropDraft, draftKey, isUnsent, readDraft } from '../discussion/draftStore'
 import useDiscussion from '../discussion/useDiscussion'
@@ -97,6 +98,11 @@ const EVENT_LABEL = {
 }
 const FILE_EVENTS = new Set(['file_attached', 'file_removed', 'file_renamed', 'file_moved', 'file_replaced'])
 
+const TABS = [
+  { key: 'general', label: 'Общая' },
+  { key: 'history', label: 'История' },
+]
+
 // Строка истории о файле: что и где (описание пишет база), размер — если он есть.
 function fileHistoryText(h) {
   const file = h.new_value || h.old_value || {}
@@ -153,6 +159,7 @@ export default function DocCheckDetailModal({
   // «ИИ-анализ» — юристу и администратору; сам доступ проверяет сервер.
   const canAi = isAdmin || isSuperAdmin || role === 'lawyer'
   const [tab, setTab] = useState('general')
+  const tabId = useId()
   // Файлы меняли — после закрытия окна перечитать, сколько их у заявки (скрепка на карточке доски).
   const filesChanged = useRef(false)
   const markFilesChanged = useCallback(() => { filesChanged.current = true }, [])
@@ -272,11 +279,6 @@ export default function DocCheckDetailModal({
   const postedIds = useMemo(() => postedChatFileIds(comments), [comments])
   const [fileCount, setFileCount] = useState(null)
 
-  const tabs = [
-    { key: 'general', label: 'Общая' },
-    { key: 'history', label: 'История' },
-  ]
-
   return (
     <div className="modal-overlay">
       <div className="modal dc-detail-modal" role="dialog" aria-modal="true" aria-label={cardTitle(request)} {...blockStrayDrop}>
@@ -298,22 +300,9 @@ export default function DocCheckDetailModal({
           <button className="modal-close" onClick={close} aria-label="Закрыть">×</button>
         </div>
 
-        <div className={`dc-detail-tabs${canAi ? ' has-ai' : ''}`}>
-          <div className="dc-detail-tablist" role="tablist">
-            {tabs.map(t => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={tab === t.key}
-                className={`dc-detail-tab${tab === t.key ? ' is-active' : ''}`}
-                onClick={() => setTab(t.key)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          {canAi && (
+        <Tabs
+          tabs={TABS} value={tab} onChange={setTab} label="Разделы заявки" idPrefix={tabId}
+          aside={canAi && (
             <DocCheckAiAnalysis
               requestId={request.id}
               title={[requestIdLabel(request), cardTitle(request)].filter(Boolean).join(' · ')}
@@ -321,9 +310,10 @@ export default function DocCheckDetailModal({
               refreshKey={refreshKey}
             />
           )}
-        </div>
+        />
 
-        <div className={`dc-detail-body${tab === 'general' ? ` dc-general${hasCardFields ? ' has-talk' : ''}` : ''}`}>
+        {/* Панель одна на обе вкладки: id и подпись — от выбранной. */}
+        <div {...tabPanelProps(tabId, tab)} className={`dc-detail-body${tab === 'general' ? ` dc-general${hasCardFields ? ' has-talk' : ''}` : ''}`}>
           {tab === 'general' && (
             <div className="dc-general-main">
               <div className="dc-info">
