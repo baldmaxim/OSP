@@ -153,7 +153,7 @@ describe('Исполнители и создание заявки в брауз�
       assert.match(await modal.locator('.dc-box', { hasText: 'Исполнители' }).textContent(), /Не назначены/)
       await modal.locator('.modal-close').click()
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       const text = await page.locator('.dc-table').textContent()
       assert.doesNotMatch(text, /Петров|Сидорова|Пользователь удалён/)
       assert.match(text, /Юристова Мария Андреевна/)

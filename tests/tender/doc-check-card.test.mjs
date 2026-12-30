@@ -299,7 +299,7 @@ describe('Окно заявки на проверку ДП/ДС в браузе�
       assert.equal(await modal.getByRole('tab', { name: /Шаги|Документы|Обсуждение/ }).count(), 0)
       assert.equal(await modal.locator('.dc-steps, .dc-step-handle').count(), 0)
       await modal.locator('.modal-close').click()
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       assert.equal(await stepReads(page), 0)
       assert.deepEqual(errors, [])

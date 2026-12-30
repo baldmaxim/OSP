@@ -4,7 +4,6 @@
 @media (min-width: 769px) { .doc-check-page .dcb-board > .dc-column { flex: 1 1 0; min-width: 16rem; max-width: 30rem; } }
 
 .dcb-by { display: inline-flex; align-items: center; gap: 0.375rem; margin-right: 0.375rem; font-size: var(--ui-th); font-weight: 500; color: var(--text-secondary); }
-.dcb-by .dc-view-btn { padding: 0 0.625rem; font-size: var(--ui-th); }
 .dcb-note { font-size: var(--ui-hint); line-height: var(--ui-hint-lh); color: var(--text-secondary); }
 
 /* Перенос пишется: следующий не начать. */
@@ -91,15 +90,13 @@
 .doc-check-page .dc-head a.dc-mode-toggle, .doc-check-page .dc-toolbar a.dc-mode-toggle { text-decoration: none; }
 
 /* «Доска | Реестр» в шапке реестра. */
-.dc-requests-page .registry-header .dc-view-switch { margin-right: auto; margin-left: 0.5rem; }
+.dc-requests-page .registry-header .dc-views { margin-right: auto; margin-left: 0.5rem; }
 
 @media (max-width: 768px) { .dc-requests-page .modal-overlay { z-index: 1260; } }
 @media (max-width: 640px) {
   .dcb-toolbar { gap: 0.5rem; }
   .dcb-by { flex: 1 1 100%; margin: 0; }
   .dcb-by > span { display: none; }
-  .dcb-by .dc-view-switch { flex: 1; }
-  .dcb-by .dc-view-btn { flex: 1; padding: 0 0.25rem; }
   .dcb-modes { flex-wrap: wrap; }
   .doc-check-page .dcb-window.modal { width: 100%; height: 100%; max-height: none; border: 0; }
   .dcb-window .dc-detail-head { flex-wrap: wrap; }

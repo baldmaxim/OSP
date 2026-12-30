@@ -19,7 +19,7 @@ const T = 'tenders=10&items=20&cps=2&latency=0'
 
 // «ВОРы и РД» — вне рабочего слоя (корень .cost-plans-page.vors-page, без .ui-work): линию даёт CostPlansPage.css.
 const OUTSIDE_LAYER = ['«ВОРы и РД»', `route=/vors&${T}`, 'table.vors-table']
-const registryTab = (page) => page.getByRole('tab', { name: 'Реестр' }).click()
+const registryTab = (page) => page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
 // [название, адрес стенда, селектор таблицы, шаг перед замером]
 const WORK_TABLES = [
   ['реестр тендеров', `route=/tenders/construction&${T}`, 'table.tp-grid'],

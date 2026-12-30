@@ -11,6 +11,7 @@ import DpRecipientsModal from '../components/dpRequests/DpRecipientsModal'
 import { panByDrag } from '../components/doccheck/boardGestures'
 import FilterDropdown from '../components/FilterDropdown'
 import IconTile from '../components/IconTile'
+import { Segmented } from '../shared/ui/segmented'
 import { IconFilter, IconObject, IconSearch, IconUser } from '../components/icons/ToolbarIcons'
 import { IconArchive, IconCalendar, IconRestore, IconTrash } from '../components/icons/ActionIcons'
 import { IconDocCheck } from '../components/icons/NavIcons'
@@ -84,6 +85,7 @@ import './DocCheckRequestsPage.css'
 // переписке, «Согласование ПСДЦ», «прочитано» — в базе, у каждого своё.
 
 const VIEW_KEY = 'docCheckView'
+const VIEW_OPTIONS = [{ value: 'board', label: 'Доска' }, { value: 'list', label: 'Реестр' }]
 const QUIET_RELOAD_MS = 30000
 // Отметки «прочитано» этого браузера (до миграции 20270216) — для общего useDiscussionBoard.
 const BROWSER_READS = { peek: readLocalTalkReads, drop: dropLocalTalkReads, load: loadTalkReads, mark: markTalkRead, key: talkReadKey }
@@ -810,18 +812,7 @@ export default function DocCheckRequestsPage() {
           <IconTile tone="violet" className="page-icon-tile"><IconDocCheck /></IconTile>
           Заявки на проверку ДП/ДС
         </h2>
-        <div className="dc-view-switch" role="tablist" aria-label="Вид">
-          {[{ key: 'board', label: 'Доска' }, { key: 'list', label: 'Реестр' }].map(v => (
-            <button
-              key={v.key}
-              type="button"
-              role="tab"
-              aria-selected={view === v.key}
-              className={`dc-view-btn${view === v.key ? ' is-active' : ''}`}
-              onClick={() => setView(v.key)}
-            >{v.label}</button>
-          ))}
-        </div>
+        <Segmented className="dc-views" label="Вид" options={VIEW_OPTIONS} value={view} onChange={setView} />
         <div className="dc-search-wrap">
           <IconSearch size={15} />
           <input

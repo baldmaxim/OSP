@@ -98,7 +98,7 @@ describe('Заявки на проверку ДП/ДС: карточка, ста
       await card(page, 'dcr-2').click()
       assert.match(await modal(page).locator('.dc-box-text').first().textContent(), /нет ред\. формата договора/)
       await modal(page).locator('.modal-close').click()
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       assert.match(await page.locator('.dc-table .dc-row-notes').first().textContent(), /нет ред\. формата договора/)
       assert.deepEqual(errors, [])
     } finally { await close() }
@@ -107,7 +107,7 @@ describe('Заявки на проверку ДП/ДС: карточка, ста
   it('телефон: в карточке реестра примечания нет, поиск по нему находит; список статусов — в пределах экрана, текст целиком', async () => {
     const { page, errors, close } = await open('&shell=1', { viewport: { width: 390, height: 844 } })
     try {
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-search').fill('ред. формата')
       await page.locator('.dc-mcards .mcard[data-dc-open="dcr-2"]').waitFor()
       assert.equal(await page.locator('.dc-mcards .mcard').count(), 1)

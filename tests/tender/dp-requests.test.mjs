@@ -128,7 +128,7 @@ describe('Заключение ДП: страницы', { skip: !launch && 'Не
       const column = page.locator('.dc-column', { has: page.locator('.dc-column-title', { hasText: 'Новые заявки' }) })
       await column.locator('.dc-card[data-id="dcr-dpc-1"]').waitFor()
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       const row = page.locator('tr.dc-row', { hasText: 'Бизнес-центр «Нурлы»' }).filter({ hasText: 'Заключение ДП' })
       await row.waitFor()
       assert.match(await row.getAttribute('class'), /\bis-dp-conclusion\b/)

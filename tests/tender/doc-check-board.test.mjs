@@ -337,10 +337,10 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await page.locator('.dc-card[data-id="dcr-2"]').count(), 0)
 
       // Реестр сворачивание не трогает: в нём все заявки.
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       for (const id of ['dcr-1', 'dcr-2', 'dcr-3', 'dcr-6']) assert.equal(await page.locator(`tr[data-dc-open="${id}"]`).count(), 1, id)
-      await page.getByRole('tab', { name: 'Доска' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Доска', exact: true }).click()
       await page.locator('.dc-board').waitFor()
       assert.deepEqual(await collapsed(page), ['cancelled', 'no_iv_visa'])
       await page.locator('.dc-search').fill('Подрядчик')
@@ -539,7 +539,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await page.getByRole('button', { name: 'Свернуть колонку «Отмена заявки»' }).tap()
       assert.deepEqual(await collapsed(page), ['cancelled', 'no_iv_visa'])
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-mcards').waitFor()
       for (const id of ['dcr-1', 'dcr-3', 'dcr-6']) assert.equal(await page.locator(`.dc-mcard[data-dc-open="${id}"]`).count(), 1, id)
       assert.deepEqual(errors, [])
@@ -832,8 +832,8 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await page.locator('.dc-form-modal').count(), 0)
 
       await page.waitForTimeout(200)
-      await page.getByRole('tab', { name: 'Реестр' }).click()
-      await page.getByRole('tab', { name: 'Доска' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Доска', exact: true }).click()
       await page.locator('.dc-board').waitFor()
       assert.equal(await boardLeft(page), 50)
       assert.deepEqual(errors, [])
@@ -881,7 +881,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       await page.mouse.up()
       assert.equal(await boardLeft(page), 70)
       assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('dc-search')), true)
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       // В реестре доски нет — шапка ничего не двигает и не ломается.
       const head = await page.locator('.dc-head h2').boundingBox()
@@ -920,7 +920,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await modal.locator('.dc-detail-sub .dc-chip--id').textContent(), 'ID 2')
       await modal.locator('.modal-close').click()
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       assert.equal(await page.locator('.dc-table thead th').first().textContent(), 'ID')
       const ids = await page.locator('.dc-table tbody .dc-col-id').allTextContents()
@@ -939,7 +939,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       // Выборка с номером получила 42703 — страница прочитала полный набор без него: исполнители и письмо на месте.
       assert.ok(await page.evaluate(() => window.__supabaseStats.requests.some((r) => r.table === 'doc_check_requests' && r.missing === 'request_number')))
       assert.deepEqual(await column(page, 'in_progress').locator('.dc-card[data-id="dcr-2"] .dc-avatar').allTextContents(), ['ЮМ'])
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       assert.equal(await page.locator('.dc-table thead th').first().textContent(), 'Документ')
       assert.deepEqual(errors, [])
@@ -1141,7 +1141,7 @@ describe('«Заявки на проверку ДП/ДС» в браузере',
       assert.equal(await column(page, 'awaiting_scan').locator('.dc-column-title').getAttribute('title'),
         'Ожидаем скан ДП/ДС, подписанного в бумажном виде')
 
-      await page.getByRole('tab', { name: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-table').waitFor()
       assert.ok(await page.locator('.dc-table-wrap').evaluate((el) => el.getBoundingClientRect().left - document.querySelector('.main-content').getBoundingClientRect().left) <= 12)
       assert.ok(await page.locator('.main-content').evaluate((el) => el.scrollHeight > el.clientHeight), 'длинный реестр прокручивается')

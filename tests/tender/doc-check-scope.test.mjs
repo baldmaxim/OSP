@@ -69,7 +69,7 @@ describe('Заявки на проверку ДП/ДС: только свои о
       // Архивная (dcr-8) и удалённая (dcr-9) заявки — чужого объекта: счётчиков у кнопок нет.
       assert.equal((await page.locator('.dc-mode-toggle', { hasText: 'Архив' }).innerText()).trim(), 'Архив')
       assert.equal((await page.locator('.dc-mode-toggle', { hasText: 'Удалённые' }).innerText()).trim(), 'Удалённые')
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       const rows = await page.locator('.dc-table tbody tr').count()
       assert.equal(rows, OWN.length)
       assert.deepEqual(errors, [])

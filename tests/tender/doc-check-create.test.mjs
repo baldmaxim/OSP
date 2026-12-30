@@ -235,7 +235,7 @@ describe('Заявки на проверку ДП/ДС: создание рук�
       await page.keyboard.press('Escape')
       assert.match(await page.getByRole('button', { name: /^Фильтры/ }).innerText(), /Фильтры \(1\)/)
 
-      await page.locator('.dc-view-btn', { hasText: 'Реестр' }).click()
+      await page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Реестр', exact: true }).click()
       await page.locator('.dc-mcards .mcard').first().waitFor()
       assert.equal(await page.locator('.dc-table').count(), 0)
       assert.equal(await page.locator('.dc-mcards .mcard').count(), 3, 'отбор по объекту — и в карточках')

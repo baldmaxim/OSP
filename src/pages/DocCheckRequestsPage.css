@@ -909,7 +909,7 @@ span.dc-file-md { cursor: progress; }
   }
   .doc-check-page.ui-work.ui-work .dc-head h2 { flex: 1 1 100%; white-space: normal; }
   .doc-check-page .dc-head .dc-header-actions { display: contents; }
-  .doc-check-page .dc-head .dc-view-switch { order: 1; }
+  .doc-check-page .dc-head .dc-views { order: 1; }
   .doc-check-page .dc-head .dc-filters-btn { order: 2; margin-left: auto; }
   .dc-search-wrap { order: 3; flex: 1 1 10rem; min-width: 0; max-width: none; }
   .doc-check-page .dc-head .dc-new-btn { order: 4; height: var(--ui-control-h); }
