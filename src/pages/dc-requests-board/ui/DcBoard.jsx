@@ -134,10 +134,9 @@ function DcBoard({
   // После «Переместить» и «Удалить» из меню фокус — на названии карточки, а нет её на доске — на самой доске. Карточка переезжает,
   // возвращается при отказе и пропадает после удаления — фокус восстанавливается, пока человек не ушёл сам (щелчок мимо окна,
   // открытие карточки, другой пункт меню). Перенос открыл «Результат проверки» (windowOpen) — фокус в него, после закрытия обратно.
-  // Перед действием меню само ставит фокус на свою «⋮» (from) — это не уход человека.
   const returnFocus = useRef(null)
   const act = useCallback((req, type, value) => {
-    returnFocus.current = type === 'move' || type === 'delete' ? { id: req.id, from: document.activeElement } : null
+    returnFocus.current = type === 'move' || type === 'delete' ? req.id : null
     onAction(req, type, value)
   }, [onAction])
   const openCard = useCallback((id) => {
@@ -150,8 +149,8 @@ function DcBoard({
     return () => document.removeEventListener('pointerdown', forget, true)
   }, [])
   useLayoutEffect(() => {
-    const back = returnFocus.current
-    if (!back || menu) return
+    const id = returnFocus.current
+    if (!id || menu) return
     const active = document.activeElement
     const overlay = document.querySelector('.modal-overlay')
     if (overlay) {
@@ -164,14 +163,10 @@ function DcBoard({
       return
     }
     const box = boardRef.current
-    const title = box.querySelector(`.dc-card[data-id="${CSS.escape(back.id)}"] .dc-card-title`)
+    const title = box.querySelector(`.dc-card[data-id="${CSS.escape(id)}"] .dc-card-title`)
     const target = title?.offsetParent ? title : box
-    if (active && active !== document.body && active !== box && active !== target && active !== back.from) returnFocus.current = null
-    else {
-      // Дальше «⋮» — обычный элемент: перешли на неё сами — фокус не возвращаем.
-      back.from = null
-      if (active !== target) target.focus({ preventScroll: true })
-    }
+    if (active && active !== document.body && active !== box && active !== target) returnFocus.current = null
+    else if (active !== target) target.focus({ preventScroll: true })
   }, [byColumn, menu, windowOpen])
 
   // Положение доски переживает переход в реестр и обновление страницы — у каждого набора колонок своё.

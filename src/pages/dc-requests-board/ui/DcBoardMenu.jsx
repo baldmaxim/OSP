@@ -4,7 +4,8 @@ import { IconHistory, IconPencil, IconTrash } from '../../../components/icons/Ac
 // Меню карточки («⋮»): открыть, переместить в колонку, история, изменить, удалить. На телефоне это единственный способ сменить колонку.
 // Само меню — общий ActionMenu (место, клавиши, закрытие); здесь только пункты.
 export default function DcBoardMenu({ req, anchor, set, canMove, blocked, waiting, canEdit, onAction, onClose }) {
-  const act = (type, value) => () => onAction(req, type, value)
+  // Форма правки и подтверждение фокус себе не забирают: останься он на «⋮» под окном — пробел открыл бы меню поверх него.
+  const act = (type, value) => () => { anchor.blur(); onAction(req, type, value) }
   const current = set.valueOf(req)
   const groups = [
     { key: 'open', items: [{ key: 'open', label: 'Открыть заявку', onSelect: act('open') }] },

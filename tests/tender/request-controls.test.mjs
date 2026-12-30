@@ -328,6 +328,69 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
     })
   })
 
+  // Пункт меню открывает окно, форму или подтверждение, а они фокус себе не берут: он не должен остаться на «⋮» под ними —
+  // иначе пробел открывает меню поверх окна, а «пробел, вниз, Enter» пишет новый статус.
+  async function keysAfterItem(view, { table, id, label, shown }) {
+    const { page } = view
+    const status = () => page.evaluate(([t, i]) => window.__fakeDb[t].find(r => r.id === i).status, [table, id])
+    for (const by of ['мышь', 'клавиатура']) {
+      await page.reload()
+      await more(page, id).waitFor()
+      const before = await status()
+      if (by === 'мышь') {
+        await more(page, id).click()
+        await menu(page).getByRole('menuitem', { name: label, exact: true }).click()
+      } else {
+        await more(page, id).focus()
+        await page.keyboard.press('Enter')
+        await menu(page).waitFor()
+        await choose(page, label)
+      }
+      await menu(page).waitFor({ state: 'detached' })
+      if (shown) await page.locator(shown).waitFor()
+      await settle(page)
+      for (const keys of [['Space'], ['Enter'], ['Space', 'ArrowDown', 'Enter']]) {
+        for (const key of keys) {
+          await page.keyboard.press(key)
+          await settle(page)
+        }
+        assert.equal(await page.locator('[role="menu"]').count(), 0, `${label} (${by}): ${keys.join(', ')}`)
+      }
+      if (shown) assert.equal(await page.locator(shown).count(), 1, `${label} (${by}): окно открыто`)
+      assert.equal(await status(), before, `${label} (${by}): статус не тронут`)
+    }
+  }
+
+  const DP_ITEMS = [
+    { label: 'Открыть заявку', shown: '.dc-detail-modal' },
+    { label: 'Удалить' },
+  ]
+  for (const item of DP_ITEMS) {
+    it(`ДП/ДС: после «${item.label}» из меню пробел и Enter не открывают меню и ничего не пишут`, async () => {
+      await run(DP, async (view) => {
+        view.answer = false
+        await keysAfterItem(view, { table: 'doc_check_requests', id: 'dcr-2', ...item })
+      })
+    })
+  }
+
+  const DC_ITEMS = [
+    { label: 'Открыть заявку', shown: '.dcb-window', id: 'd2' },
+    { label: 'История', shown: '.dcb-window', id: 'd2' },
+    { label: 'Изменить', shown: '.modal-overlay .modal', id: 'd2' },
+    { label: 'Удалить', id: 'd2' },
+    // Уйти со сверки без исхода нельзя: перенос открывает «Результат проверки».
+    { label: 'В работе', shown: '.dcr-verdict-modal', id: 'd1' },
+  ]
+  for (const item of DC_ITEMS) {
+    it(`ДС: после «${item.label}» из меню пробел и Enter не открывают меню и ничего не пишут`, async () => {
+      await run(DC, async (view) => {
+        view.answer = false
+        await keysAfterItem(view, { table: 'dc_requests', ...item })
+      })
+    })
+  }
+
   // Телефон: меню целиком на экране, пункты под палец, перенос и закрытие повторным нажатием.
   async function phoneMenu(page, id, label) {
     await more(page, id).scrollIntoViewIfNeeded()
