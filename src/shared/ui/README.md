@@ -267,7 +267,8 @@ Tab и Shift+Tab ходят по кругу внутри окна; Escape и к�
 
 `import { Segmented } from '…/shared/ui/segmented'`. Кнопки в общей рамке, выбрано всегда одно значение.
 
-`options` (`{ value, label, title? }`), `value`, `onChange(value)` (нажатие на выбранное его не зовёт), имя группы — `label` или
+`options` (`{ value, label, title? }`), `value`, `onChange(value)` (приходит и при нажатии на уже выбранное:
+что оно значит, решает хозяин — так «Доска» на «Заявках на ДС» уводит из «Удалённых»), имя группы — `label` или
 `labelledBy`, `size` (`md` — 14px; `sm` — 13px и теснее), `stretch` (вся ширина, равные части), `className` (только внешнее
 расположение).
 

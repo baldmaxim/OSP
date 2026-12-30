@@ -286,6 +286,48 @@ describe('Заявки ДП/ДС и ДС: меню, вкладки и списк
     })
   })
 
+  // «Удалённые» — не отдельный вид: «Доска» остаётся нажатой, и повторное нажатие на неё возвращает доску.
+  async function leaveDeleted(page) {
+    const toggle = page.locator('.dc-mode-toggle--deleted')
+    await toggle.click()
+    await page.locator('.dc-mode-banner').waitFor()
+    assert.equal(await page.locator('.dc-board').count(), 0)
+    const board = page.getByRole('group', { name: 'Вид' }).getByRole('button', { name: 'Доска', exact: true })
+    assert.equal(await board.getAttribute('aria-pressed'), 'true')
+    await board.click()
+    await page.locator('.dc-board .dc-card').first().waitFor()
+    assert.equal(await page.locator('.dc-mode-banner').count(), 0)
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false')
+  }
+
+  it('ДС: нажатие на «Доску» уводит из «Удалённых»', async () => {
+    await run(DC, async ({ page }) => { await leaveDeleted(page) })
+  })
+
+  it('ДС: нажатие на «Доску» уводит из «Удалённых» на телефоне', async () => {
+    await run(DC, async ({ page }) => {
+      await page.locator('.dc-filters-btn').click()
+      await leaveDeleted(page)
+    }, { width: 390, height: 844, phone: true })
+  })
+
+  // Запомнен набор колонок, которого в базе нет: на доске «Этап», и нажатие на него запоминает этот выбор.
+  it('ДС: нажатие на набор колонок, показанный вместо недоступного, запоминается', async () => {
+    await run(DC.replace('&dcSto=1', ''), async ({ page }) => {
+      const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('dcRequests:boardSet')))
+      await page.evaluate(() => localStorage.setItem('dcRequests:boardSet', JSON.stringify('sto')))
+      await page.reload()
+      await page.locator('.dc-board .dc-card').first().waitFor()
+      const sets = page.getByRole('group', { name: 'Колонки:' })
+      const stage = sets.getByRole('button', { name: 'Этап', exact: true })
+      assert.equal(await sets.getByRole('button', { name: 'Статус СТО', exact: true }).count(), 0)
+      assert.equal(await stage.getAttribute('aria-pressed'), 'true')
+      assert.equal(await stored(), 'sto')
+      await stage.click()
+      assert.equal(await stored(), 'stage')
+    })
+  })
+
   // Телефон: меню целиком на экране, пункты под палец, перенос и закрытие повторным нажатием.
   async function phoneMenu(page, id, label) {
     await more(page, id).scrollIntoViewIfNeeded()

@@ -729,7 +729,7 @@ describe('Меню действий, переключатель и вкладк�
   describe('переключатель', () => {
     const at = (page, name) => page.locator(`[data-segmented="${name}"] .sh-segmented`)
 
-    it('группа с именем, aria-pressed и title; нажатие на выбранное не зовёт onChange; работает с клавиатуры', async () => {
+    it('группа с именем, aria-pressed и title; нажатие на выбранное тоже зовёт onChange; работает с клавиатуры', async () => {
       const { page, errors, log, close } = await open()
       try {
         const view = page.getByRole('group', { name: 'Вид', exact: true })
@@ -740,13 +740,14 @@ describe('Меню действий, переключатель и вкладк�
         const pressed = async () => [await board.getAttribute('aria-pressed'), await list.getAttribute('aria-pressed')]
         assert.deepEqual(await pressed(), ['true', 'false'])
         await board.click()
-        assert.deepEqual(await log(), [])
+        assert.deepEqual(await log(), ['segmented:view:board'])
+        assert.deepEqual(await pressed(), ['true', 'false'])
         await list.click()
-        assert.deepEqual(await log(), ['segmented:view:list'])
+        assert.deepEqual(await log(), ['segmented:view:board', 'segmented:view:list'])
         assert.deepEqual(await pressed(), ['false', 'true'])
         await board.press('Enter')
         await board.press('Space')
-        assert.deepEqual(await log(), ['segmented:view:list', 'segmented:view:board'])
+        assert.deepEqual(await log(), ['segmented:view:board', 'segmented:view:list', 'segmented:view:board', 'segmented:view:board'])
         assert.equal(await page.getByRole('group', { name: 'Колонки:', exact: true }).count(), 1)
         assert.match(await at(page, 'sm').getAttribute('class'), /\bstand-outer\b/)
         assert.deepEqual(errors, [])

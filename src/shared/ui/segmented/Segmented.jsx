@@ -5,7 +5,8 @@
  * @param {object} props
  * @param {Array<{ value: string, label: import('react').ReactNode, title?: string }>} props.options
  * @param {string} props.value Выбранное значение.
- * @param {(value: string) => void} props.onChange Выбрано другое значение.
+ * @param {(value: string) => void} props.onChange Нажата кнопка (в том числе уже выбранная): что значит повторное
+ *   нажатие, решает хозяин.
  * @param {string} [props.label] Доступное имя группы.
  * @param {string} [props.labelledBy] Или id видимой подписи.
  * @param {'md' | 'sm'} [props.size] `sm` — мельче и теснее.
@@ -25,7 +26,7 @@ export default function Segmented({ options, value, onChange, label, labelledBy,
             className={`sh-segmented__btn${active ? ' is-active' : ''}`}
             aria-pressed={active}
             title={option.title}
-            onClick={() => { if (!active) onChange(option.value) }}
+            onClick={() => onChange(option.value)}
           >{option.label}</button>
         )
       })}
